@@ -26,6 +26,11 @@ body{background:var(--bg);color:var(--regular);font:14px/1.6 "PingFang SC",Arial
 .live-tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--secondary);background:var(--panel);border:1px solid var(--border);border-radius:20px;padding:3px 12px}
 .live-tag .dot{width:8px;height:8px;border-radius:50%;background:#a8abb2}
 .live-tag.on .dot{background:var(--green);animation:pulse 1.6s infinite}
+.live-tag{cursor:pointer;user-select:none;transition:border-color .15s,color .15s}
+.live-tag:hover{border-color:var(--primary);color:var(--primary)}
+.live-tag.paused .dot{background:#e6a23c}
+.live-tag .caret{font-size:11px;margin-left:-1px}
+.picked{color:var(--primary);font-weight:600}
 @keyframes pulse{50%{opacity:.35}}
 
 /* ===== 布局 ===== */
@@ -156,7 +161,16 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
   <header class="topbar">
     <div class="brand"><span class="logo">A</span>AgentLog</div>
     <div class="top-right">
-      <span class="live-tag" :class="{on: live}"><span class="dot"></span>{{ liveText }}</span>
+      <el-dropdown trigger="click" placement="bottom-end" @command="setScan">
+        <span class="live-tag" :class="{on: live && !paused, paused: live && paused}" :title="paused ? '已暂停定时扫描，点此选择刷新频率' : '点此调整刷新频率'">
+          <span class="dot"></span>{{ liveText }}<el-icon class="caret"><ArrowDown></ArrowDown></el-icon>
+        </span>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="o in scanOptions" :key="o.v" :command="o.v" :class="{picked: scanMs === o.v}">{{ o.label }}</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
   </header>
 
@@ -413,7 +427,21 @@ const app = createApp({
     const expandedId = ref(null);
     const details = reactive({}); // id -> content | undefined(loading)
     const live = ref(false);
-    const liveText = ref('连接中…');
+    // 扫描节奏（后端持久化，多标签页通过 settings 事件对齐）。0 = 不实时更新（暂停定时扫描）
+    const scanMs = ref(3000);
+    const scanOptions = [
+      { v: 1000, label: '每 1 秒' },
+      { v: 2000, label: '每 2 秒' },
+      { v: 3000, label: '每 3 秒（默认）' },
+      { v: 5000, label: '每 5 秒' },
+      { v: 10000, label: '每 10 秒' },
+      { v: 0, label: '不实时更新' },
+    ];
+    const paused = computed(() => !scanMs.value);
+    const liveText = computed(() => {
+      if (!live.value) return '重连中…';
+      return paused.value ? '已暂停' : '实时更新 · ' + (scanMs.value / 1000) + 's';
+    });
     const zhCn = (typeof ElementPlusLocaleZhCn !== 'undefined') ? ElementPlusLocaleZhCn : undefined;
     const agentsMeta = ref({}); // name -> {kind, sessions, traces, builtin}
     const addVisible = ref(false);
@@ -567,16 +595,35 @@ const app = createApp({
       } catch (e) { ElMessage.error(e.message); }
     }
 
-    async function loadSnapshot() {
-      const r = await fetch('/api/snapshot?limit=' + fLimit.value);
+    async function loadSnapshot(forceScan) {
+      const r = await fetch('/api/snapshot?limit=' + fLimit.value + (forceScan ? '&scan=1' : ''));
       const j = await r.json();
       all.value = trimAll(j.entries);
       agents.value = j.agents; projects.value = j.projects;
+      if (typeof j.scanMs === 'number') scanMs.value = j.scanMs;
       appliedSeq = j.seq || 0;
       recomputeLive();
       shown.value = STEP;
     }
-    function refresh() { shown.value = STEP; loadSnapshot(); }
+    // 手动刷新：即使处于「不实时更新」也先扫一轮（后端 ?scan=1），否则点了等于没点
+    async function refresh() { shown.value = STEP; await loadSnapshot(true); ElMessage.success('已刷新'); }
+
+    // 调整实时刷新频率（0 = 不实时更新）。服务端落盘并广播，多标签页保持一致
+    async function setScan(v) {
+      const ms = Number(v);
+      if (ms === scanMs.value) return;
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scanMs: ms }),
+        });
+        const j = await r.json();
+        if (j.ok) {
+          scanMs.value = j.scanMs;
+          ElMessage.success(ms ? '刷新频率已改为每 ' + (ms / 1000) + ' 秒' : '已暂停实时更新（仍可手动刷新）');
+        } else ElMessage.error(j.error || '设置失败');
+      } catch (e) { ElMessage.error('设置失败：' + e.message); }
+    }
 
     // 前端上限：all 超过 MAX_ALL 丢弃最旧（服务端已按时间降序返回）
     function trimAll(list) {
@@ -653,14 +700,15 @@ const app = createApp({
     let es = null, retry = 0;
     function connect() {
       es = new EventSource('/api/events');
-      es.onopen = () => { live.value = true; liveText.value = '实时更新中'; retry = 0; };
-      es.onerror = () => { live.value = false; liveText.value = '重连中…'; es.close(); setTimeout(connect, Math.min(15000, 1000 * ++retry)); };
+      es.onopen = () => { live.value = true; retry = 0; };
+      es.onerror = () => { live.value = false; es.close(); setTimeout(connect, Math.min(15000, 1000 * ++retry)); };
       es.onmessage = ev => {
         try {
           const j = JSON.parse(ev.data);
           if (!j.type) return;
           if (j.seq != null && j.seq <= appliedSeq) return; // 乱序/重复，忽略
-          if (j.type === 'hello') { appliedSeq = j.seq; return; }
+          if (j.type === 'hello') { appliedSeq = j.seq; if (typeof j.scanMs === 'number') scanMs.value = j.scanMs; return; }
+          if (j.type === 'settings') { appliedSeq = j.seq; scanMs.value = j.scanMs; return; }
           if (j.type === 'agents') {
             appliedSeq = j.seq;
             if (j.added) { ElMessage.info('发现新 agent：' + j.added); loadAgents().then(loadSnapshot); }
@@ -691,6 +739,7 @@ const app = createApp({
     return {
       all, agents, fAgent, fSearch, fProject, fStatus, fLimit, shown, STEP, showNoLLM,
       expandedId, live, liveText, zhCn, filtered, visible, projectList, sideAgents,
+      scanMs, scanOptions, paused, setScan,
       agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
       fmtN, fmtDur, fmtTime, agentLetter, ctxPct, detailOf, titleOf,
       agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isLive,

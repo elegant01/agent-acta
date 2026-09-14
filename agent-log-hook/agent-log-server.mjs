@@ -18,7 +18,9 @@ const INDEX_DIR = path.join(DATA_DIR, 'index');
 const PAGE_FILE = path.join(ROOT, 'agent-log-page.html');
 const VENDOR_DIR = path.join(ROOT, 'vendor');
 const SNAPSHOT_LIMIT = 2000;
-const SCAN_MS = 3000;
+const DEFAULT_SCAN_MS = 3000;     // 前端可在 UI 上调；0 = 暂停定时扫描（手动刷新仍可用）
+const SCAN_CHOICES = [0, 1000, 2000, 3000, 5000, 10000];
+let scanMs = DEFAULT_SCAN_MS;      // 当前扫描节奏（config 持久化）
 const MAX_ENTRIES = 20000;        // 内存条目上限（LRU 淘汰最旧）
 const EVICT_BATCH = 2000;         // 触发淘汰时一次降到上限 - EVICT_BATCH
 const KEEP_MIN_PER_AGENT = 200;   // 淘汰时每个 agent 至少保留的最近条数
@@ -54,7 +56,8 @@ function saveConfig() {
   };
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 2, agents }, null, 2));
+    // scanMs 是顶层设置（与 agents 同级），同样属于用户意图，重启后保持
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 2, scanMs, agents }, null, 2));
   } catch (e) { console.error('[config] save failed', e.message); }
 }
 
@@ -68,6 +71,8 @@ function loadConfig() {
     for (const [n, c] of Object.entries(DEFAULT_AGENTS)) agentConfs.set(n, { ...c, builtin: true, enabled: true, source: 'builtin' });
   }
   if (j && j.v === 2) {
+    // 扫描节奏：只接受白名单值，坏值回落到默认（0 = 不实时更新/暂停定时扫描）
+    if (SCAN_CHOICES.includes(j.scanMs)) scanMs = j.scanMs;
     for (const [n, c] of Object.entries(j.agents || {})) {
       // builtin 仅作展示标记（预置项），不再决定能否删除
       const isPreset = Object.prototype.hasOwnProperty.call(DEFAULT_AGENTS, n);
@@ -1089,6 +1094,20 @@ function broadcast() {
     for (const res of [...sseClients]) sseWrite(res, msg);
   }
 }
+// 设置项（当前只有扫描节奏）是全局的，改完广播给所有标签页，避免两个页面显示不一致
+function broadcastSettings() {
+  const msg = { type: 'settings', seq: ++bseq, scanMs };
+  for (const res of [...sseClients]) sseWrite(res, msg);
+}
+function setScanMs(ms) {
+  if (!SCAN_CHOICES.includes(ms)) return { ok: false, error: '不支持的刷新频率（0/1000/2000/3000/5000/10000）' };
+  scanMs = ms;
+  saveConfig();
+  scheduleNextScan();  // 立刻按新节奏重排；0 会清掉定时器 = 不实时更新
+  broadcastSettings();
+  return { ok: true, scanMs };
+}
+
 // 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client
 setInterval(() => {
   for (const res of [...sseClients]) { try { res.write(': ping\n\n'); } catch { sseClients.delete(res); } }
@@ -1173,6 +1192,23 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (u.pathname === '/api/settings') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, scanMs, choices: SCAN_CHOICES })); return; }
+    if (req.method === 'POST') {
+      if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+      readBody(req, body => {
+        let out;
+        try { out = setScanMs(Number(JSON.parse(body || '{}').scanMs)); }
+        catch (e) { out = { ok: false, error: e.message }; }
+        res.statusCode = out.ok ? 200 : 400;
+        res.end(JSON.stringify(out));
+      });
+      return;
+    }
+    res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
+    return;
+  }
   if (u.pathname === '/') {
     try { const html = fs.readFileSync(PAGE_FILE); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(html); }
     catch { res.statusCode = 500; res.end('page file missing: ' + PAGE_FILE); }
@@ -1192,12 +1228,15 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/snapshot') {
     const limit = Math.min(Number(u.searchParams.get('limit')) || SNAPSHOT_LIMIT, 10000);
+    // scan=1：手动刷新按钮用。暂停定时扫描时也照样先扫一轮，让「刷新」真的刷新到新日志
+    const forceScan = u.searchParams.get('scan') === '1';
     whenReady(() => {
       if (res.writableEnded) return;
+      if (forceScan) scanNow();
       const all = sortedEntries();
       const { agents, projects } = counts();
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ seq: bseq, total: entries.size, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
+      res.end(JSON.stringify({ seq: bseq, total: entries.size, scanMs, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
     });
     return;
   }
@@ -1217,7 +1256,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('Connection', 'keep-alive');
     sseClients.add(res);
     req.on('close', () => sseClients.delete(res));
-    whenReady(() => { if (!res.writableEnded) sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, agents: agentsList() }); });
+    whenReady(() => { if (!res.writableEnded) sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, agents: agentsList() }); });
     return;
   }
   res.statusCode = 404; res.end('not found');
@@ -1229,6 +1268,24 @@ const server = http.createServer((req, res) => {
 // 所以：/api/ping 立刻应答（hook 只等它），首扫等 ping 响应写到 socket 之后再动；数据类接口排队等首扫完成。
 let scanStarted = false, scanReady = false;
 const readyWaiters = [];
+
+// 定时扫描用「一次性定时器自续期」而不是 setInterval：
+//   1) 改 scanMs 能立刻生效，不用重挂 interval；
+//   2) scanAll 是同步阻塞的，间隔若小于单轮耗时 setInterval 会排队堆积，自续期天然不会。
+// scanMs === 0 表示暂停（不排下一次），手动刷新走 runScan() 仍可扫。
+let scanTimer = null;
+function scheduleNextScan() {
+  if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+  if (!scanMs) return;
+  scanTimer = setTimeout(() => { scanTimer = null; runScan(); scheduleNextScan(); }, scanMs);
+}
+function runScan() {
+  // scanAll 内部已在末尾 broadcast()，这里不要再推一次（会把脏集合读空）
+  try { scanAll(); } catch (e) { console.error('[scan]', e.message); }
+}
+// 外部触发的即时扫描（新增/禁用 agent、手动刷新），暂停状态下也执行
+function scanNow() { runScan(); scheduleNextScan(); }
+
 function startScanning() {
   if (scanStarted) return;
   scanStarted = true;
@@ -1236,7 +1293,7 @@ function startScanning() {
   discoverAgents();
   scanAll();
   markReady();
-  setInterval(scanAll, SCAN_MS);
+  scheduleNextScan();
   setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
 }
 function markReady() {

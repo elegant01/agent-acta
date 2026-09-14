@@ -19,7 +19,7 @@ claude plugin trust agent-log-local
 ## 使用
 
 - 打开 <http://127.0.0.1:14570>（`/agent-log` 命令会替你打开）
-- 左上角绿点 = SSE 实时连接状态
+- 右上角状态徽标 = SSE 实时连接状态；**点它可以调刷新频率**（1s / 2s / 3s 默认 / 5s / 10s / 不实时更新）
 - 可用 Agent / 项目 / 状态 / 关键词筛选；点任意卡片展开用户输入、AI 输出、执行链路、LLM 调用明细与工具调用
 - 侧边栏每个 agent 旁的开关可临时禁用（只停止扫描并隐藏条目，**不删配置**）
 - 鼠标悬停「Token」标签旁的问号可看输入/输出/缓存/合计明细
@@ -50,14 +50,16 @@ GET  /api/agents           列出 agent 配置
 POST /api/agents           {name, path?} 添加
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
-GET  /api/snapshot?limit   快照 {seq,total,agents,projects,entries[]}
+GET  /api/snapshot?limit   快照 {seq,total,scanMs,agents,projects,entries[]}（?scan=1 先扫一轮再返回）
 GET  /api/entry?id=&full=1 详情（full=1 返回未截断内容）
-GET  /api/events           SSE：hello / update / remove / agents / resync + 每 25s 心跳
+GET  /api/events           SSE：hello / update / remove / agents / settings / resync + 每 25s 心跳
+GET  /api/settings         当前扫描节奏 {scanMs, choices}
+POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/10000，0=不实时更新；落盘并广播）
 ```
 
 ## 数据与配置
 
-- 配置：`~/.atomcode/agent-log/agent-log-config.json`（v2）
+- 配置：`~/.atomcode/agent-log/agent-log-config.json`（v2，含扫描节奏 `scanMs`）
 - 索引：`~/.atomcode/agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
 
