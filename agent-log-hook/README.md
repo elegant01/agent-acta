@@ -3,15 +3,27 @@
 聚合多款 AI agent 的本地日志，在浏览器里查看每一「轮次/请求」的耗时、token、缓存、上下文占用与工具调用明细。
 本地常驻服务 + SSE 实时推送，无外部依赖、无上报。
 
-## 安装（三步）
+## 安装
+
+### A. 装了 atomcode（三步，自动拉起 + `/agent-log` 命令）
 
 ```
-claude plugin marketplace add <本仓库路径或地址>
-claude plugin install agent-log-local@agent-log-hook
-claude plugin trust agent-log-local
+atomcode plugin marketplace add <本仓库路径或 git 地址>
+atomcode plugin install agent-log-hook@agent-log-local
+atomcode plugin trust agent-log-hook@agent-log-local
 ```
 
 装好后每次会话启动（SessionStart hook）会自动拉起服务；也可随时用 `/agent-log` 命令打开页面。
+`trust` 必做：atomcode 记录 hook 集合的哈希，不 trust 则 hook 不执行。
+
+### B. 没装 atomcode / 任何别的 agent（零依赖，拷目录即可）
+
+1. 确认 `node -v` 有输出（装了 node 就行，无 npm install、无 CDN）；
+2. 把本目录拷到任意位置，跑一次 `wscript.exe <目录>\agent-log-ensure.vbs` 起服务；
+3. 浏览器打开 <http://127.0.0.1:14570>。
+
+想开机常驻：把 `agent-log-autostart.vbs` 的快捷方式丢进 `shell:startup`（开机静默起服务并打开页面）。
+服务是纯旁路只读——它只按已知路径读各 agent 写的本地日志文件，不注入、不改配置、不上报。
 
 > 需要机器上有 `node`（`node -v` 能跑即可）。服务与页面都在插件目录内，配置与索引写在用户目录，
 > 插件升级不会冲掉你的配置。
