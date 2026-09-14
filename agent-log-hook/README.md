@@ -8,11 +8,11 @@
 ### 发给别人 / 长期部署：发压缩包（推荐）
 
 ```bash
-# 打包方（源码目录里）
-npm pack --pack-destination dist        # → dist/agent-log-viewer-1.0.0.tgz（约 0.5MB / 47 个文件）
+# 打包方（源码目录里；版本号取自 package.json 的 version）
+npm pack --pack-destination dist        # → dist/agent-log-viewer-<版本>.tgz（约 0.5MB / 47 个文件）
 
 # 接收方（只要有 node，不需要 git、不需要网络、不需要源码目录）
-npm i -g agent-log-viewer-1.0.0.tgz     # 装完多一个命令 agentlog
+npm i -g agent-log-viewer-<版本>.tgz    # 装完多一个命令 agentlog
 agentlog --install-hooks                # 把「会话启动自动拉起」写进你的 agent 配置
 agentlog --open                         # 起服务并打开页面
 ```
