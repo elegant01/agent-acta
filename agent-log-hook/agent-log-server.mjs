@@ -32,7 +32,7 @@ const DEFAULT_AGENTS = {
   workbuddy: { kind: 'trace', sessions: path.join(HOME, '.workbuddy', 'sessions'), traces: path.join(HOME, '.workbuddy', 'traces') },
 };
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf'];
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts'];
 // 带 off 增量语义的 kind：index 只持久化这些；meta/trace 无 off，每次启动重扫重建 entries（勿改，见需求书 §4.7）
 const OFF_KINDS = new Set(['jsonl', 'claude', 'codearts', 'codex']);
 
