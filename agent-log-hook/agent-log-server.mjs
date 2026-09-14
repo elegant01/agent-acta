@@ -5,7 +5,7 @@
 // 用法:
 //   node agent-log-server.mjs           前台常驻（服务本体）
 //   node agent-log-server.mjs --ensure  确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
-//   node agent-log-server.mjs --ensure --open   顺带打开浏览器
+//   node agent-log-server.mjs --open    等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
 //   node agent-log-server.mjs --where           打印自身安装路径 + 两段可直接抄的 hook 命令
 //   node agent-log-server.mjs --install-hooks   把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
 //   node agent-log-server.mjs --uninstall-hooks 移除上面写入的 hook
@@ -20,8 +20,11 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ARGV = process.argv.slice(2);
-const ENSURE = ARGV.includes('--ensure'); // 拉起模式：不启服务本体，只保证它在跑（替代原来的 ensure.vbs）
 const OPEN_URL = ARGV.includes('--open'); // 拉起后顺带打开浏览器（替代原来的 autostart.vbs）
+// 拉起模式：不启服务本体，只保证它在跑（替代原来的 ensure.vbs）。
+// --open 隐式进拉起模式：否则 `agentlog --open` 会把服务跑在前台占住终端、且永远走不到 openBrowser——
+// 用户看到的「起服务 + 自动开页面」就变成了「卡住 + 什么都不开」。裸跑（无参数）仍是前台常驻。
+const ENSURE = ARGV.includes('--ensure') || OPEN_URL;
 const SHOW_WHERE = ARGV.includes('--where');            // 只打印自身路径与 hook 命令，给别人配 hook 用
 const INSTALL_HOOKS = ARGV.includes('--install-hooks');  // 把 hook 写进 atomcode / claude 的配置
 const UNINSTALL_HOOKS = ARGV.includes('--uninstall-hooks');
