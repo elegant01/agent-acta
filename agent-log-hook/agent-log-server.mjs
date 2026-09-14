@@ -52,17 +52,23 @@ const EVICT_BATCH = 2000;         // 触发淘汰时一次降到上限 - EVICT_B
 const KEEP_MIN_PER_AGENT = 200;   // 淘汰时每个 agent 至少保留的最近条数
 
 // 默认 agent（原"内置"）：全部走 config，可禁用、可覆盖路径；builtin:true 不可删除只能禁用
-//   kind=atomcode: sessions/<hash>/*.meta + *.jsonl
-//   kind=trace:    sessions/<pid>.json + traces/<pid>/trace_*.json
+//   kind=atomcode:   sessions/<hash>/*.meta + *.jsonl
+//   kind=trace:      sessions/<pid>.json + traces/<pid>/trace_*.json
+//   kind=buddyjsonl: projects/<项目slug>/<sessionId>.jsonl（codebuddy / workbuddy 的会话正文）
+// 注：codebuddy / workbuddy 以前用 kind=trace，读到的只是会话注册表 + 每条 trace 的空壳记录
+//     （tin/tout/preview 全空），真正的逐轮 token 与内容在 projects/ 下的 jsonl 里，故改用它。
 const DEFAULT_AGENTS = {
   atomcode:  { kind: 'atomcode', sessions: path.join(HOME, '.atomcode', 'sessions') },
-  codebuddy: { kind: 'trace', sessions: path.join(HOME, '.codebuddy', 'sessions'), traces: path.join(HOME, '.codebuddy', 'traces') },
-  workbuddy: { kind: 'trace', sessions: path.join(HOME, '.workbuddy', 'sessions'), traces: path.join(HOME, '.workbuddy', 'traces') },
+  codebuddy: { kind: 'buddyjsonl', sessions: path.join(HOME, '.codebuddy', 'projects') },
+  workbuddy: { kind: 'buddyjsonl', sessions: path.join(HOME, '.workbuddy', 'projects') },
 };
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts'];
 // 带 off 增量语义的 kind：index 只持久化这些；meta/trace 无 off，每次启动重扫重建 entries（勿改，见需求书 §4.7）
-const OFF_KINDS = new Set(['jsonl', 'claude', 'codearts', 'codex']);
+const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', 'codex']);
+// 解析器修订号：某个 kind 的「落盘 turns 内容」口径变了就 +1（否则老 index 恢复出来的条目还是旧口径，
+// 只有重扫才更新，表现为「改了代码重启还是老样子」）。只给需要保护的 kind 写；没写的表示不校验。
+const PARSER_REV = { buddyjsonl: 2 };
 
 const agentConfs = new Map(); // name -> {kind, sessions, traces, builtin, enabled, source, missing}
 
@@ -83,8 +89,30 @@ function saveConfig() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     // scanMs 是顶层设置（与 agents 同级），同样属于用户意图，重启后保持
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 2, scanMs, agents }, null, 2));
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 3, scanMs, agents }, null, 2));
   } catch (e) { console.error('[config] save failed', e.message); }
+}
+
+// v2 的旧预置（codebuddy/workbuddy 走 trace）。v3 起改用 buddyjsonl（projects 正文）。
+// 迁移只动「一字未改的旧预置」：kind 与两条路径都与旧默认一致、且新目录真实存在；用户改过的一律不碰。
+const LEGACY_PRESETS = {
+  codebuddy: { kind: 'trace', sessions: path.join(HOME, '.codebuddy', 'sessions'), traces: path.join(HOME, '.codebuddy', 'traces') },
+  workbuddy: { kind: 'trace', sessions: path.join(HOME, '.workbuddy', 'sessions'), traces: path.join(HOME, '.workbuddy', 'traces') },
+};
+const samePath = (a, b) => (a || '') === (b || '');
+
+function migratePresets() {
+  const moved = [];
+  for (const [name, oldP] of Object.entries(LEGACY_PRESETS)) {
+    const c = agentConfs.get(name);
+    if (!c || c.kind !== oldP.kind || !samePath(c.sessions, oldP.sessions) || !samePath(c.traces, oldP.traces)) continue;
+    const next = DEFAULT_AGENTS[name];
+    if (!next || !isDir(next.sessions)) continue; // 新版目录不存在（旧版产品）：保持原样，别把能用的配置改废
+    agentConfs.set(name, { ...c, kind: next.kind, sessions: next.sessions, traces: next.traces || null });
+    moved.push(name);
+  }
+  if (moved.length) console.log('[config] migrated v2 -> v3 presets:', moved.join(', '));
+  return moved.length;
 }
 
 function loadConfig() {
@@ -92,11 +120,11 @@ function loadConfig() {
   let j = null;
   try { j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
   // 预置只在「没有配置」时发生（全新安装 / v1 老配置迁移）。
-  // v2 配置就是用户意图的完整快照：删过的 agent 不能再被这里重新塞回来（否则又是删不掉）。
+  // v2/v3 配置就是用户意图的完整快照：删过的 agent 不能再被这里重新塞回来（否则又是删不掉）。
   if (!j || j.v === 1) {
     for (const [n, c] of Object.entries(DEFAULT_AGENTS)) agentConfs.set(n, { ...c, builtin: true, enabled: true, source: 'builtin' });
   }
-  if (j && j.v === 2) {
+  if (j && (j.v === 2 || j.v === 3)) {
     // 扫描节奏：只接受白名单值，坏值回落到默认（0 = 不实时更新/暂停定时扫描）
     if (SCAN_CHOICES.includes(j.scanMs)) scanMs = j.scanMs;
     for (const [n, c] of Object.entries(j.agents || {})) {
@@ -104,6 +132,7 @@ function loadConfig() {
       const isPreset = Object.prototype.hasOwnProperty.call(DEFAULT_AGENTS, n);
       agentConfs.set(n, { ...c, builtin: isPreset, enabled: c.enabled !== false });
     }
+    if (j.v === 2 && migratePresets()) saveConfig();
   } else if (j && j.v === 1) {
     // v1 无损迁移：custom -> agents，source:manual
     for (const [n, c] of Object.entries(j.custom || {})) agentConfs.set(n, { ...c, builtin: false, enabled: true, source: 'manual' });
@@ -174,8 +203,34 @@ function hasClaudeJsonl(projectsDir) {
   return false;
 }
 
+// buddy 型（codebuddy / workbuddy）与 claude 型同为 projects/<slug>/*.jsonl，靠记录判别：
+// claude 顶层是 {"type":"user"|"assistant"}（"message" 是嵌套对象），buddy 顶层是 {"type":"message","role":...}
+// 这是每个扫描周期都会跑的嗅探路径，读盘量必须小：最多看 3 个目录 × 2 个文件 × 头 16KB
+function hasBuddyJsonl(projectsDir) {
+  try {
+    let dirs = 0;
+    for (const d of fs.readdirSync(projectsDir)) {
+      const dd = path.join(projectsDir, d);
+      if (!isDir(dd)) continue;
+      if (++dirs > 3) break;
+      let names; try { names = fs.readdirSync(dd).filter(n => n.endsWith('.jsonl')).slice(0, 2); } catch { continue; }
+      for (const n of names) {
+        try {
+          const head = fs.readFileSync(path.join(dd, n), 'utf8').slice(0, 16384);
+          for (const line of head.split('\n')) {
+            if (!line.includes('"type":"message"')) continue;
+            try { const j = JSON.parse(line); if (j.type === 'message' && (j.role === 'user' || j.role === 'assistant')) return true; } catch {}
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
 // 嗅探某个根目录的日志结构，返回 {kind, sessions, traces} 或 null
 //   claude 型: <base>/projects/<项目slug>/*.jsonl（sessions 字段存 projects 目录）
+//   buddy 型:  同上目录结构，但记录格式不同（codebuddy / workbuddy）
 //   codearts 型: <base>/User/logs/CodeArts Agent-*.log（sessions 字段存 logs 目录）
 function sniffBase(base) {
   if (!isDir(base)) return null;
@@ -184,10 +239,15 @@ function sniffBase(base) {
   const projects = path.join(base, 'projects');
   const caLogs = path.join(base, 'User', 'logs');
   if (isDir(caLogs) && hasCodeartsLogs(caLogs)) return { kind: 'codearts', sessions: caLogs, traces: null };
+  // buddy 先于 trace：这类目录（codebuddy/workbuddy）同时有 traces，但 traces 只是空壳，projects 才是正文
+  if (isDir(projects) && hasBuddyJsonl(projects)) return { kind: 'buddyjsonl', sessions: projects, traces: null };
   if (isDir(traces) && hasTraceFiles(traces)) return { kind: 'trace', sessions: isDir(sessions) ? sessions : null, traces };
   if (isDir(projects) && hasClaudeJsonl(projects)) return { kind: 'claude', sessions: projects, traces: null };
   if (isDir(sessions) && hasCodexRollouts(sessions)) return { kind: 'codex', sessions, traces: null };
   if (isDir(sessions)) return { kind: 'atomcode', sessions, traces: null };
+  // 直接给的就是 projects 目录（或形如 projects 的目录：<slug>/*.jsonl）
+  if (hasBuddyJsonl(base)) return { kind: 'buddyjsonl', sessions: base, traces: null };
+  if (hasClaudeJsonl(base)) return { kind: 'claude', sessions: base, traces: null };
   if (path.basename(base).toLowerCase() === 'projects') return { kind: 'claude', sessions: base, traces: null };
   if (path.basename(base).toLowerCase() === 'sessions') return { kind: 'atomcode', sessions: base, traces: null };
   if (path.basename(base).toLowerCase() === 'logs' && hasCodeartsLogs(base)) return { kind: 'codearts', sessions: base, traces: null };
@@ -326,27 +386,33 @@ function sumModel(ts, key) { return (ts.model_usage || []).reduce((a, m) => a + 
 // ---------------- index 持久化（按 kind 分片，仅 OFF_KINDS） ----------------
 function loadIndex() {
   let n = 0;
-  const restore = (arr) => {
+  const restore = (arr, rev) => {
     for (const [p, f] of arr || []) {
       if (!OFF_KINDS.has(f.kind)) continue;
+      // 解析器改过口径的 kind：老 rev 的 state 直接丢弃（让它重扫），否则恢复出来的是旧口径条目
+      const need = PARSER_REV[f.kind];
+      if (need != null && rev !== need) continue;
       // 恢复前校验 mtime/size 与磁盘一致，不一致丢弃让其重扫
       let st; try { st = fs.statSync(p); } catch { continue; }
       if (st.mtimeMs !== f.m || st.size !== f.s) continue;
-      if (f.kind === 'claude' && f.data?.turns) for (const t of f.data.turns) if (t.mids && !Array.isArray(t.mids)) t.mids = [];
+      if ((f.kind === 'claude' || f.kind === 'buddyjsonl') && f.data?.turns) for (const t of f.data.turns) if (t.mids && !Array.isArray(t.mids)) t.mids = [];
       files.set(p, f); n++;
     }
   };
   // 旧版单文件迁移：agent-log-index.json (v2)
   try {
     const legacy = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'agent-log-index.json'), 'utf8'));
-    if (legacy.v === 2) { restore(legacy.files); kindDirty.add('jsonl'); kindDirty.add('claude'); kindDirty.add('codearts'); }
+    if (legacy.v === 2) { restore(legacy.files); kindDirty.add('jsonl'); kindDirty.add('claude'); kindDirty.add('buddyjsonl'); kindDirty.add('codearts'); }
     fs.renameSync(path.join(DATA_DIR, 'agent-log-index.json'), path.join(DATA_DIR, 'agent-log-index.json.bak'));
     console.log('[index] migrated legacy single-file index');
   } catch {}
   try {
     for (const fn of fs.readdirSync(INDEX_DIR)) {
       if (!fn.endsWith('.json')) continue;
-      try { restore(JSON.parse(fs.readFileSync(path.join(INDEX_DIR, fn), 'utf8')).files); } catch {}
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(INDEX_DIR, fn), 'utf8'));
+        restore(j.files, j.rev);
+      } catch {}
     }
   } catch {}
   if (n) console.log('[index] loaded', n, 'states');
@@ -360,7 +426,7 @@ function saveIndex() {
     for (const kind of kindDirty) {
       const arr = [...files.entries()].filter(([, f]) => f.kind === kind);
       const fp = path.join(INDEX_DIR, kind + '.json');
-      fs.writeFileSync(fp + '.tmp', JSON.stringify({ v: 2, files: arr }));
+      fs.writeFileSync(fp + '.tmp', JSON.stringify({ v: 2, rev: PARSER_REV[kind], files: arr }));
       fs.renameSync(fp + '.tmp', fp);
     }
     kindDirty.clear();
@@ -514,6 +580,157 @@ function scanClaude(agent, root) {
     }
   }
 }
+// ---------------- buddy jsonl（codebuddy / workbuddy：<base>/projects/<slug>/<sessionId>.jsonl） ----------------
+// 与 claude 同族的逐行 jsonl，但记录类型不同：
+//   {"type":"message","role":"user"|"assistant"} 开轮/正文
+//   {"type":"function_call"} / {"type":"function_call_result"}（callId 配对）/ {"type":"reasoning"}
+//   {"type":"turn-metrics","durationMs","tokenDelta"} 一轮收尾 → 精确耗时
+//   {"type":"ai-title","aiTitle"} 会话标题
+// 两个必须知道的格式坑：
+//   1) 用户真实输入常被包在 <system-reminder>（IDE 注入）里，真正的 prompt 在 <user_query> 中
+//      （workbuddy 几乎全是这种），codebuddy 多数是裸文本 —— 先取 user_query，再剥 system-reminder 段。
+//   2) token 用量挂在「每次 LLM 调用」的记录上，既可能在 message:assistant 也可能在 function_call，
+//      按 providerData.messageId 去重累加（实测累加值 == turn-metrics.tokenDelta，可互相校验）；
+//      且 usage.input_tokens 含缓存命中，要减去 cache_read_input_tokens 才与 claude 口径一致。
+const BUDDY_SKIP_RE = /^(<command-name>|<local-command|<system-reminder|<cb_summary>)/;
+
+function buddyUserText(content) {
+  const blocks = Array.isArray(content) ? content : [];
+  const raw = blocks.map(b => (typeof b === 'string' ? b : String(b?.text || ''))).join('\n');
+  if (!raw.trim()) return '';
+  const q = /<user_query>([\s\S]*?)<\/user_query>/.exec(raw);
+  if (q && q[1].trim()) return q[1].replace(/\s+/g, ' ').trim();
+  const rest = raw.replace(/<system-reminder[\s\S]*?<\/system-reminder>/g, '').trim();
+  if (!rest || BUDDY_SKIP_RE.test(rest)) return ''; // 纯注入/命令消息不开新轮（与详情同口径）
+  return rest;
+}
+
+function buddyUsage(j) {
+  const u = j.message?.usage || j.providerData?.usage;
+  const raw = j.providerData?.rawUsage;
+  if (!u && !raw) return null;
+  const inAll = u?.input_tokens ?? raw?.prompt_tokens ?? 0;
+  // 两处都有可能带缓存命中数，取大者（口径：input_tokens 含缓存）
+  const cache = Math.max(u?.cache_read_input_tokens || 0, raw?.prompt_tokens_details?.cached_tokens || 0);
+  const tout = u?.output_tokens ?? raw?.completion_tokens ?? 0;
+  return { tin: Math.max(0, inAll - cache), tout, tcache: cache };
+}
+
+// 一条 LLM 调用的用量（调用可能是 assistant 文本，也可能是 function_call，共用一个 messageId）
+function buddyCall(j) {
+  const pd = j.providerData || {};
+  return { mid: pd.messageId || j.id || null, model: pd.requestModelName || pd.model || '', usage: buddyUsage(j) };
+}
+
+// 预览文案：后台任务通知 / 队友消息 / 压缩摘要同样会开轮（它们确实在烧 token），但预览要把 XML 标签换成看得懂的字
+function buddyPreview(t) {
+  const tn = /<task-notification>([\s\S]*?)<\/task-notification>/.exec(t);
+  if (tn) {
+    const s = /<summary>([\s\S]*?)<\/summary>/.exec(tn[1]);
+    return ('[后台任务] ' + (s ? s[1] : tn[1])).replace(/\s+/g, ' ').trim();
+  }
+  const tm = /<teammate-message[^>]*>([\s\S]*?)<\/teammate-message>/.exec(t);
+  if (tm) return ('[队友消息] ' + tm[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  if (/^<(cb_summary|conversation_history_summary)>/.test(t)) return ('[历史摘要] ' + t.replace(/<\/?[a-z_]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+function buddyIdBase(fp) { return 'b#' + fp.replace(/[\\/:]/g, '~') + '#'; }
+
+function emitBuddyTurns(agent, fp, slug, data, fromIdx) {
+  const idBase = buddyIdBase(fp);
+  for (let i = fromIdx; i < data.turns.length; i++) {
+    const t = data.turns[i];
+    addEntry(idBase + t.idx, {
+      agent, project: data.cwd || slug, session: data.sessionId || path.basename(fp, '.jsonl'),
+      time: t.time, dur: t.dur || Math.max(0, t.lastTs - t.time), status: t.err ? 'error' : 'ok',
+      tin: t.tin, tout: t.tout, tcache: t.tcache, total: t.tin + t.tout + t.tcache,
+      ctx: 0, rounds: t.calls, tools: t.tools, calls: t.calls, // 同 claude：rounds=calls=轮内 LLM 调用数
+      models: t.models, preview: t.preview, name: data.title || null, // name=会话标题（无模型信息时前端用它兜底）
+    }, { file: fp, turn: t.idx, kind: 'buddyjsonl' });
+  }
+}
+
+function scanBuddy(agent, root) {
+  const slugs = listDirCached(root);
+  if (!slugs) return;
+  for (const slug of slugs) {
+    const dir = path.join(root, slug);
+    if (!isDir(dir)) continue;
+    const names = listDirCached(dir);
+    if (!names) continue;
+    for (const n of names) {
+      if (!n.endsWith('.jsonl')) continue;
+      const fp = path.join(dir, n);
+      let fst; try { fst = fs.statSync(fp); } catch { continue; }
+      const key = fp, m = fst.mtimeMs, s = fst.size;
+      const prev = files.get(key);
+      if (prev && prev.m === m && prev.s === s) {
+        // 重启后 entries 为空但 files 状态被恢复：从状态直接重建条目，不重扫文件
+        if (prev.data?.turns?.length && !entries.has(buddyIdBase(fp) + (prev.data.turns.length - 1))) emitBuddyTurns(agent, fp, slug, prev.data, 0);
+        continue;
+      }
+      const off = prev?.off || 0;
+      const data = prev?.data || { cwd: '', title: '', sessionId: '', turns: [], emitted: 0 };
+      if (s <= off) { files.set(key, { agent, kind: 'buddyjsonl', m, s, off, data }); markKind('buddyjsonl'); continue; }
+      try {
+        const fd = fs.openSync(fp, 'r');
+        const buf = Buffer.alloc(s - off);
+        fs.readSync(fd, buf, 0, s - off, off);
+        fs.closeSync(fd);
+        const text = buf.toString('utf8');
+        const lastNl = text.lastIndexOf('\n');
+        if (lastNl < 0) { files.set(key, { agent, kind: 'buddyjsonl', m, s, off, data }); markKind('buddyjsonl'); continue; } // 尚无完整行
+        const newOff = off + lastNl + 1;
+        for (const line of text.slice(0, lastNl).split('\n')) {
+          if (!line.trim()) continue;
+          let j; try { j = JSON.parse(line); } catch { continue; }
+          if (j.cwd && !data.cwd) data.cwd = j.cwd;
+          if (j.sessionId) data.sessionId = j.sessionId;
+          if (j.type === 'ai-title' && j.aiTitle) data.title = String(j.aiTitle).slice(0, 60);
+          if (j.type === 'message' && j.role === 'user') {
+            const t0 = buddyUserText(j.content);
+            if (!t0) continue;
+            const ts = j.timestamp || 0;
+            data.turns.push({
+              idx: data.turns.length, time: ts, lastTs: ts, dur: 0,
+              tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, mids: [], models: [], err: false,
+              preview: buddyPreview(t0).slice(0, 300),
+            });
+            continue;
+          }
+          const cur = data.turns[data.turns.length - 1];
+          if (!cur) continue;
+          if (j.type === 'turn-metrics') {
+            // 一轮收尾：durationMs 是从本轮开始到此刻的真实耗时（比相邻时间戳推算准）
+            cur.dur = j.durationMs || 0;
+          } else if (j.type === 'function_call') {
+            cur.tools++;
+          } else if (j.type !== 'message' && j.type !== 'function_call_result') {
+            continue;
+          }
+          const c = buddyCall(j);
+          if (c.mid && cur.mids.includes(c.mid)) {
+            // 同一次 LLM 调用的多条记录（正文 + 工具调用）已计过用量
+          } else if (c.usage) {
+            cur.mids.push(c.mid);
+            cur.calls++;
+            cur.tin += c.usage.tin; cur.tout += c.usage.tout; cur.tcache += c.usage.tcache;
+          }
+          if (c.model && !cur.models.includes(c.model)) cur.models.push(c.model);
+          if (j.status === 'error' || j.status === 'failed') cur.err = true;
+          if (j.timestamp) cur.lastTs = Math.max(cur.lastTs, j.timestamp);
+        }
+        files.set(key, { agent, kind: 'buddyjsonl', m, s, off: newOff, data });
+        markKind('buddyjsonl');
+        // 从最后一个已发轮起重发（进行中的轮会被原地更新）
+        emitBuddyTurns(agent, fp, slug, data, Math.max(0, data.emitted - 1));
+        data.emitted = data.turns.length;
+      } catch {}
+    }
+  }
+}
+
 // ---------------- codex（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl） ----------------
 // 事件流：session_meta(cwd) → event_msg/task_started(开轮, 带 model_context_window)
 //        → response_item/function_call|message(reasoning) → event_msg/token_count(逐次 LLM 用量)
@@ -786,6 +1003,8 @@ function scanAll() {
           if (conf.sessions) scanCodearts(agent, conf.sessions);
         } else if (conf.kind === 'claude') {
           if (conf.sessions) scanClaude(agent, conf.sessions);
+        } else if (conf.kind === 'buddyjsonl') {
+          if (conf.sessions) scanBuddy(agent, conf.sessions);
         } else if (conf.kind === 'codex') {
           if (conf.sessions) scanCodex(agent, conf.sessions);
         } else if (conf.sessions) {
@@ -982,6 +1201,67 @@ function entryContent(id, full) {
           }
         }
         if (turnIdx > src.turn) break;
+      }
+      out.assistant = texts.join('\n');
+      return out;
+    }
+    if (src.kind === 'buddyjsonl') {
+      const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+      let turnIdx = -1, prevTs = 0;
+      const out = { user: '', assistant: '', tools: [], calls: [], v: version };
+      const texts = [];
+      const byMid = new Set();   // 同一次 LLM 调用的多条记录只算一次用量
+      const byCallId = new Map(); // function_call_result 按 callId 精确回填（并行调用不错位）
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let j; try { j = JSON.parse(line); } catch { continue; }
+        if (j.type === 'message' && j.role === 'user') {
+          const t0 = buddyUserText(j.content);
+          if (!t0) continue; // 与 scanBuddy 同口径跳过注入/命令消息
+          turnIdx++;
+          if (turnIdx > src.turn) break;
+          if (turnIdx === src.turn) { out.user = t0; prevTs = j.timestamp || 0; }
+          continue;
+        }
+        if (turnIdx !== src.turn) continue;
+        const ts = j.timestamp || 0;
+        if (j.type === 'message' && j.role === 'assistant') {
+          // 与 scanBuddy 同一口径：只在「带用量的记录」上按 messageId 去重计一次
+          const c = buddyCall(j);
+          if (c.usage && !(c.mid && byMid.has(c.mid))) {
+            if (c.mid) byMid.add(c.mid);
+            out.calls.push({ model: c.model, tin: c.usage.tin, tout: c.usage.tout, tcache: c.usage.tcache, dur: ts && prevTs ? Math.max(0, ts - prevTs) : 0 });
+          }
+          for (const b of (Array.isArray(j.content) ? j.content : [])) if (b && b.type === 'output_text' && b.text) texts.push(String(b.text));
+        } else if (j.type === 'function_call') {
+          const c = buddyCall(j);
+          if (c.usage && !(c.mid && byMid.has(c.mid))) {
+            if (c.mid) byMid.add(c.mid);
+            out.calls.push({ model: c.model, tin: c.usage.tin, tout: c.usage.tout, tcache: c.usage.tcache, dur: ts && prevTs ? Math.max(0, ts - prevTs) : 0 });
+          }
+          const fi = {};
+          const tool = {
+            name: j.name || '?', tid: j.callId || null, ts,
+            input: trunc(String(j.arguments ?? ''), full, fi), inputTrunc: !!fi.t,
+            output: '', error: null,
+          };
+          out.tools.push(tool);
+          if (tool.tid) byCallId.set(tool.tid, tool);
+        } else if (j.type === 'function_call_result') {
+          // callId 精确配对；无 id 时退回第一个空 output（旧格式）
+          const t = (j.callId && byCallId.get(j.callId)) || out.tools.find(x => !x.output);
+          if (t) {
+            const o = j.output;
+            const fo = {};
+            t.output = trunc(typeof o === 'string' ? o : String(o?.text ?? JSON.stringify(o ?? '')), full, fo);
+            t.outputTrunc = !!fo.t;
+            if (j.status && j.status !== 'completed') t.error = j.status;
+            if (ts && t.ts) t.dur = Math.max(0, ts - t.ts); // 工具自身耗时：调用 → 结果
+          }
+        } else {
+          continue;
+        }
+        if (ts) prevTs = ts;
       }
       out.assistant = texts.join('\n');
       return out;

@@ -109,7 +109,13 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 | claude | `~/.claude/projects/<slug>/*.jsonl` | 每消息一行 | 轮（按 user 消息聚合） | ⚠️ 相邻时间戳推算 | ✅ 逐请求累加 |
 | codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | 事件流 | 轮（task_started 分界） | ✅ 时间戳差值 | ✅ 逐次调用 |
 | codearts | `%APPDATA%/codearts-agent/User/logs` | 文本日志 | 轮 | ✅ | ✅ |
-| trace（codebuddy/workbuddy 等） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
+| codebuddy / workbuddy | `~/.codebuddy/projects`、`~/.workbuddy/projects` | `<slug>/<会话 id>.jsonl`，每事件一行 | 轮（按 user 消息聚合） | ✅ 轮级 `durationMs` | ✅ 逐次调用累加（含缓存） |
+| trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
+
+> codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 prompt、模型、token 与工具明细）；
+> 只有当该目录不存在时才回退到 `sessions/ + traces/` 的 trace 解析——后者只有「Agent workflow」外壳，token 恒为 0，读起来像没意义的一堆行。
+
+**内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
 
 **自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf`
 在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
@@ -136,8 +142,11 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 
 ## 数据与配置
 
-- 配置：`~/.atomcode/agent-log/agent-log-config.json`（v2，含扫描节奏 `scanMs`）
+- 配置：`~/.atomcode/agent-log/agent-log-config.json`（v3，含扫描节奏 `scanMs`）
+  - 老版本（v1/v2）会自动升级到 v3；v2 里 codebuddy/workbuddy 若仍是出厂默认的 trace 预设，
+    且本机存在 `~/.codebuddy/projects`，会被就地改成 `projects` 解析；**自己改过路径的一律不动**。
 - 索引：`~/.atomcode/agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
+  - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
 
 ## 常见问题
@@ -147,14 +156,18 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 （没走 npm 就 `node <本目录>/agent-log-server.mjs --ensure`）；
 仍不行多半是 `node` 不在 PATH（`node -v` 确认）。
 
-> 首屏数据要等一次冷启动全扫（trace 格式只能全量重读，本机约 ~8s）；期间页面保持「重连中…」是正常的，
-> 服务端口早已监听，hook 不会因此超时。
+> 首屏数据要等一次冷启动全扫（trace 格式只能全量重读）；本机实测热启动 ~0.6s 出条目、
+> 全量重扫 ~1.7s，期间页面保持「重连中…」是正常的，服务端口早已监听，hook 不会因此超时。
 
 **某个 agent 一直是 0 条**
 侧栏悬停该 agent 看提示里的路径是否存在、格式判定是否符合上表；路径不对可用 `+` 重新手动指定，或直接删掉让自动发现重跑。
 
 **重启后要不要全量重扫**
-不会。带增量偏移的格式（atomcode/claude/codex/codearts）会把偏移持久化，重启只读新增部分。
+不会。带增量偏移的格式（atomcode/claude/codex/codearts/codebuddy/workbuddy）会把偏移持久化，重启只读新增部分。
+
+**codebuddy 某一轮的 token 比它自己记的少**
+个别轮次里 `turn-metrics.tokenDelta` 会大于该轮所有已落盘调用的用量之和（全量抽样约 62/431 轮）——
+大概是有些调用没写进会话文件。面板报的是**可核对的逐次调用之和**，`turn-metrics` 只用来取轮级耗时。
 
 **端口被占**
 服务自身检测到 `EADDRINUSE` 会静默退出（幂等），不会起两个实例。

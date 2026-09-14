@@ -459,10 +459,12 @@ const app = createApp({
     const fmtN = n => !n ? '0' : (n >= 1e6 ? (n/1e6).toFixed(1)+'M' : (n >= 1e3 ? (n/1e3).toFixed(1)+'K' : String(n)));
     const fmtDur = ms => !ms ? '—' : ms < 1000 ? ms+'ms' : ms < 60000 ? (ms/1000).toFixed(1)+'s' : Math.floor(ms/60000)+'m'+Math.round(ms%60000/1000)+'s';
     const fmtTime = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
-    // 无模型条目的标题：trace 非 LLM 调用显示轨迹名；旧格式无统计；claude 未收到回复的轮显示进行中
+    // 无模型条目的标题：trace 显示轨迹名；codebuddy/workbuddy 显示 ai-title 会话标题；
+    // 旧格式无统计；claude 未收到回复的轮显示进行中
     const titleOf = e => {
       if (e.models && e.models.length) return e.models.join(', ');
-      if (e.nollm) return e.name || '(非 LLM 调用)';
+      if (e.name) return e.name;
+      if (e.nollm) return '(非 LLM 调用)';
       if (e.legacy) return '(旧格式 · 无统计)';
       if (e.agent === 'claude' && !e.calls) return '(进行中)';
       return '(无模型信息)';
