@@ -163,7 +163,7 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
     <div class="top-right">
       <el-dropdown trigger="click" placement="bottom-end" @command="setScan">
         <span class="live-tag" :class="{on: live && !paused, paused: live && paused}" :title="paused ? '已暂停定时扫描，点此选择刷新频率' : '点此调整刷新频率'">
-          <span class="dot"></span>{{ liveText }}<el-icon class="caret"><ArrowDown></ArrowDown></el-icon>
+          <span class="dot"></span>{{ liveText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
         </span>
         <template #dropdown>
           <el-dropdown-menu>
