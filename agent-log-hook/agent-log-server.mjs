@@ -163,17 +163,30 @@ function confAvailable(c) {
   return (c.sessions && isDir(c.sessions)) || (c.traces && isDir(c.traces));
 }
 
-// 自动发现：KNOWN_AGENTS 名单逐个探测；已注册的 source:auto 条目目录消失则自动摘除（不报错）
+// 同一份日志目录只允许一个 agent 扫：用户手工加的 codeart 和自动发现的 codearts 指向同一个
+// codearts-agent 目录，两个都注册会重复扫/重复灌条目，自动发现这边让位（手工配置优先）
+function dirTaken(conf, self) {
+  const norm = p => (p ? (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p)) : '');
+  for (const [n, c] of agentConfs) {
+    if (n === self) continue;
+    if (conf.sessions && norm(c.sessions) === norm(conf.sessions)) return n;
+    if (conf.traces && norm(c.traces) === norm(conf.traces)) return n;
+  }
+  return null;
+}
+
+// 自动发现：KNOWN_AGENTS 名单逐个探测；已注册的 source:auto 条目目录消失/被他人占用则自动摘除（不报错）
 function discoverAgents() {
   for (const name of KNOWN_AGENTS) {
     const cur = agentConfs.get(name);
     if (cur) {
-      if (cur.source === 'auto' && !confAvailable(cur)) {
+      const owner = cur.source === 'auto' ? dirTaken(cur, name) : null;
+      if (cur.source === 'auto' && (!confAvailable(cur) || owner)) {
         purgeAgent(name);
         agentConfs.delete(name);
         saveConfig();
         agentNotices.push({ removed: name });
-        console.log('[discover] removed (dir gone):', name);
+        console.log('[discover] removed (' + (owner ? 'dir owned by ' + owner : 'dir gone') + '):', name);
         continue;
       }
       // source:auto 的 kind 可能因解析器升级而过时（如 codex 早期被当成 atomcode），重新嗅探自愈
@@ -192,13 +205,14 @@ function discoverAgents() {
     }
     for (const base of candidateBases(name)) {
       const conf = sniffBase(base);
-      if (conf) {
-        agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'auto' });
-        saveConfig();
-        agentNotices.push({ added: name });
-        console.log('[discover] found:', name, '->', conf.kind, conf.sessions || conf.traces);
-        break;
-      }
+      if (!conf) continue;
+      const owner = dirTaken(conf, name);
+      if (owner) { console.log('[discover] skip', name, '(dir already served by', owner + ')'); break; }
+      agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'auto' });
+      saveConfig();
+      agentNotices.push({ added: name });
+      console.log('[discover] found:', name, '->', conf.kind, conf.sessions || conf.traces);
+      break;
     }
   }
 }
