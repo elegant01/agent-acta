@@ -13,7 +13,11 @@ cmd /c start "" http://127.0.0.1:14570
 如果页面打不开（服务未运行），先运行一次 ensure 脚本拉起服务，再打开页面：
 
 ```
-wscript.exe "C:/Users/4399/.atomcode/tools/agent-log-ensure.vbs"
+wscript.exe "${ATOMCODE_PLUGIN_ROOT}/agent-log-ensure.vbs"
 ```
 
-然后告诉用户：已在浏览器打开「Agent 请求日志」，页面左上角绿点表示实时连接状态，可用 Agent / 项目 / 状态 / 关键词筛选，点击任意卡片展开该轮的用户输入、AI 输出与工具调用明细。
+如果仍打不开（ensure 静默返回），说明机器上没探测到 node.exe —— 让用户确认 `node -v` 可用后再重试。
+
+然后告诉用户：已在浏览器打开「Agent 请求日志」，页面左上角绿点表示实时连接状态，可用 Agent / 项目 / 状态 / 关键词筛选，
+点击任意卡片展开该轮的用户输入、AI 输出、执行链路与工具调用明细。
+侧边栏每个 agent 旁的开关可临时禁用（禁用只停止扫描并隐藏条目，不删配置）。

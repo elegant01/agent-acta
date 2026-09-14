@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent 请求日志</title>
+<link rel="stylesheet" href="/vendor/element-plus.css">
+<style>
+:root{
+  --bg:#fff; --card:#fff; --border:#e5e7ee; --border-light:#eef0f4;
+  --text:#1f2329; --regular:#3d4454; --secondary:#646a73; --placeholder:#8f959e;
+  --primary:#3b74e7; --green:#18a058; --green-bg:#e9f7ef; --red:#d03050;
+  --panel:#f7f8fa;
+  --atomcode:#3b74e7; --codebuddy:#18a058; --workbuddy:#7c5cd6;
+  --el-color-primary:#3b74e7; --el-color-success:#18a058; --el-color-danger:#d03050;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body,#app{height:100%}
+body{background:var(--bg);color:var(--regular);font:14px/1.6 "PingFang SC",Arial,"Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
+
+/* ===== 顶栏 ===== */
+.topbar{height:56px;background:var(--card);border-bottom:1px solid var(--border);box-shadow:0 1px 6px rgba(31,35,41,.06);display:flex;align-items:center;padding:0 20px;position:relative;z-index:10}
+.brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;color:var(--text)}
+.brand .logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#3b74e7,#18a058);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.live-tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--secondary);background:var(--panel);border:1px solid var(--border);border-radius:20px;padding:3px 12px}
+.live-tag .dot{width:8px;height:8px;border-radius:50%;background:#a8abb2}
+.live-tag.on .dot{background:var(--green);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+
+/* ===== 布局 ===== */
+.layout{display:flex;height:calc(100vh - 56px)}
+.side{width:212px;flex:none;background:#fafbfc;border-right:1px solid var(--border);padding:12px 10px;overflow-y:auto}
+.main-outer{flex:1;background:#f6f8f9;padding:14px 16px 0;display:flex;min-width:0}
+.main{flex:1;overflow-y:auto;padding:20px 24px 40px;background:#fff;border:1px solid var(--border);border-bottom:none;border-radius:12px 12px 0 0;min-width:0}
+
+/* ===== 侧栏 ===== */
+.nav-label{font-size:12px;color:var(--placeholder);padding:12px 12px 6px}
+.nav-item{display:flex;align-items:center;gap:9px;padding:8px 12px;border-radius:6px;font-size:13.5px;color:var(--regular);cursor:pointer;user-select:none;margin-bottom:2px;transition:background .15s}
+.nav-item:hover{background:var(--panel)}
+.nav-item.active{background:var(--green-bg);color:#0f7a4d;font-weight:700}
+.nav-item .cnt{margin-left:auto;font-size:12px;color:var(--placeholder);font-weight:400;font-variant-numeric:tabular-nums}
+.nav-item .adot{width:8px;height:8px;border-radius:50%;flex:none}
+.agent-label{display:flex;align-items:center}
+.add-btn{margin-left:auto;cursor:pointer;color:var(--secondary);border-radius:4px;padding:2px;transition:all .15s}
+.add-btn:hover{color:#fff;background:var(--primary)}
+.del-btn{color:var(--placeholder);cursor:pointer;border-radius:4px;padding:1px;flex:none;display:none}
+.nav-item:hover .del-btn{display:inline-flex}
+.del-btn:hover{color:#fff;background:var(--red)}
+.form-tip{font-size:12px;color:var(--placeholder);line-height:1.5;margin-top:6px}
+.tried{margin-top:10px;font-size:12px;color:var(--secondary)}
+.tried-t{margin-bottom:2px}
+.tried-p{font-family:Consolas,Menlo,monospace;color:var(--placeholder);word-break:break-all}
+.side-foot{padding:10px 12px 4px;border-top:1px solid var(--border-light);margin-top:10px}
+
+/* ===== 页头 ===== */
+.page-head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
+.statline{color:var(--placeholder);font-size:12.5px;margin-top:2px}
+.filters{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.filters .el-input{width:220px}
+.filters .el-select{width:160px}
+.filters .el-select.slim{width:120px}
+
+/* ===== 请求卡片 ===== */
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:14px;cursor:pointer;box-shadow:0 1px 2px rgba(16,24,40,.04);transition:box-shadow .18s,border-color .18s}
+.card:hover{box-shadow:0 4px 16px rgba(16,24,40,.08);border-color:#d8dce4}
+.card.sel{border-color:var(--primary);box-shadow:0 4px 16px rgba(59,116,231,.14)}
+.card-top{display:flex;align-items:center;gap:12px}
+.avatar{width:36px;height:36px;border-radius:9px;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:#fff}
+.avatar-img{width:36px;height:36px;border-radius:9px;flex:none;background:#fff;border:1px solid var(--border-light);padding:3px;object-fit:contain}
+.adot-img{width:14px;height:14px;flex:none;object-fit:contain}
+.avatar.atomcode{background:var(--atomcode)}
+.avatar.codebuddy{background:var(--codebuddy)}
+.avatar.workbuddy{background:var(--workbuddy)}
+.title-block{min-width:0}
+.title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.title-line b{font-size:15px;color:var(--text);font-weight:600}
+.mini-tag{font-size:11px;color:var(--secondary);background:#f2f3f5;border-radius:4px;padding:0 6px;height:18px;line-height:18px;font-weight:500}
+.sub-line{font-size:12.5px;color:var(--placeholder);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:640px}
+.tags-right{margin-left:auto;display:flex;gap:8px;flex:none;align-items:center}
+
+/* 状态标签（XAPI 浅色风） */
+.tag{font-size:12px;font-weight:600;border-radius:20px;padding:2px 10px;line-height:18px;white-space:nowrap}
+.tag-ok{color:#16a34a;background:#e9f9ef}
+.tag-err{color:#dc2626;background:#fdecec}
+.tag-plain{color:var(--secondary);background:#f2f3f5;font-weight:500}
+
+/* 指标组 */
+.metrics{display:flex;gap:14px;margin-top:14px;flex-wrap:wrap}
+.m-group{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 16px 12px}
+.m-label{font-size:12px;color:var(--placeholder);font-weight:500;display:flex;align-items:center;gap:4px;margin-bottom:5px}
+.m-vals{display:flex;align-items:center;gap:26px;flex-wrap:wrap}
+.m-val{display:inline-flex;align-items:center;gap:6px;font-size:15px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.m-val .el-icon{color:var(--placeholder);font-size:15px}
+.m-val.hi{color:var(--primary)}
+.m-val.hi .el-icon{color:var(--primary)}
+.m-val small{font-size:11px;color:var(--placeholder);font-weight:400}
+/* Token 悬浮明细 */
+.tok-q{font-size:13px;color:var(--placeholder);cursor:help;display:inline-flex;align-items:center}
+.tok-q:hover{color:var(--primary)}
+.tok-tip{min-width:150px;font-size:12px;line-height:1.9}
+.tok-tip .tr{display:flex;justify-content:space-between;gap:24px}
+.tok-tip .tr span:last-child{font-variant-numeric:tabular-nums;font-weight:600}
+.tok-tip .sep{height:1px;background:rgba(255,255,255,.22);margin:4px 0}
+/* 侧栏开关 / 缺失标记 */
+.agent-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item .sw{margin-left:auto;flex:none;display:inline-flex}
+.nav-item .cnt+.sw{margin-left:8px}
+.nav-item.off .agent-name{opacity:.55}
+.mini-warn{font-size:11px;color:#c26a1b}
+/* trace span 树 */
+.span-list{border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
+.span-row{display:flex;align-items:center;gap:10px;padding:5px 14px;font-size:12.5px;background:var(--panel);font-variant-numeric:tabular-nums}
+.span-row+.span-row{border-top:1px solid var(--border-light)}
+.span-row .sn{color:var(--regular);font-family:Consolas,Menlo,monospace;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.span-row .st{color:var(--placeholder);font-size:11px;flex:none}
+.span-row .sd{margin-left:auto;color:var(--secondary);flex:none}
+.span-row .serr{color:var(--red);font-size:11px;flex:none}
+.more-btn{font-size:12px;color:var(--primary);cursor:pointer;user-select:none;display:inline-block;margin-top:4px}
+.more-btn:hover{text-decoration:underline}
+.ctx-track{display:inline-block;width:64px;height:5px;border-radius:3px;background:#e3e6ec;overflow:hidden}
+.ctx-track i{display:block;height:100%;background:var(--primary);border-radius:2px}
+
+/* 卡片底部 */
+.card-foot{display:flex;align-items:center;margin-top:12px;font-size:12px;color:var(--placeholder)}
+.card-foot .r{margin-left:auto;color:var(--placeholder);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%}
+
+/* 展开详情 */
+.detail{margin-top:14px;border-top:1px dashed var(--border);padding-top:12px;cursor:default}
+.detail h4{font-size:12px;color:var(--secondary);font-weight:600;margin:12px 0 6px}
+.detail h4:first-child{margin-top:0}
+.detail pre{white-space:pre-wrap;word-break:break-word;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 14px;max-height:360px;overflow:auto;font-size:12.5px;color:var(--regular);font-family:Consolas,Menlo,monospace}
+.tool-item{border:1px solid var(--border-light);border-radius:8px;background:var(--panel);margin:8px 0;padding:10px 14px}
+.tool-head{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--text)}
+.tool-head .tname{color:var(--primary);font-family:Consolas,Menlo,monospace}
+.tool-head .terr{color:var(--red);font-weight:400;font-size:12px}
+.tool-head .tdur{margin-left:auto;color:var(--secondary);font-weight:400;font-size:12px;font-variant-numeric:tabular-nums}
+.tool-item pre{max-height:150px;margin-top:6px}
+.call-list{border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
+.call-row{display:flex;align-items:center;gap:14px;padding:7px 14px;font-size:12.5px;background:var(--panel)}
+.call-row+.call-row{border-top:1px solid var(--border-light)}
+.call-row .ci{color:var(--placeholder);font-variant-numeric:tabular-nums;flex:none;width:32px}
+.call-row .cm{color:var(--primary);font-family:Consolas,Menlo,monospace;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call-row .cd{margin-left:auto;color:var(--secondary);font-variant-numeric:tabular-nums;flex:none}
+.call-row .ct{color:var(--text);font-variant-numeric:tabular-nums;flex:none}
+.call-row .cerr{color:var(--red);font-size:12px;flex:none}
+
+#loadmore{width:100%}
+.empty{padding:56px;text-align:center;color:var(--placeholder);font-size:13px;background:var(--card);border:1px solid var(--border);border-radius:12px}
+</style>
+</head>
+<body>
+<div id="app" v-cloak>
+  <el-config-provider :locale="zhCn">
+  <header class="topbar">
+    <div class="brand"><span class="logo">A</span>AgentLog</div>
+    <div class="top-right">
+      <span class="live-tag" :class="{on: live}"><span class="dot"></span>{{ liveText }}</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="side">
+      <div class="nav-label" style="padding-top:2px">菜单</div>
+      <div class="nav-item active">
+        <el-icon><Document></Document></el-icon>请求日志
+      </div>
+      <div class="nav-label agent-label">Agent
+        <el-icon class="add-btn" title="添加 agent" @click="openAdd"><Plus></Plus></el-icon>
+      </div>
+      <div class="nav-item" :class="{active: fAgent===''}" @click="fAgent=''">
+        <span class="adot" style="background:#a8abb2"></span>全部<span class="cnt">{{ all.length }}</span>
+      </div>
+      <div v-for="name in sideAgents" :key="name" class="nav-item" :class="{active: fAgent===name, off: isDisabled(name)}" @click="fAgent=name" :title="pathTip(name)">
+        <img v-if="agentIcon(name)" class="adot-img" :src="agentIcon(name)">
+        <span v-else class="adot" :style="{background: agentColor(name)}"></span>
+        <span class="agent-name">{{ name }}</span>
+        <el-icon v-if="isMissing(name)" class="mini-warn" title="日志目录不存在，条目来自内存或手动配置"><Warning></Warning></el-icon>
+        <span class="cnt">{{ agents[name] || 0 }}</span>
+        <el-switch class="sw" size="small" :model-value="!isDisabled(name)" :disabled="toggleLoading===name"
+          title="启用 / 禁用（禁用不移除配置，仅停止扫描并隐藏条目）" @click.stop @change="v => toggleAgentUI(name, v)"></el-switch>
+        <el-icon v-if="agentsMeta[name] && !agentsMeta[name].builtin" class="del-btn" title="移除该 agent" @click.stop="removeAgentUI(name)"><Close></Close></el-icon>
+      </div>
+      <div class="side-foot">
+        <el-checkbox v-model="showNoLLM" size="small">显示非 LLM 轨迹</el-checkbox>
+      </div>
+    </aside>
+
+    <div class="main-outer">
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <h1>请求日志</h1>
+          <div class="statline">共 {{ all.length }} 条 · 匹配 {{ filtered.length }} 条<span v-if="capped" style="color:#c26a1b"> · 仅保留最近 5000 条</span></div>
+        </div>
+        <div class="filters">
+          <el-input v-model="fSearch" placeholder="搜索内容 / 会话 / 模型…" clearable :prefix-icon="Search"></el-input>
+          <el-select v-model="fProject" placeholder="全部项目" clearable filterable>
+            <el-option v-for="p in projectList" :key="p" :label="p" :value="p"></el-option>
+          </el-select>
+          <el-select v-model="fStatus" placeholder="全部状态" clearable class="slim">
+            <el-option label="成功" value="ok"></el-option>
+            <el-option label="出错" value="error"></el-option>
+          </el-select>
+          <el-select v-model="fLimit" class="slim" @change="loadSnapshot">
+            <el-option label="100 条/页" :value="100"></el-option>
+            <el-option label="500 条/页" :value="500"></el-option>
+            <el-option label="2000 条/页" :value="2000"></el-option>
+          </el-select>
+          <el-button circle :icon="Download" title="导出当前筛选结果（JSON）" @click="exportJSON"></el-button>
+          <el-button circle :icon="Refresh" title="刷新" @click="refresh"></el-button>
+        </div>
+      </div>
+
+      <div v-if="!visible.length" class="empty">暂无匹配的请求记录</div>
+
+      <div v-for="e in visible" :key="e.id" class="card" :class="{sel: expandedId===e.id}" @click="toggle(e.id)">
+        <div class="card-top">
+          <img v-if="iconOf(e)" class="avatar-img" :src="iconOf(e)">
+          <span v-else class="avatar" :style="{background: agentColor(e.agent)}">{{ agentLetter(e.agent) }}</span>
+          <div class="title-block">
+            <div class="title-line">
+              <b>{{ titleOf(e) }}</b>
+              <span class="mini-tag">{{ e.agent }}</span>
+              <span v-if="e.nollm" class="mini-tag" style="color:var(--placeholder)">非 LLM</span>
+            </div>
+            <div class="sub-line">{{ e.preview || '(无文本预览)' }}</div>
+          </div>
+          <div class="tags-right">
+            <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? '200' : 'ERR' }}</span>
+            <span class="tag tag-plain">TURN</span>
+            <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="m-group">
+            <div class="m-label">Token
+              <el-tooltip placement="top" effect="dark" :show-after="200">
+                <template #content>
+                  <div class="tok-tip">
+                    <div class="tr"><span>输入</span><span>{{ (e.tin||0).toLocaleString() }}</span></div>
+                    <div class="tr"><span>输出</span><span>{{ (e.tout||0).toLocaleString() }}</span></div>
+                    <div class="tr"><span>缓存命中</span><span>{{ (e.tcache||0).toLocaleString() }}</span></div>
+                    <div class="sep"></div>
+                    <div class="tr"><span>合计</span><span>{{ (e.total||0).toLocaleString() }}</span></div>
+                  </div>
+                </template>
+                <el-icon class="tok-q"><QuestionFilled></QuestionFilled></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="m-vals">
+              <span class="m-val"><el-icon><Top></Top></el-icon>{{ fmtN(e.tin) }}</span>
+              <span class="m-val"><el-icon><Bottom></Bottom></el-icon>{{ fmtN(e.tout) }}</span>
+              <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtN(e.total) }}</span>
+              <span class="m-val"><el-icon><Files></Files></el-icon>{{ fmtN(e.tcache) }}</span>
+            </div>
+          </div>
+          <div class="m-group">
+            <div class="m-label">上下文</div>
+            <div class="m-vals">
+              <template v-if="e.ctx">
+                <span class="m-val">{{ fmtN(e.total) }} <small>/ {{ fmtN(e.ctx) }}</small></span>
+                <span class="m-val"><span class="ctx-track"><i :style="{width: ctxPct(e)+'%'}"></i></span> {{ ctxPct(e) }}%</span>
+              </template>
+              <span v-else class="m-val" style="color:var(--placeholder);font-weight:400">—</span>
+            </div>
+          </div>
+          <div class="m-group">
+            <div class="m-label">调用</div>
+            <div class="m-vals">
+              <span v-if="e.calls != null" class="m-val"><el-icon><Lightning></Lightning></el-icon>{{ e.calls }} <small>次 LLM</small></span>
+              <span class="m-val"><el-icon><SetUp></SetUp></el-icon>{{ e.tools }} <small>工具</small></span>
+              <span v-if="e.rounds != null" class="m-val"><el-icon><Timer></Timer></el-icon>{{ e.rounds }} <small>轮</small></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span>{{ fmtTime(e.time) }}</span>
+          <span class="r">{{ e.project }} · {{ e.session }}</span>
+        </div>
+
+        <div v-if="expandedId===e.id" class="detail" @click.stop>
+          <template v-if="detailOf(e.id)">
+            <h4>用户输入</h4>
+            <pre>{{ detailOf(e.id).user || '(空)' }}</pre>
+            <template v-if="detailOf(e.id).assistant">
+              <h4>AI 输出</h4>
+              <pre>{{ detailOf(e.id).assistant }}</pre>
+            </template>
+            <template v-if="detailOf(e.id).spans && detailOf(e.id).spans.length">
+              <h4>执行链路（{{ detailOf(e.id).spans.length }} 个 span）</h4>
+              <div class="span-list">
+                <div v-for="(sp, i) in detailOf(e.id).spans" :key="i" class="span-row" :style="{paddingLeft: (14 + sp.depth*18) + 'px'}">
+                  <span class="sn">{{ sp.name }}</span>
+                  <span v-if="sp.type" class="st">{{ sp.type }}</span>
+                  <span v-if="sp.error" class="serr">✗ {{ sp.error }}</span>
+                  <span class="sd">{{ fmtDur(sp.dur) }}</span>
+                </div>
+              </div>
+            </template>
+            <template v-if="detailOf(e.id).calls && detailOf(e.id).calls.length">
+              <h4>LLM 调用明细（{{ detailOf(e.id).calls.length }} 次）</h4>
+              <div class="call-list">
+                <div v-for="(c, i) in detailOf(e.id).calls" :key="i" class="call-row">
+                  <span class="ci">#{{ i + 1 }}</span>
+                  <span class="cm">{{ c.model || 'generation' }}</span>
+                  <span v-if="c.error" class="cerr">✗ {{ c.error }}</span>
+                  <span class="cd">{{ fmtDur(c.dur) }}</span>
+                  <span v-if="c.tin != null && c.model" class="ct">↑{{ fmtN(c.tin) }} · ↓{{ fmtN(c.tout) }}<template v-if="c.tcache"> · 缓存 {{ fmtN(c.tcache) }}</template></span>
+                </div>
+              </div>
+            </template>
+            <template v-if="detailOf(e.id).tools && detailOf(e.id).tools.length">
+              <h4>工具调用（{{ detailOf(e.id).tools.length }}）</h4>
+              <div v-for="(t, i) in detailOf(e.id).tools" :key="i" class="tool-item">
+                <div class="tool-head">
+                  <span class="tname">{{ t.name }}</span>
+                  <span v-if="t.error" class="terr">✗ {{ t.error }}</span>
+                  <span v-if="t.dur!=null" class="tdur">{{ fmtDur(t.dur) }}</span>
+                </div>
+                <pre v-if="t.input">{{ t.input }}</pre>
+                <span v-if="t.inputTrunc" class="more-btn" @click="loadFull(e.id)">输入已截断，查看完整内容</span>
+                <pre v-if="t.output">{{ t.output }}</pre>
+                <span v-if="t.outputTrunc" class="more-btn" @click="loadFull(e.id)">输出已截断，查看完整内容</span>
+              </div>
+            </template>
+            <div v-if="isLive(e.id)" class="more-btn" @click="reloadDetail(e.id)">该 agent 最新一轮 · 详情会随新日志自动刷新，也可点此手动重取</div>
+          </template>
+          <el-skeleton v-else :rows="3" animated></el-skeleton>
+        </div>
+      </div>
+
+      <el-button v-if="shown < filtered.length" id="loadmore" plain @click="shown += STEP">
+        加载更多（还有 {{ filtered.length - shown }} 条）
+      </el-button>
+    </main>
+    </div>
+  </div>
+
+  <el-dialog v-model="addVisible" title="添加 agent" width="460px" append-to-body>
+    <el-form label-position="top" @submit.prevent>
+      <el-form-item label="Agent 名称">
+        <el-input v-model="addForm.name" placeholder="如 claude、trae、cursor…" @keyup.enter="submitAdd"></el-input>
+        <div class="form-tip">留空路径时按平台自动探测：~/.名称（全平台）、%APPDATA%（Win）、Application Support（mac）、~/.config（Linux/HarmonyOS）</div>
+        <div class="form-tip">已知 agent（claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf）服务启动时会自动发现，无需手动添加。</div>
+      </el-form-item>
+      <el-form-item label="日志路径（可选）">
+        <el-input v-model="addForm.path" placeholder="手动指定根目录，或 sessions / projects 目录" @keyup.enter="submitAdd"></el-input>
+      </el-form-item>
+      <el-alert v-if="addError" :title="addError" type="error" :closable="false" show-icon></el-alert>
+      <div v-if="addTried.length" class="tried">
+        <div class="tried-t">已尝试以下路径：</div>
+        <div v-for="t in addTried" :key="t" class="tried-p">{{ t }}</div>
+      </div>
+    </el-form>
+    <template #footer>
+      <el-button @click="addVisible=false">取消</el-button>
+      <el-button type="primary" :loading="addLoading" @click="submitAdd">添加</el-button>
+    </template>
+  </el-dialog>
+  </el-config-provider>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/vendor/element-plus.full.min.js"></script>
+<script src="/vendor/element-plus.zh-cn.js"></script>
+<script src="/vendor/element-plus-icons.js"></script>
+<script>
+const { createApp, ref, computed, reactive } = Vue;
+const { Document, Top, Bottom, Coin, Files, Lightning, SetUp, Timer, Search, Refresh, Download, QuestionFilled, Warning } = ElementPlusIconsVue || {};
+const { ElMessage, ElMessageBox } = ElementPlus;
+
+// 品牌色 / 品牌图标映射（图标来自 @lobehub/icons 静态 SVG，已本地化到 /vendor/）
+const AGENT_COLORS = { atomcode: '#3b74e7', codebuddy: '#18a058', workbuddy: '#7c5cd6', claude: '#d97757' };
+const PALETTE = ['#3b74e7', '#18a058', '#7c5cd6', '#c26a1b', '#c2185b', '#0e9aa7', '#795548'];
+const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', openclaw: 'openclaw-color.svg', qoder: 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg' };
+const MODEL_ICONS = [
+  ['claude', 'claude-color.svg'],
+  ['chatglm', 'chatglm-color.svg'], ['glm', 'zai.svg'], ['zhipu', 'zhipu-color.svg'], ['zai', 'zai.svg'],
+  ['deepseek', 'deepseek-color.svg'],
+  ['qwen', 'qwen-color.svg'],
+  ['codex', 'codex-color.svg'],
+  ['gpt', 'openai.svg'], ['openai', 'openai.svg'],
+  ['gemini', 'gemini-color.svg'],
+  ['grok', 'grok.svg'],
+  ['kimi', 'kimi.svg'], ['moonshot', 'moonshot.svg'],
+  ['doubao', 'doubao-color.svg'],
+  ['minimax', 'minimax-color.svg'],
+  ['hunyuan', 'hunyuan-color.svg'],
+  ['wenxin', 'wenxin-color.svg'], ['ernie', 'wenxin-color.svg'],
+  ['mimo', 'xiaomimimo.svg'],
+  ['yuanbao', 'yuanbao-color.svg'], ['bytedance', 'bytedance-color.svg'], ['pangu', 'huawei-color.svg'],
+];
+
+const app = createApp({
+  setup() {
+    const all = ref([]);
+    const agents = ref({});
+    const projects = ref({});
+    const fAgent = ref('');
+    const fSearch = ref('');
+    const fProject = ref('');
+    const fStatus = ref('');
+    const showNoLLM = ref(false); // 非 LLM 轨迹（0 token 的 workflow/skill 调用）默认隐藏
+    const fLimit = ref(2000);
+    const shown = ref(200);
+    const STEP = 200;
+    const expandedId = ref(null);
+    const details = reactive({}); // id -> content | undefined(loading)
+    const live = ref(false);
+    const liveText = ref('连接中…');
+    const zhCn = (typeof ElementPlusLocaleZhCn !== 'undefined') ? ElementPlusLocaleZhCn : undefined;
+    const agentsMeta = ref({}); // name -> {kind, sessions, traces, builtin}
+    const addVisible = ref(false);
+    const addForm = reactive({ name: '', path: '' });
+    const addError = ref('');
+    const addTried = ref([]);
+    const addLoading = ref(false);
+    const toggleLoading = ref('');   // 正在切换启停的 agent 名（防连点）
+    const capped = ref(false);       // all 是否已触达前端上限被截断
+    const MAX_ALL = 5000;            // 前端内存上限（超出丢最旧，只保留最近 5000 条）
+    const liveIds = ref(new Set());  // 进行中的轮（最后一条），SSE update 到达时自动重取详情
+    const fullIds = ref(new Set());  // 已请求过完整内容的详情（不再回退到截断版）
+    let appliedSeq = 0;              // 已应用的 SSE seq，乱序保护
+
+    const fmtN = n => !n ? '0' : (n >= 1e6 ? (n/1e6).toFixed(1)+'M' : (n >= 1e3 ? (n/1e3).toFixed(1)+'K' : String(n)));
+    const fmtDur = ms => !ms ? '—' : ms < 1000 ? ms+'ms' : ms < 60000 ? (ms/1000).toFixed(1)+'s' : Math.floor(ms/60000)+'m'+Math.round(ms%60000/1000)+'s';
+    const fmtTime = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
+    // 无模型条目的标题：trace 非 LLM 调用显示轨迹名；旧格式无统计；claude 未收到回复的轮显示进行中
+    const titleOf = e => {
+      if (e.models && e.models.length) return e.models.join(', ');
+      if (e.nollm) return e.name || '(非 LLM 调用)';
+      if (e.legacy) return '(旧格式 · 无统计)';
+      if (e.agent === 'claude' && !e.calls) return '(进行中)';
+      return '(无模型信息)';
+    };
+    const agentLetter = a => ({ atomcode: 'A', codebuddy: 'C', workbuddy: 'W' })[a] || (String(a || '?')[0] || '?').toUpperCase();
+    const ctxPct = e => e.ctx ? Math.min(100, Math.round(e.total / e.ctx * 100)) : 0;
+    const detailOf = id => details[id];
+
+    const filtered = computed(() => {
+      const q = fSearch.value.toLowerCase();
+      return all.value.filter(e => {
+        if (!showNoLLM.value && e.nollm) return false;
+        if (fAgent.value && e.agent !== fAgent.value) return false;
+        if (fProject.value && e.project !== fProject.value) return false;
+        if (fStatus.value && e.status !== fStatus.value) return false;
+        if (q && !((e.preview||'').toLowerCase().includes(q) || (e.session||'').toLowerCase().includes(q)
+          || (e.models||[]).join(',').toLowerCase().includes(q) || (e.project||'').toLowerCase().includes(q))) return false;
+        return true;
+      });
+    });
+    const visible = computed(() => filtered.value.slice(0, shown.value));
+    const projectList = computed(() => Object.keys(projects.value).sort());
+    const sideAgents = computed(() => [...new Set([...Object.keys(agentsMeta.value), ...Object.keys(agents.value)])].sort());
+
+    // ----- 图标 / 颜色 -----
+    const agentColor = name => {
+      if (AGENT_COLORS[name]) return AGENT_COLORS[name];
+      let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+      return PALETTE[h % PALETTE.length];
+    };
+    const agentIcon = name => AGENT_ICONS[name] ? '/vendor/' + AGENT_ICONS[name] : null;
+    const isDisabled = name => { const m = agentsMeta.value[name]; return !!m && m.enabled === false; };
+    const isMissing = name => { const m = agentsMeta.value[name]; return !!m && !!m.missing; };
+    // 进行中的轮：该 agent 最新一条（只有它还在增长）；trace 为一次性写入，不参与
+    const isLive = id => liveIds.value.has(id);
+    // 前缀匹配表：模型名以这些前缀开头即命中（hy3/hy-t1→混元、seedance→豆包等），优先于子串匹配
+    const MODEL_PREFIX_ICONS = [
+      ['deepseek', 'deepseek-color.svg'],
+      ['qwen', 'qwen-color.svg'],
+      ['glm', 'zai.svg'], ['chatglm', 'chatglm-color.svg'], ['zhipu', 'zhipu-color.svg'],
+      ['doubao', 'doubao-color.svg'], ['seed', 'doubao-color.svg'], // seedance/seed1.6 等字节系→豆包
+      ['hy', 'hunyuan-color.svg'], ['hunyuan', 'hunyuan-color.svg'],
+      ['kimi', 'kimi.svg'], ['moonshot', 'moonshot.svg'],
+      ['gemini', 'gemini-color.svg'],
+      ['grok', 'grok.svg'],
+      ['claude', 'claude-color.svg'],
+      ['gpt', 'openai.svg'], ['o3', 'openai.svg'], ['o4', 'openai.svg'],
+      ['minimax', 'minimax-color.svg'], ['abab', 'minimax-color.svg'],
+      ['ernie', 'wenxin-color.svg'], ['wenxin', 'wenxin-color.svg'],
+      ['mimo', 'xiaomimimo.svg'],
+      ['pangu', 'huawei-color.svg'],
+      ['yuanbao', 'yuanbao-color.svg'],
+    ];
+    const modelIcon = models => {
+      const list = models || [];
+      for (const m of list) {
+        const s = String(m).toLowerCase();
+        for (const [p, f] of MODEL_PREFIX_ICONS) if (s.startsWith(p)) return '/vendor/' + f;
+      }
+      const joined = list.join(',').toLowerCase();
+      for (const [k, f] of MODEL_ICONS) if (joined.includes(k)) return '/vendor/' + f;
+      return null;
+    };
+    const iconOf = e => modelIcon(e.models) || agentIcon(e.agent);
+    const pathTip = name => {
+      const m = agentsMeta.value[name];
+      if (!m) return '';
+      return ['格式: ' + m.kind, m.source ? '来源: ' + m.source : '', m.enabled === false ? '已禁用' : '', m.missing ? '目录不存在' : '',
+        m.sessions, m.traces].filter(Boolean).join('\n');
+    };
+
+    // ----- agent 管理 -----
+    async function loadAgents() {
+      try {
+        const r = await fetch('/api/agents');
+        const arr = await r.json();
+        const m = {}; for (const a of arr) m[a.name] = a;
+        agentsMeta.value = m;
+      } catch {}
+    }
+    function openAdd() {
+      addForm.name = ''; addForm.path = ''; addError.value = ''; addTried.value = [];
+      addVisible.value = true;
+    }
+    async function submitAdd() {
+      if (!addForm.name.trim()) { addError.value = '请填写 agent 名称'; return; }
+      addError.value = ''; addTried.value = []; addLoading.value = true;
+      try {
+        const r = await fetch('/api/agents', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: addForm.name, path: addForm.path || undefined }),
+        });
+        const j = await r.json();
+        if (!j.ok) { addError.value = j.error || '添加失败'; addTried.value = j.tried || []; return; }
+        ElMessage.success('已添加 ' + j.name + '（' + j.kind + ' 格式 · ' + (j.sessions || j.traces) + '）');
+        addVisible.value = false;
+        await Promise.all([loadAgents(), loadSnapshot()]);
+      } catch (e) { addError.value = e.message; }
+      finally { addLoading.value = false; }
+    }
+    async function toggleAgentUI(name, enabled) {
+      toggleLoading.value = name;
+      try {
+        const r = await fetch('/api/agents/toggle', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, enabled }),
+        });
+        const j = await r.json();
+        if (!j.ok) { ElMessage.error(j.error || '操作失败'); return; }
+        // 禁用：立刻本地摘掉该 agent 的条目（不等 SSE，3 秒内必消失）
+        if (!enabled) all.value = all.value.filter(e => e.agent !== name);
+        ElMessage.success((enabled ? '已启用 ' : '已禁用 ') + name);
+        await Promise.all([loadAgents(), loadSnapshot()]);
+      } catch (e) { ElMessage.error(e.message); }
+      finally { toggleLoading.value = ''; }
+    }
+    async function removeAgentUI(name) {
+      try {
+        await ElMessageBox.confirm('移除 agent「' + name + '」？列表条目会被清除（不删本地日志文件）。', '移除 agent',
+          { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消' });
+      } catch { return; }
+      try {
+        const r = await fetch('/api/agents?name=' + encodeURIComponent(name), { method: 'DELETE' });
+        const j = await r.json();
+        if (j.ok) {
+          ElMessage.success('已移除 ' + name);
+          if (fAgent.value === name) fAgent.value = '';
+          await Promise.all([loadAgents(), loadSnapshot()]);
+        } else ElMessage.error(j.error || '移除失败');
+      } catch (e) { ElMessage.error(e.message); }
+    }
+
+    async function loadSnapshot() {
+      const r = await fetch('/api/snapshot?limit=' + fLimit.value);
+      const j = await r.json();
+      all.value = trimAll(j.entries);
+      agents.value = j.agents; projects.value = j.projects;
+      appliedSeq = j.seq || 0;
+      recomputeLive();
+      shown.value = STEP;
+    }
+    function refresh() { shown.value = STEP; loadSnapshot(); }
+
+    // 前端上限：all 超过 MAX_ALL 丢弃最旧（服务端已按时间降序返回）
+    function trimAll(list) {
+      if (list.length <= MAX_ALL) { capped.value = false; return list; }
+      capped.value = true;
+      return list.slice(0, MAX_ALL);
+    }
+    // 进行中的轮 = 每个 agent 最新一条（其详情会随日志增长）
+    function recomputeLive() {
+      const latest = {};
+      for (const e of all.value) {
+        const t = e.time || 0;
+        if (!latest[e.agent] || t > (latest[e.agent].time || 0)) latest[e.agent] = e;
+      }
+      const s = new Set();
+      for (const k in latest) if (latest[k].agent !== 'trace') s.add(latest[k].id);
+      liveIds.value = s;
+    }
+
+    async function fetchDetail(id, full) {
+      const r = await fetch('/api/entry?id=' + encodeURIComponent(id) + (full ? '&full=1' : ''));
+      return await r.json();
+    }
+    async function toggle(id) {
+      expandedId.value = expandedId.value === id ? null : id;
+      if (expandedId.value && !details[id]) {
+        try { details[id] = await fetchDetail(id, false); }
+        catch (err) { details[id] = { user: '[加载失败: ' + err.message + ']', assistant: '', tools: [] }; }
+      }
+    }
+    // 懒加载完整内容（后端按 800 字符截断时用）
+    async function loadFull(id) {
+      if (fullIds.value.has(id)) return;
+      fullIds.value = new Set(fullIds.value).add(id);
+      try { details[id] = await fetchDetail(id, true); } catch (e) { ElMessage.error(e.message); }
+    }
+    // 进行中的轮手动重取（SSE 到达时也会自动重取已展开的轮）
+    async function reloadDetail(id) {
+      try { details[id] = await fetchDetail(id, fullIds.value.has(id)); } catch (e) { ElMessage.error(e.message); }
+    }
+
+    function applyUpdate(entries, agentCounts, projectCounts) {
+      if (!entries || !entries.length) return;
+      const map = new Map(all.value.map((x, i) => [x.id, i]));
+      const added = [];
+      for (const e of entries) {
+        const i = map.get(e.id);
+        if (i !== undefined) all.value[i] = e;
+        else added.push(e);
+      }
+      if (added.length) {
+        all.value = added.concat(all.value).sort((a, b) => (b.time||0) - (a.time||0));
+      } else if (entries.some(e => map.get(e.id) !== undefined)) {
+        // 原地更新后顺序可能变（时间戳被回填），仅在有变化时重排
+        all.value = [...all.value].sort((a, b) => (b.time||0) - (a.time||0));
+      }
+      if (all.value.length > MAX_ALL) all.value = trimAll(all.value);
+      // 计数以服务端为准（本地累加会因增量/淘汰而漂移）
+      if (agentCounts) agents.value = agentCounts;
+      if (projectCounts) projects.value = projectCounts;
+      recomputeLive();
+      // 进行中且已展开的轮：自动重取详情（首屏刷新页面也能看到新内容）
+      for (const e of entries) if (expandedId.value === e.id && liveIds.value.has(e.id)) reloadDetail(e.id);
+    }
+    function applyRemove(ids, agentCounts, projectCounts) {
+      const gone = new Set(ids);
+      all.value = all.value.filter(e => !gone.has(e.id));
+      for (const id of ids) delete details[id];
+      if (agentCounts) agents.value = agentCounts;   // 权威计数（否则侧栏数字会停在旧值）
+      if (projectCounts) projects.value = projectCounts;
+      recomputeLive();
+    }
+
+    let es = null, retry = 0;
+    function connect() {
+      es = new EventSource('/api/events');
+      es.onopen = () => { live.value = true; liveText.value = '实时更新中'; retry = 0; };
+      es.onerror = () => { live.value = false; liveText.value = '重连中…'; es.close(); setTimeout(connect, Math.min(15000, 1000 * ++retry)); };
+      es.onmessage = ev => {
+        try {
+          const j = JSON.parse(ev.data);
+          if (!j.type) return;
+          if (j.seq != null && j.seq <= appliedSeq) return; // 乱序/重复，忽略
+          if (j.type === 'hello') { appliedSeq = j.seq; return; }
+          if (j.type === 'agents') {
+            appliedSeq = j.seq;
+            if (j.added) { ElMessage.info('发现新 agent：' + j.added); loadAgents().then(loadSnapshot); }
+            if (j.removed) { ElMessage.info('agent 已失效移除：' + j.removed); loadAgents().then(loadSnapshot); }
+            return;
+          }
+          if (j.type === 'update') { appliedSeq = j.seq; applyUpdate(j.entries, j.agents, j.projects); return; }
+          if (j.type === 'resync') { appliedSeq = j.seq; loadSnapshot(); return; }
+          if (j.type === 'remove') { appliedSeq = j.seq; applyRemove(j.ids || [], j.agents, j.projects); return; }
+        } catch {}
+      };
+    }
+
+    loadSnapshot().then(connect);
+    loadAgents();
+
+    // 导出当前筛选结果为 JSON（P2-4）
+    function exportJSON() {
+      const rows = filtered.value.slice(0, 5000);
+      const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'agent-log-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    return {
+      all, agents, fAgent, fSearch, fProject, fStatus, fLimit, shown, STEP, showNoLLM,
+      expandedId, live, liveText, zhCn, filtered, visible, projectList, sideAgents,
+      agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
+      fmtN, fmtDur, fmtTime, agentLetter, ctxPct, detailOf, titleOf,
+      agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isLive,
+      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, submitAdd, removeAgentUI, toggleAgentUI, exportJSON,
+      Search, Refresh, Download, QuestionFilled, Warning,
+    };
+  },
+});
+
+app.use(ElementPlus);
+if (ElementPlusIconsVue) {
+  for (const [k, c] of Object.entries(ElementPlusIconsVue)) app.component(k, c);
+}
+app.mount('#app');
+</script>
+</body>
+</html>
