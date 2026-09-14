@@ -5,18 +5,7 @@
 
 ## 安装
 
-### A. 装了 atomcode（三步，自动拉起 + `/agent-log` 命令）
-
-```
-atomcode plugin marketplace add <本仓库路径或 git 地址>
-atomcode plugin install agent-log-hook@agent-log-local
-atomcode plugin trust agent-log-hook@agent-log-local
-```
-
-装好后每次会话启动（SessionStart hook）会自动拉起服务；也可随时用 `/agent-log` 命令打开页面。
-`trust` 必做：atomcode 记录 hook 集合的哈希，不 trust 则 hook 不执行。
-
-### B. 用 npm 装（任何 agent 都能用，推荐）
+### A. 用 npm 装（任何 agent 都能用，推荐）
 
 ```
 npm i -g <本目录 / 内网 git 地址>     # 装完多一个命令 agentlog
@@ -27,7 +16,7 @@ agentlog --open                       # 起服务并打开页面（已在跑则�
   从 **git 地址**装 = 真拷贝，适合发给别人。
 - 包是 `private: true` 的本地包，不会误发公共 npm；要发私服/公共 npm 时去掉这行即可。
 
-### C. 不想用 npm（零依赖，拷目录即可）
+### B. 不想用 npm（零依赖，拷目录即可）
 
 1. 确认 `node -v` 有输出（无 npm install、无 CDN）；
 2. 把本目录拷到任意位置，跑一次 `node <目录>/agent-log-server.mjs --ensure`；
@@ -35,21 +24,50 @@ agentlog --open                       # 起服务并打开页面（已在跑则�
 
 ### 想让它自动常驻
 
-**没有常驻脚本**：`--ensure` 幂等，挂在**你常用 agent 的 SessionStart hook** 上，用哪个 agent 就由它把服务带起来——
-atomcode 由插件自带（见 A），其它 agent 只需在它自己的 hook 配置里加一行同样的命令：
+**不需要任何常驻脚本**：`--ensure` 幂等，挂在**你常用 agent 自己的 hook** 上，用哪个 agent 就由它把服务带起来。
+实测冷启动 0.4s、热启动 0.1s（幂等），不会拖慢会话。
 
+**atomcode** —— `~/.atomcode/hooks.json`：
+
+```json
+{
+  "hooks": {
+    "agent-log": {
+      "event": "session_start",
+      "command": "node <本目录>/agent-log-server.mjs --ensure",
+      "timeout_ms": 15000
+    }
+  }
+}
 ```
-node "<本目录>/agent-log-server.mjs" --ensure
+
+⚠️ atomcode 的 hook 命令**不经过 shell**，引号会被当成路径的一部分、含空格的路径无解——所以这里**不要加引号**，
+本目录路径里也别有空格。改完可用 `atomcode hooks list` 确认已加载，`atomcode hooks test agent-log` 实跑一次。
+
+**claude code** —— `~/.claude/settings.json`（走 shell，引号是安全的）：
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node \"<本目录>/agent-log-server.mjs\" --ensure", "timeout": 15 } ] }
+    ]
+  }
+}
 ```
 
-osascript / shell 同理（`--ensure` 跨平台，无窗口）。服务是纯旁路只读——只按已知路径读各 agent 写的本地日志，不注入、不改配置、不上报。
+其它支持 hook 的 agent 同理加一行；一个都没有的话，`agentlog --open` 手动起也一样。
 
-> 需要机器上有 `node`（`node -v` 能跑即可）。服务与页面都在插件目录内，配置与索引写在用户目录，
-> 插件升级不会冲掉你的配置。
+> **别做成 atomcode 插件**：实测 atomcode **不会加载已安装插件里的 hook**（只装插件时 `atomcode hooks list` 是 0 个，
+> 跑完会话服务也没被拉起），`marketplace add/install/trust` 这一套在"自动拉起"上没有作用。
+
+服务是纯旁路只读——只按已知路径读各 agent 写的本地日志，不注入、不改配置、不上报。
+
+> 需要机器上有 `node`（`node -v` 能跑即可）。服务与页面都在本目录内，配置与索引写在用户目录，换目录不会冲掉你的配置。
 
 ## 使用
 
-- 打开 <http://127.0.0.1:14570>（`/agent-log` 命令会替你打开）
+- 打开 <http://127.0.0.1:14570>（`agentlog --open` 会替你起服务并打开）
 - 右上角状态徽标 = SSE 实时连接状态；**点它可以调刷新频率**（1s / 2s / 3s 默认 / 5s / 10s / 不实时更新）
 - 可用 Agent / 项目 / 状态 / 关键词筛选；点任意卡片展开用户输入、AI 输出、执行链路、LLM 调用明细与工具调用
 - 侧边栏每个 agent 旁的开关可临时禁用（只停止扫描并隐藏条目，**不删配置**）

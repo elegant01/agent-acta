@@ -8,8 +8,6 @@
     "agent-log-server.mjs",
     "agent-log-page.html",
     "vendor/",
-    "hooks/",
-    "commands/",
     "README.md"
   ],
   "engines": { "node": ">=18" },
