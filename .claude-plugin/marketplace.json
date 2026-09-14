@@ -1,0 +1,7 @@
+{
+  "name": "agent-log-local",
+  "owner": { "name": "local" },
+  "plugins": [
+    { "name": "agent-log-hook", "source": "./agent-log-hook", "description": "SessionStart 自动拉起 Agent 请求日志服务" }
+  ]
+}
