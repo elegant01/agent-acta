@@ -99,7 +99,7 @@ GET  /api/agents           列出 agent 配置
 POST /api/agents           {name, path?} 添加
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
-GET  /api/snapshot?limit   快照 {seq,total,scanMs,agents,projects,entries[]}（?scan=1 先扫一轮再返回）
+GET  /api/snapshot?limit   快照 {seq,total,shown,scanMs,agents{名字:条数},projects{名字:条数},entries[]}（?scan=1 先扫一轮再返回）
 GET  /api/entry?id=&full=1 详情（full=1 返回未截断内容）
 GET  /api/events           SSE：hello / update / remove / agents / settings / resync + 每 25s 心跳
 GET  /api/settings         当前扫描节奏 {scanMs, choices}
