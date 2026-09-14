@@ -180,7 +180,7 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
         <span class="cnt">{{ agents[name] || 0 }}</span>
         <el-switch class="sw" size="small" :model-value="!isDisabled(name)" :disabled="toggleLoading===name"
           title="启用 / 禁用（禁用不移除配置，仅停止扫描并隐藏条目）" @click.stop @change="v => toggleAgentUI(name, v)"></el-switch>
-        <el-icon v-if="agentsMeta[name] && !agentsMeta[name].builtin" class="del-btn" title="移除该 agent" @click.stop="removeAgentUI(name)"><Close></Close></el-icon>
+        <el-icon v-if="agentsMeta[name]" class="del-btn" title="移除该 agent（只删配置，不动本地日志文件）" @click.stop="removeAgentUI(name)"><Close></Close></el-icon>
       </div>
       <div class="side-foot">
         <el-checkbox v-model="showNoLLM" size="small">显示非 LLM 轨迹</el-checkbox>
@@ -228,8 +228,8 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
             <div class="sub-line">{{ e.preview || '(无文本预览)' }}</div>
           </div>
           <div class="tags-right">
-            <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? '200' : 'ERR' }}</span>
-            <span class="tag tag-plain">TURN</span>
+            <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR' }}</span>
+            <span class="tag tag-plain">轮次</span>
             <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
           </div>
         </div>

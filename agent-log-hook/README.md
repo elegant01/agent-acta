@@ -48,7 +48,7 @@ GET  /vendor/<file>        静态资源（本地化，无 CDN）
 GET  /api/ping             存活探测
 GET  /api/agents           列出 agent 配置
 POST /api/agents           {name, path?} 添加
-DELETE /api/agents?name=   移除（内置退化为禁用）
+DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
 GET  /api/snapshot?limit   快照 {seq,total,agents,projects,entries[]}
 GET  /api/entry?id=&full=1 详情（full=1 返回未截断内容）

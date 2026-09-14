@@ -60,14 +60,18 @@ function saveConfig() {
 
 function loadConfig() {
   agentConfs.clear();
-  for (const [n, c] of Object.entries(DEFAULT_AGENTS)) agentConfs.set(n, { ...c, builtin: true, enabled: true });
   let j = null;
   try { j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
+  // 预置只在「没有配置」时发生（全新安装 / v1 老配置迁移）。
+  // v2 配置就是用户意图的完整快照：删过的 agent 不能再被这里重新塞回来（否则又是删不掉）。
+  if (!j || j.v === 1) {
+    for (const [n, c] of Object.entries(DEFAULT_AGENTS)) agentConfs.set(n, { ...c, builtin: true, enabled: true, source: 'builtin' });
+  }
   if (j && j.v === 2) {
     for (const [n, c] of Object.entries(j.agents || {})) {
-      const def = agentConfs.get(n);
-      if (def && def.builtin) agentConfs.set(n, { ...def, ...c, builtin: true, enabled: c.enabled !== false });
-      else agentConfs.set(n, { ...c, builtin: false, enabled: c.enabled !== false });
+      // builtin 仅作展示标记（预置项），不再决定能否删除
+      const isPreset = Object.prototype.hasOwnProperty.call(DEFAULT_AGENTS, n);
+      agentConfs.set(n, { ...c, builtin: isPreset, enabled: c.enabled !== false });
     }
   } else if (j && j.v === 1) {
     // v1 无损迁移：custom -> agents，source:manual
@@ -249,13 +253,7 @@ function purgeAgent(name) {
 function removeAgent(name) {
   const conf = agentConfs.get(name);
   if (!conf) return { ok: false, error: '不存在该 agent' };
-  if (conf.builtin) {
-    // 内置不可删除，退化为禁用
-    conf.enabled = false;
-    purgeAgent(name);
-    saveConfig();
-    return { ok: true, disabled: true };
-  }
+  // 预置项同样可删：v2 配置是用户意图的完整快照，删掉后 loadConfig 不会再把它塞回来
   purgeAgent(name);
   agentConfs.delete(name);
   saveConfig();
