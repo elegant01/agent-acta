@@ -4,7 +4,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "wscript.exe \"${ATOMCODE_PLUGIN_ROOT}/agent-log-ensure.vbs\"",
+          "command": "node \"${ATOMCODE_PLUGIN_ROOT}/agent-log-server.mjs\" --ensure",
           "timeout": 15
         }
       ]

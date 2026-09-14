@@ -1,13 +1,23 @@
+#!/usr/bin/env node
 // Agent 请求日志聚合服务
 // 聚合 atomcode / codebuddy / workbuddy / claude / codearts 等多款 AI agent 的本地日志，
 // 增量扫描 + 内存索引 + HTTP API + SSE 实时推送。后台常驻, http://127.0.0.1:14570
-// 用法: node agent-log-server.mjs
+// 用法:
+//   node agent-log-server.mjs           前台常驻（服务本体）
+//   node agent-log-server.mjs --ensure  确保服务在跑（已在跑则幂等退出）——插件 hook / npm bin 用
+//   node agent-log-server.mjs --ensure --open   顺带打开浏览器
 //   代码位置随意（自定位）；用户数据（config/index）固定在 ~/.atomcode/agent-log/
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+const ARGV = process.argv.slice(2);
+const ENSURE = ARGV.includes('--ensure'); // 拉起模式：不启服务本体，只保证它在跑（替代原来的 ensure.vbs）
+const OPEN_URL = ARGV.includes('--open'); // 拉起后顺带打开浏览器（替代原来的 autostart.vbs）
 
 const HOME = os.homedir();
 const PORT = Number(process.env.AGENT_LOG_PORT || 14570);
@@ -1109,7 +1119,8 @@ function setScanMs(ms) {
 }
 
 // 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client
-setInterval(() => {
+// （--ensure 模式不挂任何常驻定时器，否则事件循环不空、进程退不掉）
+if (!ENSURE) setInterval(() => {
   for (const res of [...sseClients]) { try { res.write(': ping\n\n'); } catch { sseClients.delete(res); } }
 }, 25000);
 
@@ -1302,10 +1313,50 @@ function markReady() {
 }
 function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); startScanning(); } }
 
+// ---------------- --ensure 拉起模式 ----------------
+// 插件 hook（atomcode / claude / …）与 npm bin 都走这里：不再需要 .vbs / .cmd / PowerShell。
+// 全程无窗口：hook 进程的 stdio 由宿主接管，服务子进程 detached + windowsHide + stdio ignore。
+// 就绪判定用「TCP 是否连得上」而不是 HTTP ping：首扫是同步阻塞事件循环的（trace 格式冷启动要重读 ~1GB），
+// 阻塞期间 HTTP 请求一律得不到响应，用它当探针会让 ensure 白等到扫描结束（实测 9.5s，逼近 hook 15s 超时）。
+// TCP 连接在 backlog 阶段就由内核完成握手，不受事件循环阻塞影响 —— 端口一旦监听立刻能探到。
+function portOpen(ms = 400) {
+  return new Promise(resolve => {
+    const s = net.connect({ host: '127.0.0.1', port: PORT });
+    const done = ok => { try { s.destroy(); } catch {} resolve(ok); };
+    s.setTimeout(ms);
+    s.once('connect', () => done(true));
+    s.once('timeout', () => done(false));
+    s.once('error', () => done(false));
+  });
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function openBrowser() {
+  const url = 'http://127.0.0.1:' + PORT;
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else {
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch { /* 打不开浏览器不算失败 */ }
+}
+async function runEnsure() {
+  if (await portOpen()) { if (OPEN_URL) openBrowser(); return; } // 已在跑：幂等退出
+  // process.execPath = 真实 node.exe（不是 npm 的 .cmd shim），detached 后与宿主会话无关
+  spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  for (let i = 0; i < 24; i++) { await sleep(250); if (await portOpen()) break; } // 最多等 ~6s，端口一监听就返回
+  if (OPEN_URL) openBrowser();
+}
+
+if (ENSURE) {
+  await runEnsure();
+  process.exit(0);
+}
+
 fs.mkdirSync(DATA_DIR, { recursive: true });
 loadConfig();
 server.on('error', e => {
-  // 幂等：已在运行则静默退出（开机自启脚本每次登录都会拉起）
+  // 幂等：已在运行则静默退出（hook / 自启每次会话都会拉起）
   if (e.code === 'EADDRINUSE') { console.log('[agent-log-server] already running, exit'); process.exit(0); }
   console.error('[agent-log-server]', e.message); process.exit(1);
 });

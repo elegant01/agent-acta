@@ -16,14 +16,33 @@ atomcode plugin trust agent-log-hook@agent-log-local
 装好后每次会话启动（SessionStart hook）会自动拉起服务；也可随时用 `/agent-log` 命令打开页面。
 `trust` 必做：atomcode 记录 hook 集合的哈希，不 trust 则 hook 不执行。
 
-### B. 没装 atomcode / 任何别的 agent（零依赖，拷目录即可）
+### B. 用 npm 装（任何 agent 都能用，推荐）
 
-1. 确认 `node -v` 有输出（装了 node 就行，无 npm install、无 CDN）；
-2. 把本目录拷到任意位置，跑一次 `wscript.exe <目录>\agent-log-ensure.vbs` 起服务；
-3. 浏览器打开 <http://127.0.0.1:14570>。
+```
+npm i -g <本目录 / 内网 git 地址>     # 装完多一个命令 agentlog
+agentlog --open                       # 起服务并打开页面（已在跑则幂等）
+```
 
-想开机常驻：把 `agent-log-autostart.vbs` 的快捷方式丢进 `shell:startup`（开机静默起服务并打开页面）。
-服务是纯旁路只读——它只按已知路径读各 agent 写的本地日志文件，不注入、不改配置、不上报。
+- 从**本地目录**装 = 软链（等价 `npm link`，不留副本，改源码即时生效）；
+  从 **git 地址**装 = 真拷贝，适合发给别人。
+- 包是 `private: true` 的本地包，不会误发公共 npm；要发私服/公共 npm 时去掉这行即可。
+
+### C. 不想用 npm（零依赖，拷目录即可）
+
+1. 确认 `node -v` 有输出（无 npm install、无 CDN）；
+2. 把本目录拷到任意位置，跑一次 `node <目录>/agent-log-server.mjs --ensure`；
+3. 浏览器打开 <http://127.0.0.1:14570>，想顺手开页面就加 `--open`。
+
+### 想让它自动常驻
+
+**没有常驻脚本**：`--ensure` 幂等，挂在**你常用 agent 的 SessionStart hook** 上，用哪个 agent 就由它把服务带起来——
+atomcode 由插件自带（见 A），其它 agent 只需在它自己的 hook 配置里加一行同样的命令：
+
+```
+node "<本目录>/agent-log-server.mjs" --ensure
+```
+
+osascript / shell 同理（`--ensure` 跨平台，无窗口）。服务是纯旁路只读——只按已知路径读各 agent 写的本地日志，不注入、不改配置、不上报。
 
 > 需要机器上有 `node`（`node -v` 能跑即可）。服务与页面都在插件目录内，配置与索引写在用户目录，
 > 插件升级不会冲掉你的配置。
@@ -78,8 +97,11 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 ## 常见问题
 
 **页面打不开 / 一直「重连中…」**
-先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `wscript.exe <插件目录>/agent-log-ensure.vbs`；
-仍不行多半是没探测到 node（`node -v` 确认）。
+先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `node <本目录>/agent-log-server.mjs --ensure`；
+仍不行多半是 `node` 不在 PATH（`node -v` 确认）。
+
+> 首屏数据要等一次冷启动全扫（trace 格式只能全量重读，本机约 ~8s）；期间页面保持「重连中…」是正常的，
+> 服务端口早已监听，hook 不会因此超时。
 
 **某个 agent 一直是 0 条**
 侧栏悬停该 agent 看提示里的路径是否存在、格式判定是否符合上表；路径不对可用 `+` 重新手动指定，或直接删掉让自动发现重跑。
