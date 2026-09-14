@@ -1106,13 +1106,22 @@ function badOrigin(req) {
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
-  if (u.pathname === '/api/ping') { res.end('ok'); return; }
+  if (u.pathname === '/api/ping') {
+    res.end('ok');
+    // ping 的响应已写入 socket，这里再启动首扫 —— 阻塞期间 hook 不会再等
+    if (!scanStarted) setTimeout(startScanning, 300);
+    return;
+  }
   if (u.pathname === '/api/agents') {
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') {
-      res.end(JSON.stringify(agentsList()));
+      whenReady(() => {
+        if (res.writableEnded) return;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify(agentsList()));
+      });
       return;
     }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'POST') {
       if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
       readBody(req, body => {
@@ -1170,35 +1179,62 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (u.pathname === '/api/snapshot') {
-    const all = sortedEntries();
     const limit = Math.min(Number(u.searchParams.get('limit')) || SNAPSHOT_LIMIT, 10000);
-    const { agents, projects } = counts();
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ seq: bseq, total: entries.size, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
+    whenReady(() => {
+      if (res.writableEnded) return;
+      const all = sortedEntries();
+      const { agents, projects } = counts();
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ seq: bseq, total: entries.size, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
+    });
     return;
   }
   if (u.pathname === '/api/entry') {
-    const c = entryContent(u.searchParams.get('id') || '', u.searchParams.get('full') === '1');
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify(c || { user: '', assistant: '', tools: [] }));
+    const id = u.searchParams.get('id') || '', full = u.searchParams.get('full') === '1';
+    whenReady(() => {
+      if (res.writableEnded) return;
+      const c = entryContent(id, full);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify(c || { user: '', assistant: '', tools: [] }));
+    });
     return;
   }
   if (u.pathname === '/api/events') {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
-    sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, agents: agentsList() });
     sseClients.add(res);
     req.on('close', () => sseClients.delete(res));
+    whenReady(() => { if (!res.writableEnded) sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, agents: agentsList() }); });
     return;
   }
   res.statusCode = 404; res.end('not found');
 });
 
+// 首扫就绪闸门：trace 格式没有增量偏移(off)，冷启动必须全量重读，一次能阻塞事件循环 8~10s。
+// 要是把它同步放在 listen 回调(或紧邻的 setImmediate)里，端口虽然已 bind 却无法应答，
+// ensure 脚本的 ping 轮询就得一直等到 hook timeout 边缘才侥幸通过。
+// 所以：/api/ping 立刻应答（hook 只等它），首扫等 ping 响应写到 socket 之后再动；数据类接口排队等首扫完成。
+let scanStarted = false, scanReady = false;
+const readyWaiters = [];
+function startScanning() {
+  if (scanStarted) return;
+  scanStarted = true;
+  try { loadIndex(); } catch (e) { console.error('[index]', e.message); }
+  discoverAgents();
+  scanAll();
+  markReady();
+  setInterval(scanAll, SCAN_MS);
+  setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
+}
+function markReady() {
+  scanReady = true;
+  for (const fn of readyWaiters.splice(0)) { try { fn(); } catch (e) { console.error('[ready]', e.message); } }
+}
+function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); startScanning(); } }
+
 fs.mkdirSync(DATA_DIR, { recursive: true });
 loadConfig();
-loadIndex();
-discoverAgents();
 server.on('error', e => {
   // 幂等：已在运行则静默退出（开机自启脚本每次登录都会拉起）
   if (e.code === 'EADDRINUSE') { console.log('[agent-log-server] already running, exit'); process.exit(0); }
@@ -1206,7 +1242,4 @@ server.on('error', e => {
 });
 server.listen(PORT, '127.0.0.1', () => {
   console.log('[agent-log-server] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
-  scanAll();
-  setInterval(scanAll, SCAN_MS);
-  setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
 });
