@@ -4,8 +4,8 @@
       "hooks": [
         {
           "type": "command",
-          "command": "cmd /c start \"\" /min wscript.exe \"C:\Users\4399\.atomcode\tools\agent-log-ensure.vbs\"",
-          "timeout": 10
+          "command": "wscript.exe \"C:/Users/4399/.atomcode/tools/agent-log-ensure.vbs\"",
+          "timeout": 15
         }
       ]
     }
