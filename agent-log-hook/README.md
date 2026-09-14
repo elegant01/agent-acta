@@ -5,27 +5,55 @@
 
 ## 安装
 
-### A. 用 npm 装（任何 agent 都能用，推荐）
+### 发给别人 / 长期部署：发压缩包（推荐）
 
+```bash
+# 打包方（源码目录里）
+npm pack --pack-destination dist        # → dist/agent-log-viewer-1.0.0.tgz（约 0.5MB / 47 个文件）
+
+# 接收方（只要有 node，不需要 git、不需要网络、不需要源码目录）
+npm i -g agent-log-viewer-1.0.0.tgz     # 装完多一个命令 agentlog
+agentlog --install-hooks                # 把「会话启动自动拉起」写进你的 agent 配置
+agentlog --open                         # 起服务并打开页面
 ```
-npm i -g <本目录 / 内网 git 地址>     # 装完多一个命令 agentlog
-agentlog --open                       # 起服务并打开页面（已在跑则幂等）
+
+包内含服务、页面、`vendor/` 静态资源与 `package.json`，无 `.git`、无 `node_modules`。
+`npm i -g <tgz>` 装出来是**真拷贝**——重新打包后要重装一次；`private: true` 只挡 `npm publish`，不挡 `npm pack`。
+
+`--install-hooks` 干的事：读改写 `~/.atomcode/hooks.json`（atomcode）与 `~/.claude/settings.json`（claude code），
+**保留原有内容，只加自己那一条**；重复跑无副作用（幂等）；改动前把原文件备份成 `<文件名>.bak`；
+目标文件 JSON 解析失败就整体放弃、一个字都不改；没检测到的 agent（目录不存在）自动跳过。
+加 `--dry` 只预览不写，`--agent atomcode` 可只装一个；反悔就 `agentlog --uninstall-hooks`。
+
+### 自己用 / 要改源码
+
+```bash
+npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），不留副本、改源码即时生效
 ```
 
-- 从**本地目录**装 = 软链（等价 `npm link`，不留副本，改源码即时生效）；
-  从 **git 地址**装 = 真拷贝，适合发给别人。
-- 包是 `private: true` 的本地包，不会误发公共 npm；要发私服/公共 npm 时去掉这行即可。
+- 不用 npm 也行：把本目录拷到任意位置，跑一次 `node <目录>/agent-log-server.mjs --ensure`，
+  浏览器打开 <http://127.0.0.1:14570>（加 `--open` 顺手开页面）。
 
-### B. 不想用 npm（零依赖，拷目录即可）
+### 命令一览
 
-1. 确认 `node -v` 有输出（无 npm install、无 CDN）；
-2. 把本目录拷到任意位置，跑一次 `node <目录>/agent-log-server.mjs --ensure`；
-3. 浏览器打开 <http://127.0.0.1:14570>，想顺手开页面就加 `--open`。
+| 命令 | 作用 |
+|---|---|
+| `agentlog` | 前台常驻（服务本体） |
+| `agentlog --ensure` | 确保服务在跑，已在跑就幂等退出（hook 里调的就是它） |
+| `agentlog --open` | 起服务并打开浏览器 |
+| `agentlog --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
+| `agentlog --uninstall-hooks` | 移除上面写入的 hook |
+| `agentlog --where` | 打印自身安装路径 + 两段可直接抄的 hook 命令 |
 
 ### 想让它自动常驻
 
 **不需要任何常驻脚本**：`--ensure` 幂等，挂在**你常用 agent 自己的 hook** 上，用哪个 agent 就由它把服务带起来。
-实测冷启动 0.4s、热启动 0.1s（幂等），不会拖慢会话。
+
+```bash
+agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
+```
+
+想手工写就照下面抄。实测冷启动 0.4s、热启动 0.1s（幂等），不会拖慢会话。
 
 **atomcode** —— `~/.atomcode/hooks.json`：
 
@@ -115,7 +143,8 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 ## 常见问题
 
 **页面打不开 / 一直「重连中…」**
-先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `node <本目录>/agent-log-server.mjs --ensure`；
+先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `agentlog --ensure`
+（没走 npm 就 `node <本目录>/agent-log-server.mjs --ensure`）；
 仍不行多半是 `node` 不在 PATH（`node -v` 确认）。
 
 > 首屏数据要等一次冷启动全扫（trace 格式只能全量重读，本机约 ~8s）；期间页面保持「重连中…」是正常的，

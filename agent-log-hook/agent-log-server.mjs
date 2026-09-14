@@ -4,8 +4,12 @@
 // 增量扫描 + 内存索引 + HTTP API + SSE 实时推送。后台常驻, http://127.0.0.1:14570
 // 用法:
 //   node agent-log-server.mjs           前台常驻（服务本体）
-//   node agent-log-server.mjs --ensure  确保服务在跑（已在跑则幂等退出）——插件 hook / npm bin 用
+//   node agent-log-server.mjs --ensure  确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
 //   node agent-log-server.mjs --ensure --open   顺带打开浏览器
+//   node agent-log-server.mjs --where           打印自身安装路径 + 两段可直接抄的 hook 命令
+//   node agent-log-server.mjs --install-hooks   把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
+//   node agent-log-server.mjs --uninstall-hooks 移除上面写入的 hook
+//      上面两条可加 --agent atomcode,claude 限定目标，加 --dry 只报不改
 //   代码位置随意（自定位）；用户数据（config/index）固定在 ~/.atomcode/agent-log/
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +22,15 @@ import { fileURLToPath } from 'node:url';
 const ARGV = process.argv.slice(2);
 const ENSURE = ARGV.includes('--ensure'); // 拉起模式：不启服务本体，只保证它在跑（替代原来的 ensure.vbs）
 const OPEN_URL = ARGV.includes('--open'); // 拉起后顺带打开浏览器（替代原来的 autostart.vbs）
+const SHOW_WHERE = ARGV.includes('--where');            // 只打印自身路径与 hook 命令，给别人配 hook 用
+const INSTALL_HOOKS = ARGV.includes('--install-hooks');  // 把 hook 写进 atomcode / claude 的配置
+const UNINSTALL_HOOKS = ARGV.includes('--uninstall-hooks');
+const DRY_RUN = ARGV.includes('--dry');                  // 与上面两条搭配：只报要改什么，不落盘
+const AGENT_FILTER = (() => {                            // --agent atomcode,claude
+  const i = ARGV.indexOf('--agent');
+  if (i < 0) return null;
+  return (ARGV[i + 1] || '').split(',').map(s => s.trim()).filter(Boolean);
+})();
 
 const HOME = os.homedir();
 const PORT = Number(process.env.AGENT_LOG_PORT || 14570);
@@ -1313,6 +1326,130 @@ function markReady() {
 }
 function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); startScanning(); } }
 
+// ---------------- hook 安装 / 卸载（--install-hooks / --uninstall-hooks / --where） ----------------
+// 目的：别人装完包（npm i -g <tgz>）不用手抄 JSON，一条命令把「会话启动时 --ensure」写进各 agent 自己的 hook 配置。
+// 两条硬约束（都实测踩过）：
+//   1) atomcode 的 hook command 不经过 shell —— 引号会被当成路径的一部分，所以既不能加引号、路径也不能含空格；
+//   2) claude 的 hook command 走 shell —— 路径含空格时必须加引号。
+// 安全约定：目标文件解析失败就整体放弃、一个字都不改；改动前先把原文件备份成 <文件名>.bak。
+const SELF_PATH = fileURLToPath(import.meta.url).replace(/\\/g, '/'); // 统一正斜杠：node 与 JSON 都吃得下
+const HOOK_NAME = 'agent-log';
+const HOOK_TIMEOUT_MS = 15000;
+const HOOK_AGENTS = ['atomcode', 'claude'];
+
+function hookTargets() {
+  return [
+    { agent: 'atomcode', file: path.join(HOME, '.atomcode', 'hooks.json'), home: path.join(HOME, '.atomcode') },
+    { agent: 'claude', file: path.join(HOME, '.claude', 'settings.json'), home: path.join(HOME, '.claude') },
+  ];
+}
+const isOurs = s => typeof s === 'string' && s.includes('agent-log-server.mjs');
+
+function readJsonFile(file) {
+  if (!fs.existsSync(file)) return { data: {} };
+  const raw = fs.readFileSync(file, 'utf8');
+  if (!raw.trim()) return { data: {} };
+  try {
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { error: '顶层不是对象' };
+    return { data };
+  } catch (e) { return { error: e.message }; }
+}
+function saveJsonFile(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak'); // 只留「改动前一刻」这一份
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+}
+
+// atomcode: ~/.atomcode/hooks.json  {hooks:{<名字>:{event,command,timeout_ms}}}
+function planAtomcode(data, install) {
+  const j = JSON.parse(JSON.stringify(data));
+  if (install && /\s/.test(SELF_PATH)) {
+    return { skip: 'atomcode 的 hook 命令不经过 shell、引号会被当路径，当前路径含空格无法写：' + SELF_PATH };
+  }
+  if (install) {
+    if (j.hooks === undefined) j.hooks = {};
+    if (!j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return { skip: 'hooks 字段不是对象' };
+    // 别的名字但指向本脚本的，也认作已装 → 收拢成标准名，免得一条服务被拉起两次
+    for (const [k, v] of Object.entries(j.hooks)) if (k !== HOOK_NAME && isOurs(v && v.command)) delete j.hooks[k];
+    j.hooks[HOOK_NAME] = { event: 'session_start', command: `node ${SELF_PATH} --ensure`, timeout_ms: HOOK_TIMEOUT_MS };
+  } else {
+    if (!j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return { next: j };
+    for (const [k, v] of Object.entries(j.hooks)) if (k === HOOK_NAME || isOurs(v && v.command)) delete j.hooks[k];
+    if (!Object.keys(j.hooks).length) delete j.hooks;
+  }
+  return { next: j };
+}
+
+// claude: ~/.claude/settings.json  {hooks:{SessionStart:[{hooks:[{type:'command',command,timeout}]}]}}
+function planClaude(data, install) {
+  const j = JSON.parse(JSON.stringify(data));
+  const entry = { type: 'command', command: `node "${SELF_PATH}" --ensure`, timeout: 15 };
+  if (install) {
+    if (j.hooks === undefined) j.hooks = {};
+    if (!j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return { skip: 'hooks 字段不是对象' };
+    if (!Array.isArray(j.hooks.SessionStart)) j.hooks.SessionStart = [];
+    let found = false;
+    for (const group of j.hooks.SessionStart) {
+      if (!group || !Array.isArray(group.hooks)) continue;
+      for (let i = group.hooks.length - 1; i >= 0; i--) {
+        if (!isOurs(group.hooks[i] && group.hooks[i].command)) continue;
+        if (found) group.hooks.splice(i, 1);          // 重复条目删掉
+        else { group.hooks[i] = entry; found = true; } // 第一个原位更新
+      }
+    }
+    if (!found) j.hooks.SessionStart.push({ hooks: [entry] });
+  } else {
+    if (!j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return { next: j };
+    if (!Array.isArray(j.hooks.SessionStart)) return { next: j };
+    j.hooks.SessionStart = j.hooks.SessionStart
+      .map(g => (g && Array.isArray(g.hooks)) ? { ...g, hooks: g.hooks.filter(h => !isOurs(h && h.command)) } : g)
+      .filter(g => !(g && Array.isArray(g.hooks) && !g.hooks.length));
+    if (!j.hooks.SessionStart.length) delete j.hooks.SessionStart;
+    if (!Object.keys(j.hooks).length) delete j.hooks;
+  }
+  return { next: j };
+}
+
+function runHooks(install) {
+  const unknown = (AGENT_FILTER || []).filter(a => !HOOK_AGENTS.includes(a));
+  if (unknown.length) { console.log(`! --agent 只认 ${HOOK_AGENTS.join(' / ')}，不认识：${unknown.join(', ')}`); return 1; }
+  const targets = hookTargets().filter(t => !AGENT_FILTER || AGENT_FILTER.includes(t.agent));
+  let changed = 0, blocked = 0;
+  console.log(install ? '安装 agent-log hook：' : '移除 agent-log hook：');
+  for (const t of targets) {
+    if (!fs.existsSync(t.home)) { console.log(`- ${t.agent}: 跳过（未检测到 ${t.home}）`); continue; }
+    const existed = fs.existsSync(t.file);
+    const r = readJsonFile(t.file);
+    if (r.error) { console.log(`! ${t.agent}: ${t.file} 解析失败（${r.error}）——未改动任何内容`); blocked++; continue; }
+    const plan = t.agent === 'claude' ? planClaude(r.data, install) : planAtomcode(r.data, install);
+    if (plan.skip) { console.log(`! ${t.agent}: ${plan.skip}`); blocked++; continue; }
+    if (JSON.stringify(r.data) === JSON.stringify(plan.next)) { console.log(`= ${t.agent}: ${t.file} 已是最新，无变化`); continue; }
+    if (DRY_RUN) { console.log(`~ ${t.agent}: ${t.file} 需要更新（--dry，未写入）`); changed++; continue; }
+    saveJsonFile(t.file, plan.next);
+    console.log(`✓ ${t.agent}: ${install ? '已写入' : '已移除'} → ${t.file}${existed ? `（备份 ${path.basename(t.file)}.bak）` : ''}`);
+    changed++;
+  }
+  if (DRY_RUN) console.log(`（--dry 预览：${changed} 处待更新，${blocked} 处受阻）`);
+  else if (!changed) console.log(blocked ? '未做任何改动。' : '无需改动。');
+  if (install && changed && !DRY_RUN) console.log('下次启动这些 agent 的会话时会自动拉起服务；atomcode 可用 `atomcode hooks list` 复核。');
+  return blocked ? 1 : 0;
+}
+
+function printWhere() {
+  console.log('server    : ' + SELF_PATH);
+  console.log('页面      : ' + PAGE_FILE);
+  console.log('数据/配置 : ' + DATA_DIR);
+  for (const t of hookTargets()) console.log(`${t.agent.padEnd(9)}: ${t.file}${fs.existsSync(t.file) ? '' : '（尚未创建）'}`);
+  console.log('');
+  console.log('atomcode ~/.atomcode/hooks.json 里的 command（不能带引号）：');
+  console.log('  node ' + SELF_PATH + ' --ensure');
+  console.log('claude ~/.claude/settings.json 里的 command（走 shell，含空格必须加引号）：');
+  console.log('  node "' + SELF_PATH + '" --ensure');
+  console.log('');
+  console.log('懒得抄就跑：node ' + SELF_PATH + ' --install-hooks');
+}
+
 // ---------------- --ensure 拉起模式 ----------------
 // 插件 hook（atomcode / claude / …）与 npm bin 都走这里：不再需要 .vbs / .cmd / PowerShell。
 // 全程无窗口：hook 进程的 stdio 由宿主接管，服务子进程 detached + windowsHide + stdio ignore。
@@ -1348,6 +1485,13 @@ async function runEnsure() {
   if (OPEN_URL) openBrowser();
 }
 
+if (SHOW_WHERE) {
+  printWhere();
+  process.exit(0);
+}
+if (INSTALL_HOOKS || UNINSTALL_HOOKS) {
+  process.exit(runHooks(INSTALL_HOOKS));
+}
 if (ENSURE) {
   await runEnsure();
   process.exit(0);
