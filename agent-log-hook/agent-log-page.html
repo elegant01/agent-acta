@@ -247,7 +247,9 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
                     <div class="tr"><span>合计</span><span>{{ (e.total||0).toLocaleString() }}</span></div>
                   </div>
                 </template>
-                <el-icon class="tok-q"><QuestionFilled></QuestionFilled></el-icon>
+                <!-- in-DOM 模板：多词组件必须写 kebab-case，浏览器会把 <QuestionFilled> 降成
+                   <questionfilled>，Vue 只能还原到 Questionfilled，匹配不到 QuestionFilled -->
+                <el-icon class="tok-q"><question-filled></question-filled></el-icon>
               </el-tooltip>
             </div>
             <div class="m-vals">
@@ -271,7 +273,7 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
             <div class="m-label">调用</div>
             <div class="m-vals">
               <span v-if="e.calls != null" class="m-val"><el-icon><Lightning></Lightning></el-icon>{{ e.calls }} <small>次 LLM</small></span>
-              <span class="m-val"><el-icon><SetUp></SetUp></el-icon>{{ e.tools }} <small>工具</small></span>
+              <span class="m-val"><el-icon><set-up></set-up></el-icon>{{ e.tools }} <small>工具</small></span>
               <span v-if="e.rounds != null" class="m-val"><el-icon><Timer></Timer></el-icon>{{ e.rounds }} <small>轮</small></span>
             </div>
           </div>
