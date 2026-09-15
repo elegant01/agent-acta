@@ -41,6 +41,7 @@ npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），�
 | `agentlog` | 前台常驻（服务本体） |
 | `agentlog --ensure` | 确保服务在跑，已在跑就幂等退出（hook 里调的就是它） |
 | `agentlog --open` | 起服务并打开浏览器 |
+| `agentlog --stop` | 停掉在跑的服务（先走 `/api/shutdown` 优雅关闭并落盘索引，拿不到响应才按 pid 强杀；没在跑则直接退出） |
 | `agentlog --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
 | `agentlog --uninstall-hooks` | 移除上面写入的 hook |
 | `agentlog --where` | 打印自身安装路径 + 两段可直接抄的 hook 命令 |
@@ -97,6 +98,7 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 
 - 打开 <http://127.0.0.1:14570>（`agentlog --open` 会替你起服务并打开）
 - 右上角状态徽标 = SSE 实时连接状态；**点它可以调刷新频率**（1s / 2s / 3s 默认 / 5s / 10s / 不实时更新）
+- 徽标旁「空闲自停」下拉：页面全关且没有新日志超过 30 分钟 / 2 小时 / 6 小时后，服务自己退出（默认关）
 - 可用 Agent / 项目 / 状态 / 关键词筛选；点任意卡片展开用户输入、AI 输出、执行链路、LLM 调用明细与工具调用
 - 侧边栏每个 agent 旁的开关可临时禁用（只停止扫描并隐藏条目，**不删配置**）
 - 鼠标悬停「Token」标签旁的问号可看输入/输出/缓存/合计明细
@@ -136,8 +138,10 @@ POST /api/agents/toggle    {name, enabled} 启用/禁用
 GET  /api/snapshot?limit   快照 {seq,total,shown,scanMs,agents{名字:条数},projects{名字:条数},entries[]}（?scan=1 先扫一轮再返回）
 GET  /api/entry?id=&full=1 详情（full=1 返回未截断内容）
 GET  /api/events           SSE：hello / update / remove / agents / settings / resync + 每 25s 心跳
-GET  /api/settings         当前扫描节奏 {scanMs, choices}
+GET  /api/settings         当前设置 {scanMs, choices, idleExitMs, idleChoices}
 POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/10000，0=不实时更新；落盘并广播）
+                           {idleExitMs} 调整空闲自停（0/1800000/7200000/21600000）
+POST /api/shutdown         优雅关闭（落盘索引后退出；--stop 用的就是它，同源校验）
 ```
 
 ## 数据与配置
@@ -148,6 +152,12 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 - 索引：`~/.atomcode/agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
   - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
+- pid 文件：`~/.atomcode/agent-log/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
+  被强杀过的进程留下的陈旧文件不会误导它）
+- **空闲自停**：右上角「空闲自停」下拉可选 30 分钟 / 2 小时 / 6 小时（默认关）。
+  条件是**页面全关（无 SSE 连接）且这段时间没有任何新日志**——正在跑会话就会一直续期。
+  自停只是退出进程，配置与索引都在，下次开会话会被 hook 的 `--ensure` 重新拉起。
+  临时调试可用 `AGENT_LOG_IDLE_MS=60000` 覆盖阈值（不落盘）
 
 ## 常见问题
 
@@ -171,3 +181,8 @@ POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/1
 
 **端口被占**
 服务自身检测到 `EADDRINUSE` 会静默退出（幂等），不会起两个实例。
+
+**想把它停掉**
+`agentlog --stop`。服务本身没有常驻控制通道，这是唯一的停止入口：先 POST `/api/shutdown`
+（会落盘索引再退，本机实测 ~0.3s），老版本实例没有这个接口，才退化为按监听 pid 强杀（约 5s）。
+不想手动停就开「空闲自停」，或干脆让它挂着——它只读文件，不占 CPU。

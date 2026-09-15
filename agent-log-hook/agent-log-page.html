@@ -30,6 +30,7 @@ body{background:var(--bg);color:var(--regular);font:14px/1.6 "PingFang SC",Arial
 .live-tag:hover{border-color:var(--primary);color:var(--primary)}
 .live-tag.paused .dot{background:#e6a23c}
 .live-tag .caret{font-size:11px;margin-left:-1px}
+.live-tag.idleOn .dot{background:#e6a23c}
 .picked{color:var(--primary);font-weight:600}
 @keyframes pulse{50%{opacity:.35}}
 
@@ -161,6 +162,16 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
   <header class="topbar">
     <div class="brand"><span class="logo">A</span>AgentLog</div>
     <div class="top-right">
+      <el-dropdown trigger="click" placement="bottom-end" @command="setIdle">
+        <span class="live-tag idle" :class="{idleOn: idleExitMs > 0}" :title="'页面全关且没有新日志持续这么久后，服务自己退出（下次开会话会被 hook 自动拉起）。当前：' + idleText">
+          <span class="dot"></span>{{ idleText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
+        </span>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="o in idleOptions" :key="o.v" :command="o.v" :class="{picked: idleExitMs === o.v}">{{ o.label }}</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
       <el-dropdown trigger="click" placement="bottom-end" @command="setScan">
         <span class="live-tag" :class="{on: live && !paused, paused: live && paused}" :title="paused ? '已暂停定时扫描，点此选择刷新频率' : '点此调整刷新频率'">
           <span class="dot"></span>{{ liveText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
@@ -442,6 +453,15 @@ const app = createApp({
       if (!live.value) return '重连中…';
       return paused.value ? '已暂停' : '实时更新 · ' + (scanMs.value / 1000) + 's';
     });
+    // 空闲自停（后端持久化，默认关）。0 = 永不退出
+    const idleExitMs = ref(0);
+    const idleOptions = [
+      { v: 0, label: '空闲自停：关（默认）' },
+      { v: 1800000, label: '空闲 30 分钟后自停' },
+      { v: 7200000, label: '空闲 2 小时后自停' },
+      { v: 21600000, label: '空闲 6 小时后自停' },
+    ];
+    const idleText = computed(() => idleExitMs.value ? '空闲 ' + (idleExitMs.value / 3600000 >= 1 ? (idleExitMs.value / 3600000) + 'h' : (idleExitMs.value / 60000) + 'min') + ' 自停' : '空闲自停关');
     const zhCn = (typeof ElementPlusLocaleZhCn !== 'undefined') ? ElementPlusLocaleZhCn : undefined;
     const agentsMeta = ref({}); // name -> {kind, sessions, traces, builtin}
     const addVisible = ref(false);
@@ -603,6 +623,7 @@ const app = createApp({
       all.value = trimAll(j.entries);
       agents.value = j.agents; projects.value = j.projects;
       if (typeof j.scanMs === 'number') scanMs.value = j.scanMs;
+      if (typeof j.idleExitMs === 'number') idleExitMs.value = j.idleExitMs;
       appliedSeq = j.seq || 0;
       recomputeLive();
       shown.value = STEP;
@@ -623,6 +644,23 @@ const app = createApp({
         if (j.ok) {
           scanMs.value = j.scanMs;
           ElMessage.success(ms ? '刷新频率已改为每 ' + (ms / 1000) + ' 秒' : '已暂停实时更新（仍可手动刷新）');
+        } else ElMessage.error(j.error || '设置失败');
+      } catch (e) { ElMessage.error('设置失败：' + e.message); }
+    }
+
+    // 空闲自停（服务端落盘并广播）。改完立刻生效，不影响当前打开着的页面
+    async function setIdle(v) {
+      const ms = Number(v);
+      if (ms === idleExitMs.value) return;
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idleExitMs: ms }),
+        });
+        const j = await r.json();
+        if (j.ok) {
+          idleExitMs.value = j.idleExitMs;
+          ElMessage.success(ms ? '已开启：页面全关且无新日志超过 ' + (ms / 3600000 >= 1 ? (ms / 3600000) + ' 小时' : (ms / 60000) + ' 分钟') + '后服务自动退出' : '已关闭空闲自停');
         } else ElMessage.error(j.error || '设置失败');
       } catch (e) { ElMessage.error('设置失败：' + e.message); }
     }
@@ -709,8 +747,8 @@ const app = createApp({
           const j = JSON.parse(ev.data);
           if (!j.type) return;
           if (j.seq != null && j.seq <= appliedSeq) return; // 乱序/重复，忽略
-          if (j.type === 'hello') { appliedSeq = j.seq; if (typeof j.scanMs === 'number') scanMs.value = j.scanMs; return; }
-          if (j.type === 'settings') { appliedSeq = j.seq; scanMs.value = j.scanMs; return; }
+          if (j.type === 'hello') { appliedSeq = j.seq; if (typeof j.scanMs === 'number') scanMs.value = j.scanMs; if (typeof j.idleExitMs === 'number') idleExitMs.value = j.idleExitMs; return; }
+          if (j.type === 'settings') { appliedSeq = j.seq; scanMs.value = j.scanMs; if (typeof j.idleExitMs === 'number') idleExitMs.value = j.idleExitMs; return; }
           if (j.type === 'agents') {
             appliedSeq = j.seq;
             if (j.added) { ElMessage.info('发现新 agent：' + j.added); loadAgents().then(loadSnapshot); }
@@ -742,6 +780,7 @@ const app = createApp({
       all, agents, fAgent, fSearch, fProject, fStatus, fLimit, shown, STEP, showNoLLM,
       expandedId, live, liveText, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
+      idleExitMs, idleOptions, idleText, setIdle,
       agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
       fmtN, fmtDur, fmtTime, agentLetter, ctxPct, detailOf, titleOf,
       agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isLive,

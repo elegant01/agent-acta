@@ -6,6 +6,7 @@
 //   node agent-log-server.mjs           前台常驻（服务本体）
 //   node agent-log-server.mjs --ensure  确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
 //   node agent-log-server.mjs --open    等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
+//   node agent-log-server.mjs --stop    停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
 //   node agent-log-server.mjs --where           打印自身安装路径 + 两段可直接抄的 hook 命令
 //   node agent-log-server.mjs --install-hooks   把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
 //   node agent-log-server.mjs --uninstall-hooks 移除上面写入的 hook
@@ -16,7 +17,7 @@ import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ARGV = process.argv.slice(2);
@@ -29,6 +30,7 @@ const SHOW_WHERE = ARGV.includes('--where');            // 只打印自身路径
 const INSTALL_HOOKS = ARGV.includes('--install-hooks');  // 把 hook 写进 atomcode / claude 的配置
 const UNINSTALL_HOOKS = ARGV.includes('--uninstall-hooks');
 const DRY_RUN = ARGV.includes('--dry');                  // 与上面两条搭配：只报要改什么，不落盘
+const STOP = ARGV.includes('--stop');                    // 停掉已在跑的服务（唯一的停止入口）
 const AGENT_FILTER = (() => {                            // --agent atomcode,claude
   const i = ARGV.indexOf('--agent');
   if (i < 0) return null;
@@ -41,12 +43,20 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));       // 脚本所在
 const DATA_DIR = path.join(HOME, '.atomcode', 'agent-log');      // 用户数据目录（与插件代码分离，升级不冲配置）
 const CONFIG_FILE = path.join(DATA_DIR, 'agent-log-config.json');
 const INDEX_DIR = path.join(DATA_DIR, 'index');
+// --stop 的兜底线索；判活仍以端口为准。按端口分文件：换 AGENT_LOG_PORT 起第二个实例时不会互相覆盖
+const PID_FILE = path.join(DATA_DIR, 'server-' + PORT + '.pid');
 const PAGE_FILE = path.join(ROOT, 'agent-log-page.html');
 const VENDOR_DIR = path.join(ROOT, 'vendor');
 const SNAPSHOT_LIMIT = 2000;
 const DEFAULT_SCAN_MS = 3000;     // 前端可在 UI 上调；0 = 暂停定时扫描（手动刷新仍可用）
 const SCAN_CHOICES = [0, 1000, 2000, 3000, 5000, 10000];
 let scanMs = DEFAULT_SCAN_MS;      // 当前扫描节奏（config 持久化）
+// 空闲自停：页面全关 + 没有任何新日志持续这么久，服务自己退出（0 = 永不，默认关）。
+// 挂着 `--ensure` hook 的情况下退出无副作用——下次开会话又会把它拉起来。
+const IDLE_CHOICES = [0, 1800000, 7200000, 21600000]; // 关 / 30min / 2h / 6h
+// AGENT_LOG_IDLE_MS：临时覆盖（不落盘、不受白名单限制），调试用——不然验一次要等半小时
+const IDLE_ENV = Number(process.env.AGENT_LOG_IDLE_MS || 0) > 0 ? Number(process.env.AGENT_LOG_IDLE_MS) : 0;
+let idleExitMs = 0;
 const MAX_ENTRIES = 20000;        // 内存条目上限（LRU 淘汰最旧）
 const EVICT_BATCH = 2000;         // 触发淘汰时一次降到上限 - EVICT_BATCH
 const KEEP_MIN_PER_AGENT = 200;   // 淘汰时每个 agent 至少保留的最近条数
@@ -88,8 +98,8 @@ function saveConfig() {
   };
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    // scanMs 是顶层设置（与 agents 同级），同样属于用户意图，重启后保持
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 3, scanMs, agents }, null, 2));
+    // scanMs / idleExitMs 是顶层设置（与 agents 同级），同样属于用户意图，重启后保持
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ v: 3, scanMs, idleExitMs, agents }, null, 2));
   } catch (e) { console.error('[config] save failed', e.message); }
 }
 
@@ -127,6 +137,7 @@ function loadConfig() {
   if (j && (j.v === 2 || j.v === 3)) {
     // 扫描节奏：只接受白名单值，坏值回落到默认（0 = 不实时更新/暂停定时扫描）
     if (SCAN_CHOICES.includes(j.scanMs)) scanMs = j.scanMs;
+    if (IDLE_CHOICES.includes(j.idleExitMs)) idleExitMs = j.idleExitMs;
     for (const [n, c] of Object.entries(j.agents || {})) {
       // builtin 仅作展示标记（预置项），不再决定能否删除
       const isPreset = Object.prototype.hasOwnProperty.call(DEFAULT_AGENTS, n);
@@ -372,6 +383,7 @@ const removedIds = [];      // entry ids removed since last broadcast
 const agentNotices = [];    // [{added:name}|{removed:name}] since last broadcast
 const sseClients = new Set();
 let bseq = 0;               // SSE/快照单调序号（前端乱序保护）
+let lastActivity = Date.now(); // 最近一次「有人看」或「有新日志」，空闲自停据此判断（见 checkIdle）
 let sortedCache = null;     // snapshot 排序缓存（addEntry/purge 时置脏）
 const kindDirty = new Set();// 待落盘的 index 分片 kind
 
@@ -1374,6 +1386,9 @@ function sseWrite(res, msg) {
   catch { sseClients.delete(res); return false; }
 }
 function broadcast() {
+  // 有新日志就算「有活动」——哪怕页面没开，也要在 checkIdle 里重新计时，
+  // 否则「正在跑会话但没开页面」会被误判成空闲（本机 3s 一轮，新条目是常态）。
+  if (dirty.size || removedIds.length || agentNotices.length) lastActivity = Date.now();
   if (!sseClients.size) { dirty.clear(); removedIds.length = 0; agentNotices.length = 0; return; }
   const list = dirtyEntries();
   const needCounts = list.length || removedIds.length;
@@ -1400,9 +1415,9 @@ function broadcast() {
     for (const res of [...sseClients]) sseWrite(res, msg);
   }
 }
-// 设置项（当前只有扫描节奏）是全局的，改完广播给所有标签页，避免两个页面显示不一致
+// 设置项（扫描节奏 / 空闲自停）是全局的，改完广播给所有标签页，避免两个页面显示不一致
 function broadcastSettings() {
-  const msg = { type: 'settings', seq: ++bseq, scanMs };
+  const msg = { type: 'settings', seq: ++bseq, scanMs, idleExitMs };
   for (const res of [...sseClients]) sseWrite(res, msg);
 }
 function setScanMs(ms) {
@@ -1412,6 +1427,38 @@ function setScanMs(ms) {
   scheduleNextScan();  // 立刻按新节奏重排；0 会清掉定时器 = 不实时更新
   broadcastSettings();
   return { ok: true, scanMs };
+}
+function setIdleExitMs(ms) {
+  if (!IDLE_CHOICES.includes(ms)) return { ok: false, error: '不支持的空闲自停（0/1800000/7200000/21600000）' };
+  idleExitMs = ms;
+  lastActivity = Date.now(); // 改设置本身就是一次活动，别让改完立刻到期
+  saveConfig();
+  broadcastSettings();
+  return { ok: true, idleExitMs };
+}
+
+// ---------------- 退出（--stop / /api/shutdown / 空闲自停 共用） ----------------
+// 落盘索引 → 断开 SSE → 删 pid 文件 → 退出。SSE 是长连接，只 server.close() 进程退不掉。
+let shuttingDown = false;
+function shutdown(why) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log('[agent-log-server] shutting down: ' + why);
+  try { saveIndex(); } catch (e) { console.error('[index]', e.message); }
+  for (const res of [...sseClients]) { try { res.end(); } catch {} sseClients.delete(res); }
+  // 只删自己那份 pid 文件：第二个实例撞 EADDRINUSE 退出时也会走到这里，别把在跑的那个的文件删了
+  try { if (Number(fs.readFileSync(PID_FILE, 'utf8').trim()) === process.pid) fs.unlinkSync(PID_FILE); } catch {}
+  try { server.close(); } catch {}
+  process.exit(0);
+}
+// 空闲自停：页面全关（无 SSE 连接）且这段时间没有任何新条目 → 自己退。
+// 计时器在 listen 时就挂上（不是等首扫）：被 hook `--ensure` 拉起、之后一直没人打开页面的服务，
+// 根本没人发过第一个 HTTP 请求，startScanning 从未执行 —— 挂在它里面就等于永远不自停。
+function checkIdle() {
+  const limit = IDLE_ENV || idleExitMs;
+  if (!limit || sseClients.size) return;
+  const idle = Date.now() - lastActivity;
+  if (idle >= limit) shutdown('空闲 ' + Math.round(idle / 1000) + 's（无页面连接、无新日志）');
 }
 
 // 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client
@@ -1448,6 +1495,15 @@ const server = http.createServer((req, res) => {
     res.end('ok');
     // ping 的响应已写入 socket，这里再启动首扫 —— 阻塞期间 hook 不会再等
     if (!scanStarted) setTimeout(startScanning, 300);
+    return;
+  }
+  if (u.pathname === '/api/shutdown') {
+    // --stop 的优雅通道：先把响应写回 socket，再落盘索引退出（免得把还没落盘的增量偏移丢掉）。
+    if (req.method !== 'POST') { res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}'); return; }
+    if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end('{"ok":true}');
+    setTimeout(() => shutdown('收到 /api/shutdown'), 50);
     return;
   }
   if (u.pathname === '/api/agents') {
@@ -1501,13 +1557,15 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/settings') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, scanMs, choices: SCAN_CHOICES })); return; }
+    if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, scanMs, choices: SCAN_CHOICES, idleExitMs, idleChoices: IDLE_CHOICES })); return; }
     if (req.method === 'POST') {
       if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
       readBody(req, body => {
         let out;
-        try { out = setScanMs(Number(JSON.parse(body || '{}').scanMs)); }
-        catch (e) { out = { ok: false, error: e.message }; }
+        try {
+          const j = JSON.parse(body || '{}');
+          out = 'idleExitMs' in j ? setIdleExitMs(Number(j.idleExitMs)) : setScanMs(Number(j.scanMs));
+        } catch (e) { out = { ok: false, error: e.message }; }
         res.statusCode = out.ok ? 200 : 400;
         res.end(JSON.stringify(out));
       });
@@ -1543,7 +1601,7 @@ const server = http.createServer((req, res) => {
       const all = sortedEntries();
       const { agents, projects } = counts();
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ seq: bseq, total: entries.size, scanMs, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
+      res.end(JSON.stringify({ seq: bseq, total: entries.size, scanMs, idleExitMs, agents, projects, entries: all.slice(0, limit), shown: Math.min(limit, all.length) }));
     });
     return;
   }
@@ -1562,8 +1620,9 @@ const server = http.createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     sseClients.add(res);
+    lastActivity = Date.now(); // 有人打开页面 = 有活动（空闲自停据此判断）
     req.on('close', () => sseClients.delete(res));
-    whenReady(() => { if (!res.writableEnded) sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, agents: agentsList() }); });
+    whenReady(() => { if (!res.writableEnded) sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, agents: agentsList() }); });
     return;
   }
   res.statusCode = 404; res.end('not found');
@@ -1768,9 +1827,97 @@ async function runEnsure() {
   if (OPEN_URL) openBrowser();
 }
 
+// ---------------- --stop 停止服务 ----------------
+// 服务原本「拉起来就永不退出」：没有任何停止入口，只能 netstat 找端口占用者再 taskkill（还容易杀错）。
+// 判活一律以「端口是否还监听」为准，不信 pid 文件 —— 被 taskkill /F 过的进程会留下陈旧 pid 文件。
+function readPidFile() {
+  try { const n = Number(fs.readFileSync(PID_FILE, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; }
+}
+function listenerPids() {
+  try {
+    if (process.platform === 'win32') {
+      const out = execSync(`netstat -ano | findstr :${PORT}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return [...new Set(out.split('\n')
+        .filter(l => l.includes(':' + PORT) && /LISTENING/i.test(l))
+        .map(l => l.trim().split(/\s+/).pop())
+        .filter(p => /^\d+$/.test(p) && p !== '0'))];
+    }
+    const out = execSync(`lsof -ti tcp:${PORT} -sTCP:LISTEN`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return [...new Set(out.split('\n').map(s => s.trim()).filter(s => /^\d+$/.test(s)))];
+  } catch { return []; }
+}
+function killPid(pid) {
+  try {
+    if (process.platform === 'win32') execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
+    else process.kill(pid, 'SIGTERM');
+    return true;
+  } catch { return false; }
+}
+async function waitPortClosed(ms) {
+  for (let i = 0; i < Math.ceil(ms / 200); i++) { if (!(await portOpen(300))) return true; await sleep(200); }
+  return !(await portOpen(300));
+}
+function postShutdown() {
+  return new Promise(resolve => {
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: '/api/shutdown', method: 'POST', timeout: 2500 }, r => {
+      r.resume();
+      r.on('end', () => resolve(r.statusCode === 200));
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.end();
+  });
+}
+// 强杀前的最后一道确认：端口上的监听者到底是不是本服务
+function pingOk() {
+  return new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port: PORT, path: '/api/ping', timeout: 1500 }, r => {
+      let s = '';
+      r.on('data', d => s += d);
+      r.on('end', () => resolve(r.statusCode === 200 && s.trim() === 'ok'));
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+async function runStop() {
+  if (!(await portOpen(300))) {
+    try { fs.unlinkSync(PID_FILE); } catch {}  // 顺手清掉陈旧 pid 文件
+    console.log('[agent-log] 服务没在运行（端口 ' + PORT + ' 空闲）');
+    return 0;
+  }
+  await postShutdown();
+  if (await waitPortClosed(5000)) { console.log('[agent-log] 已停止（端口 ' + PORT + ' 已释放）'); return 0; }
+  // 优雅关闭没生效：可能是老版本实例（没有 /api/shutdown），也可能事件循环正被首扫堵着
+  const own = readPidFile();
+  const listeners = listenerPids();
+  let victims = listeners.includes(own) ? [own] : [];
+  if (!victims.length) {
+    // pid 文件对不上（陈旧 / 被别人覆盖）—— 只有在确认监听者就是本服务时才敢强杀，
+    // 否则 AGENT_LOG_PORT 指错时会把别人的进程杀掉
+    if (!listeners.length) { console.error('[agent-log] 端口 ' + PORT + ' 被占用，但找不到监听进程的 pid，请手动处理'); return 1; }
+    if (!(await pingOk())) {
+      console.error('[agent-log] 端口 ' + PORT + ' 被占用，但监听者不响应 /api/ping、也不匹配 pid 文件，疑似别的程序 —— 未强杀，请手动确认');
+      return 1;
+    }
+    victims = listeners;
+  }
+  for (const pid of victims) { console.log('[agent-log] 强制结束 pid ' + pid); killPid(pid); }
+  if (await waitPortClosed(5000)) {
+    try { fs.unlinkSync(PID_FILE); } catch {}
+    console.log('[agent-log] 已停止（端口 ' + PORT + ' 已释放）');
+    return 0;
+  }
+  console.error('[agent-log] 停止失败：端口 ' + PORT + ' 仍被占用');
+  return 1;
+}
+
 if (SHOW_WHERE) {
   printWhere();
   process.exit(0);
+}
+if (STOP) {
+  process.exit(await runStop());
 }
 if (INSTALL_HOOKS || UNINSTALL_HOOKS) {
   process.exit(runHooks(INSTALL_HOOKS));
@@ -1789,4 +1936,7 @@ server.on('error', e => {
 });
 server.listen(PORT, '127.0.0.1', () => {
   console.log('[agent-log-server] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
+  // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在上面已退出，不会走到这
+  try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}
+  setInterval(checkIdle, 30000); // 空闲自停检查（阈值最短 30min，30s 精度够；没开启时直接返回）
 });
