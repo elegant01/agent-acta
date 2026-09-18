@@ -19,6 +19,7 @@
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
+| opencode（OpenCode CLI/桌面） | `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，不需要密钥/解密） | `session` / `message`(data JSON) / `part`(data JSON) + `event`·`event_sequence`（事件投影，不作第二数据源） | 轮（role=user 的 message 开轮；其后每条 assistant message = 一次 LLM 调用） | ✅ 消息 `time.created/completed` 差值；工具取 `state.time.{start,end}` | ✅ 每条 assistant message 的 `tokens`（input/output/reasoning/cache）逐次求和；上下文占用 = 最后一次调用的 input+cache |
 | tracecode / traework | `%APPDATA%\Trae CN\logs\<启动时间戳>\window1\renderer.log`（TraeWork 走 `%APPDATA%\Trae Work\` 或 `%APPDATA%\Trae SOLO\`） | 文本日志（每行一条 `[ai-chat/v2] [Handler] message {json}`） | 轮（每个 `MetadataHandler received metadata` 开一轮，与 claude/codex 同款） | ⚠️ `chat_start_time` 与 `DoneHandler` 行时间戳的差值 | ❌ **renderer.log 不含 token 用量**（`fee_usage` 恒为 null，计费在后端）；calls 固定 1（每轮一次 LLM 调用，无独立 token_count 事件）。**R23 起是回退源**：SQLCipher 库读不出来时才用它（见下方 traedb 一节） |
 | traedb（Trae CN / Trae Work 的 SQLCipher 库） | `<产品根>\ModularData\ai-agent\database.db`（**SQLCipher 4.x 加密**的 SQLite 库；产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`） | `chat_session` / `chat_turn`（一轮一行）/ `chat_message_general`·`chat_message_task`·`chat_message_chat`（正文）/ `server_history_info`（逐次调用）/ `project` / `fts_session_title` | 轮（`chat_turn` 一行 = 一轮） | ✅ 轮起止取 `turn.context` 的 chat 时间；工具逐个取 `plan_item.timing` 的真实耗时 | ✅ `server_history_info` 的 `exact_*` 精确用量（逐次求和）；上下文占用与窗口分母都有（`prompt_max_tokens`）。**需要 `traeKey`**（见下），没配时回退 renderer.log |
 
@@ -81,6 +82,57 @@
 > `sequence`（解析侧另有防御：sequence 非数字时退回 time_created）。
 > 上下文窗口容量源头没有 → 卡片只显示占用（ctxUsed），不画进度条（同 cursor 缺分母的处理）。
 > `cli/log/*.jsonl` 与 `cli/rollout/*.jsonl` 是运维流水与模型 IO 副本，**不接**（主源是库）。
+
+## opencode（OpenCode）
+
+> **会话不在工作区里，也不需要解密。** OpenCode（CLI / 桌面版）把全部会话集中写在
+> `~/.local/share/opencode/opencode.db` —— 一个**明文** SQLite 库（页头就是 `SQLite format 3`，
+> 与 traedb 那种 SQLCipher 加密库不是一回事）。WAL 模式下旁边常有 `opencode.db-wal` / `-shm`：
+> 本机实测主库本体只有 4 KB、真正的新数据全在 1.7 MB 的 WAL 里 —— **只拷主库会一条都看不到**，
+> 读取必须把两者当一个整体（`node:sqlite` 只读打开时自动重放 WAL，服务侧不需要自己解析 WAL）。
+>
+> **判据是内容，而且要比 zcode 更严**：OpenCode 与 ZCode 的库**都有** `session` / `message` / `part`
+> 三张表，只看这三张必然互相误认。区分点是各自独有的表 —— OpenCode 独有 `event` + `event_sequence`
+> （事件投影），ZCode 独有 `turn_usage` / `model_usage` / `tool_usage`。所以 `opencodeDbVerify()` 要求
+> 五张表齐（并先验 `SQLite format 3` 页头），且在 `sniffBase()` 里排在 zcode 分支**之前**。
+> 同名但不是这个结构的普通 SQLite 库一律不认（回归测试里有一条专门的断言守着）。
+>
+> **增量**：SQLite 没有字节偏移语义，签名 = db 与 `-wal` 两文件的 `{mtime,size}` 四元组，变了才整库重读。
+> 库很小（本机 <2 MB），整份重读比维护水位线可靠；opencode **不进 `OFF_KINDS`**，
+> 每次启动重建，因此**不需要 `PARSER_REV`**（与 zcode / gemini / dsh / traedb 同一路数）。
+>
+> **只读纪律**：`DatabaseSync(..., {readOnly:true})` 打开、查完即关；不执行 checkpoint、不写任何 pragma。
+> 库被独占锁定 / 损坏 / schema 变了 → 保留上一轮读到的数据，原因写进「环境诊断」（`opencodeScanErr`），
+> 不崩、不误报成「未安装」。
+>
+> **切轮与字段口径**（对照真实库与本机样本验证）：
+> - 一个 `role=user` 的 message 开一轮，其后的 assistant message 都归这一轮；
+>   会话头若有 user 之前的 assistant，单列一个 `pre#<消息 id>` 的序章轮，不丢内容。
+> - 每条 assistant message = **一次 LLM 调用**：`modelID` / `providerID` 给模型与来源，
+>   `tokens.{input,output,reasoning,cache.read,cache.write}` 给本次用量，
+>   `time.{created,completed}` 给本次起止，`finish`（`stop` / `tool-calls` / `error`…）给收尾状态。
+> - 轮级 token = 逐次调用求和（`tin = Σinput`、`tout = Σ(output+reasoning)`、`tcache = Σ(cache.read+cache.write)`）；
+>   上下文占用 `ctxUsed` = **最后一次调用**的 `input + cache`（与 claude / kimi / zcode 同口径，不是求和）。
+> - 正文与工具在 `part.data`：`text` 给用户输入（role=user）与 AI 输出（role=assistant），
+>   `tool` 给工具（`tool` 名、`callID`、`state.input`/`state.output`/`state.status`，
+>   耗时优先取 `state.time.{start,end}`，缺失时退回该 part 行的 `time_created/time_updated`）。
+> - TTFT = 本轮**最早一段内容**（`reasoning` 或 `text`）的 `time.start − message.time.created`：
+>   只认 text 的话，"先思考再回答"的那种调用 ttft 会被算成接近总耗时，看着像没有排队时间。
+> - `reasoning` 正文不混进 assistant 输出（与其它 agent 一致），但**保留进详情的「其他事件」**；
+>   `step-start` 转成时间线的 step 事件，`step-finish`（带这步的 token 账）压成一行 JSON 进 others。
+> - **未知类型的 part 与损坏 JSON 一律进 others**（截到 2000 字），不静默丢弃，也不拖垮整个会话。
+> - 子会话（`session.parent_id` 非空）独立成行，标题带 `⤷ ` 前缀，不并入父会话（不重复计 token）。
+> - 项目取 `session.directory`（缺失回退 `session.path`）；标题取 `session.title`。
+> - 全空的轮（只有 user 消息、没有任何 part 与 assistant）不灌条目 —— 那是"打开了没说话"的噪音。
+> - 已知边界：用户输入只看 user 消息的 text part；`session_input.prompt`（排队输入）**不接** ——
+>   实测该表在有数据的库里是空的，正文都在 part 里，接它反而有把排队输入错配到轮次上的风险。
+>
+> **逐事件时间线**（`EVENT_AGENTS` 第四个成员）：user 开轮 → 逐次 llm（带 ttft 与流式解码段）
+> → 工具 call/result（与 `tools[]` 同下标 `i`）→ end 收轮，schema 与 dsh / zcode / traedb 完全一致。
+>
+> **事件投影（`event` / `event_sequence`）不接**：它存的是同一份状态的事件流（`session.updated.1`
+> / `message.updated.1` / `message.part.updated.1`），与 `message` / `part` 表内容重叠；
+> 把它当第二条数据源会重复计调用与工具。它只作为**判据**的一部分（见上）。
 
 ## traedb（Trae CN / Trae Work 的 SQLCipher 会话库）
 
@@ -306,7 +358,7 @@ SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log 
 - `aborted`：源格式明确记录用户中断/取消。它与 `status:'error'` 独立；dsh 为保持既有验收口径，非 completed 结局仍可能同时是 error。
 - `toolNames`：工具名到次数的去重 map，例如 `{ "Bash": 12, "Read": 5 }`。详情仍保留完整工具调用；cursor 因源日志没有工具明细不提供摘要。
 
-列表卡片只展示前 5 个工具名，超出显示 `+M 更多`。R19/R20 改变了 claude、buddyjsonl、codex、kimi、codearts 的落盘 turns 口径，对应 `PARSER_REV` 已 bump；dsh、zcode、gemini、cursor 是签名全量重读，不依赖 rev。
+列表卡片只展示前 5 个工具名，超出显示 `+M 更多`。R19/R20 改变了 claude、buddyjsonl、codex、kimi、codearts 的落盘 turns 口径，对应 `PARSER_REV` 已 bump；dsh、zcode、gemini、cursor、traedb、opencode 是签名全量重读，不依赖 rev。
 
 ## 环境诊断
 

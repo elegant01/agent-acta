@@ -2,7 +2,7 @@
 // Agent 请求日志聚合服务
 // 聚合 atomcode / codebuddy / workbuddy / claude / codex / codearts / gemini / cursor / kimi / dsh 等多款 AI agent 的本地日志，
 // 增量扫描 + 内存索引 + HTTP API + SSE 实时推送。后台常驻, http://127.0.0.1:14570
-// 用法（下面这段就是 --help 打印的内容；`agentacta` 是 npm bin 名，在源码目录里直接跑就换成 node agent-acta-server.mjs）:
+// 用法（`agentacta` 是装好之后的命令名；在源码目录里直接跑就是 node agent-acta-server.mjs）:
 //   agentacta                    前台常驻（服务本体）
 //   agentacta --ensure           确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
 //   agentacta --open             等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
@@ -43,11 +43,13 @@ import { scanCodearts } from './parsers/codearts.mjs';
 import { scanGemini } from './parsers/gemini.mjs';
 import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_NOTE } from './parsers/cursor.mjs';
 import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
+import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/opencode.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
+         opencodeDbFile, opencodeDbVerify,
          traeDbFile, traeLogKindOf, traeLogsFromDb,
          hasCodeartsLogs, hasTraceFiles, hasCodexRollouts, hasClaudeJsonl, hasBuddyJsonl,
          hasGeminiSessions, hasCursorTranscripts, hasKimiSessions, hasTraeRendererLogs } from './parsers/discovery.mjs';
@@ -480,6 +482,9 @@ function diagnose() {
         : (row.kind === 'zcode' && zcodeScanErr.get(name))
           ? '数据库认出来了，但最近一次读取失败：' + zcodeScanErr.get(name) +
             '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
+          : (row.kind === 'opencode' && opencodeScanErr.get(name))
+            ? 'OpenCode 库认出来了，但最近一次读取失败：' + opencodeScanErr.get(name) +
+              '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
           : (row.kind === 'traedb' && traeDbErr.get(name))
             ? 'SQLCipher 库认出来了，但读不出来：' + traeDbErr.get(name) +
               '（库里是 Trae 的完整会话记录；没配 traeKey 时只能用 renderer.log 的骨架数据，' +
@@ -565,8 +570,8 @@ function dirTaken(conf, self) {
 
 // 配置里的根是否真的存在（missing 判定）；重组脚本误删后对照备份补回
 function confAvailable(c) {
-  // zcode / traedb 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
-  if (c.kind === 'zcode' || c.kind === 'traedb') return !!(c.sessions && isFile(c.sessions));
+  // zcode / traedb / opencode 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
+  if (c.kind === 'zcode' || c.kind === 'traedb' || c.kind === 'opencode') return !!(c.sessions && isFile(c.sessions));
   return rootsOf(c).some(isDir) || (c.traces && isDir(c.traces));
 }
 
@@ -813,6 +818,7 @@ function scanBranch(conf) {
     case 'dsh': return { kind: 'dsh', list: conf.sessions };
     case 'copilot': return { kind: 'copilot', list: conf.sessions };
     case 'zcode': return { kind: 'zcode', list: conf.sessions }; // list = db.sqlite 文件路径（不是目录）
+    case 'opencode': return { kind: 'opencode', list: conf.sessions }; // list = opencode.db 文件路径（不是目录）
     case 'traedb': return { kind: 'traedb', list: conf.sessions }; // list = database.db 文件路径（不是目录）
     // list 只用来判「有没有根可扫」；真正的遍历在 scanOneAgent 里按 rootsOf(conf) 逐个走
     case 'kimi': return { kind: 'kimi', list: rootsOf(conf)[0] || null };
@@ -871,6 +877,8 @@ function scanOneAgent(agent, conf, onlyFile) {
     // Copilot：正文在 session-state/*/events.jsonl，用量由同根 session-store.db 补齐；ide/*.lock 不是会话正文。
     else if (b.kind === 'copilot') scanCopilot(agent, b.list);
     else if (b.kind === 'zcode') scanZcode(agent, b.list);
+    // OpenCode：会话全在一个明文 SQLite 库里（不需要解密），按 db+wal 签名整库只读重读
+    else if (b.kind === 'opencode') scanOpencode(agent, b.list);
     // traedb：库优先 + 读不出来回退 renderer.log（两边的取舍见 scanTraeAgent）
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
     // kimi 可能有多个根（CLI 的 ~/.kimi-code + 桌面版的 runtime/kimi-code/home），逐个扫
@@ -1470,6 +1478,8 @@ function entryContent(id, full) {
       if (t.err && t.errMsg) out.callsNote = '这一轮没有成功拿到模型回复：' + t.errMsg;
       return out;
     }
+    // opencode：同 zcode —— 扫描时已把整轮（用户输入 / 正文 / 工具 / 逐次调用 / 事件流）解析进内存，直接读
+    if (src.kind === 'opencode') return opencodeEntryContent(src, full);
     if (src.kind === 'codearts') {
       // 扫描时已把每轮的用户文本与逐次调用存进 files 数据，直接读内存
       const t = files.get(src.file)?.data?.turns?.[src.turn];
@@ -1779,12 +1789,12 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
 // 跨 agent 不保证唯一，只按 session 归并会把不同 agent 的同名会话错误合并。
 // 注意 sessionAgg（/api/session?key=）仍是「只按 session 匹配」的老口径 —— 本次**不动它**，
 // 免得改坏页面上已有的会话时间线弹层。
-// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb。
+// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb / opencode。
 // ⚠️ 名单里是 **kind**（条目 srcs 里存的来源 kind），不是 agent 名：两者不总是一回事
-//    （trae 系列 agent 名是 trae/traework，DB 解析 kind 是 traedb；dsh/zcode 恰好同名）。
+//    （trae 系列 agent 名是 trae/traework，DB 解析 kind 是 traedb；dsh/zcode/opencode 恰好同名）。
 // 页面靠 /api/sessions 的 hasTimeline 决定要不要挂「没有逐事件时间」的告警；把名单收在这里，
 // 是为了让「接一个新 agent」这件事只需要改**一行**，而不是去满仓库找散落的 agent === 'dsh'。
-const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb']);
+const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode']);
 
 function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to);

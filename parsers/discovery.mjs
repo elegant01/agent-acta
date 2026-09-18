@@ -112,7 +112,12 @@ function kimiDesktopSessionsRoots() {
   return [...new Set(out)];
 }
 function candidateBases(name) {
-  return [...new Set(basesFor([name, ...(NAME_ALIASES[name] || [])]))];
+  const out = basesFor([name, ...(NAME_ALIASES[name] || [])]);
+  // opencode 的数据根跟在 XDG 约定下（`~/.local/share/opencode`）——本机实测 Windows 上也在这里，
+  // 既不是 `~/.opencode`，也不是 `%APPDATA%\opencode`。basesFor 只在 POSIX 分支里铺 .local/share，
+  // 所以这里给它单补一条（其余平台与 basesFor 的结果重复，Set 去重后无副作用）。
+  if (name === 'opencode') out.push(path.join(HOME, '.local', 'share', 'opencode'));
+  return [...new Set(out)];
 }
 
 export function hasCodeartsLogs(logsDir) {
@@ -437,6 +442,60 @@ export function hasCopilotSessions(base) {
   return copilotSessionFiles(base).length > 0;
 }
 
+// ---------------- opencode（~/.local/share/opencode/opencode.db，明文 SQLite） ----------------
+// OpenCode 的会话也**不在文件树里**，而是集中写在一个明文 SQLite 库（WAL 模式，旁边有 opencode.db-wal）：
+//   session / message(data JSON) / part(data JSON) 是正文与用量，event + event_sequence 是同一份状态的
+//   事件投影（解析器不把它当第二条数据源，见 parsers/opencode.mjs 的文件头）。
+// **不需要解密**：这是标准 SQLite（页头就是 `SQLite format 3\0`），与 traedb 那种 SQLCipher 库不是一回事。
+//
+// 判据必须是**内容**，而且要比 zcode 更严：两个库都有 session + message + part 三张表，
+// 光按那三张认会把 OpenCode 的库判成 zcode（或反之）。区分点在各自独有的表上 ——
+//   OpenCode 独有：event / event_sequence（事件投影）
+//   ZCode  独有：turn_usage / model_usage / tool_usage
+// 所以 opencode 的判据加上 event + event_sequence，并且在 sniffBase 里排在 zcode 前面。
+export function opencodeDbVerify(fp) {
+  if (!isFile(fp)) return false;
+  // 先验页头再交给 node:sqlite：加密库（SQLCipher）与任意二进制在这里就被挡掉，
+  // 不会让 sniffBase 每轮去尝试打开一个注定失败的文件。
+  try {
+    const fd = fs.openSync(fp, 'r');
+    try {
+      const head = Buffer.alloc(16);
+      const n = fs.readSync(fd, head, 0, 16, 0);
+      if (n !== 16 || head.toString('latin1') !== 'SQLite format 3\0') return false;
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    return names.has('session') && names.has('message') && names.has('part')
+      && names.has('event') && names.has('event_sequence');
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+
+// 手工添加可能填：opencode.db 文件本身 / 数据根 ~/.local/share/opencode / ~/.local/share /
+// ~/.local / 用户主目录 —— 都认。返回命中的**数据库文件路径**（sessions 字段存文件路径，与 zcode 同款）。
+const OPENCODE_DB_RELS = [
+  'opencode.db',
+  path.join('opencode', 'opencode.db'),
+  path.join('share', 'opencode', 'opencode.db'),
+  path.join('.local', 'share', 'opencode', 'opencode.db'),
+  path.join('local', 'share', 'opencode', 'opencode.db'),
+];
+export function opencodeDbFile(base) {
+  if (!base) return null;
+  try { if (fs.statSync(base).isFile()) return opencodeDbVerify(base) ? base : null; } catch { return null; }
+  for (const rel of OPENCODE_DB_RELS) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && opencodeDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+
 // ---------------- zcode（~/.zcode/cli/db/db.sqlite，WAL 模式的 SQLite 库） ----------------
 // ZCode 的会话**不在工作区里**（workspace 下没有 claude 那样的 jsonl 转录），而是集中写在用户目录的
 // 一个 SQLite 库里：session / message / part / session_input / tool_usage / model_usage / turn_usage。
@@ -541,9 +600,15 @@ export function traeLogsFromDb(dbPath) {
 //   cursor 型:  <base>/projects/<项目slug>/agent-transcripts/<会话uuid>/<同名>.jsonl（sessions 字段存 projects 目录）
 //   zcode 型:   <base>/cli/db/db.sqlite（sessions 字段存**数据库文件本身**，不是目录——
 //               手工添加时填 db.sqlite 文件 / db 目录 / cli 目录 / .zcode 基目录都认）
+//   opencode 型: <base>/opencode.db（同上，sessions 存数据库文件本身；手工添加时填 opencode.db 文件 /
+//               数据根 ~/.local/share/opencode / ~/.local/share / ~/.local / 用户主目录都认）
 //   traedb 型:  <base>/ModularData/ai-agent/database.db（同上，sessions 存数据库文件本身；
 //               手工添加时填 database.db 文件 / ai-agent 目录 / ModularData 目录 / 产品根目录都认）
 export function sniffBase(base) {
+  // opencode 是**文件型**源头（sessions 存 opencode.db 路径），且必须排在 zcode 前面：
+  // 两个库都有 session + message + part，zcode 的判据（只看这三张表）会把 opencode 的库接走。
+  const okf = opencodeDbFile(base);
+  if (okf) return { kind: 'opencode', sessions: okf, traces: null };
   // zcode 是**文件型**源头，必须在 isDir 兜底之前判断：手工添加直接填 db.sqlite 的路径时，
   // base 是个文件，进不了下面任何一个 isDir 分支
   const zf = zcodeDbFile(base);
