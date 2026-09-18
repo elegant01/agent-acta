@@ -4,3 +4,6 @@ agent-log-hook/server-dev.log
 # R18 拆分前的备份 + 一次性拆分脚本
 agent-log-hook/*.bak-presplit
 agent-log-hook/_resplit.cjs
+
+# 页面编辑过程的临时备份
+agent-log-hook/agent-log-page.html.bak*

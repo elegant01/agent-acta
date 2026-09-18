@@ -1656,6 +1656,12 @@ const app = createApp({
     const idleText = computed(() => idleExitMs.value ? '空闲 ' + (idleExitMs.value / 3600000 >= 1 ? (idleExitMs.value / 3600000) + 'h' : (idleExitMs.value / 60000) + 'min') + ' 自停' : '空闲自停关');
     const zhCn = (typeof ElementPlusLocaleZhCn !== 'undefined') ? ElementPlusLocaleZhCn : undefined;
     const agentsMeta = ref({}); // name -> {kind, sessions, traces, builtin}
+    // Trae 密钥按钮三态判定：kind traedb + Windows + 脚本存在 → 才显示；hasKey/traeErr 决定按钮文案与菜单项。
+    function isTraeKeyAgent(name) {
+      const m = agentsMeta.value[name];
+      return !!m && m.kind === 'traedb' && m.captureSupported === true;
+    }
+
     const addVisible = ref(false);
     const addForm = reactive({ name: '', path: '' });
     const addError = ref('');
@@ -2330,15 +2336,11 @@ const app = createApp({
     const pathTip = name => {
       const m = agentsMeta.value[name];
       if (!m) return '';
-      return ['格式: ' + m.kind, m.source ? '来源: ' + m.source : '', m.enabled === false ? '已禁用' : '', m.missing ? '目录不存在' : '',
+      return ['格式：' + m.kind, m.source ? '来源：' + m.source : '', m.enabled === false ? '已禁用' : '', m.missing ? '目录不存在' : '',
         m.sessions, m.traces].filter(Boolean).join('\n');
     };
 
-    // Trae 密钥按钮三态判定：kind traedb + Windows + 脚本存在 → 才显示；hasKey/traeErr 决定按钮文案与菜单项。
-    function isTraeKeyAgent(name) {
-      const m = agentsMeta.value[name];
-      return !!m && m.kind === 'traedb' && m.captureSupported === true;
-    }
+
 
     // ----- agent 管理 -----
     async function loadAgents() {
@@ -2347,6 +2349,65 @@ const app = createApp({
         const m = {}; for (const a of arr) m[a.name] = a;
         agentsMeta.value = m;
       } catch {}
+    }
+    // Trae 密钥抓取：POST /api/trae/capture-key → poll GET until done/error → ElMessage + reload
+    async function startTraeCapture(agentName) {
+      if (traeBusy.value) return;
+      traeBusy.value = agentName;
+      let polling = true;
+      let tries = 0;
+      try {
+        ElMessage.info('请在 Trae 里发一条 AI 消息（触发它打开数据库），然后等待抓取完成...');
+        // POST 起抓
+        const postJ = await getJSON('/api/trae/capture-key', { method: 'POST' });
+        if (!postJ.ok || !postJ.state) throw new Error(postJ.error || '启动失败');
+        // Poll GET every 1.5s until phase≠running
+        while (polling && tries < 200) {   // ~5 分钟上限（200×1.5s）
+          await new Promise(r => setTimeout(r, 1500));
+          const st = await getJSON('/api/trae/capture-key');
+          if (!st.ok) throw new Error(st.error || '状态查询失败');
+          if (st.state.phase === 'done') {
+            polling = false;
+            ElMessage.success('密钥已写入，正在扫描...');
+            await Promise.all([loadAgents(), loadSnapshot()]);
+            break;
+          }
+          if (st.state.phase === 'error') {
+            polling = false;
+            const msg = st.state.message || '抓取失败';
+            ElMessage.error(msg);
+            break;
+          }
+          tries++;
+        }
+        if (polling) {
+          ElMessage.error('抓取超时，请重试');
+        }
+      } catch (e) {
+        ElMessage.error(e.message || '抓取失败');
+      } finally {
+        traeBusy.value = '';
+      }
+    }
+    // Trae 密钥清除：POST /api/trae/clear-key → confirm → reload
+    async function clearTraeKey(agentName) {
+      if (traeBusy.value) return;
+      try {
+        const ok = await ElMessageBox.confirm('清除该 agent 的密钥配置？下一轮扫描会回退到 renderer.log 解析。', '确认清除密钥', { type: 'warning' });
+        if (!ok) return;
+        const j = await getJSON('/api/trae/clear-key', { method: 'POST' });
+        if (!j.ok) throw new Error(j.error || '清除失败');
+        ElMessage.success('密钥已清除');
+        await Promise.all([loadAgents(), loadSnapshot()]);
+      } catch (e) {
+        ElMessage.error(e.message || '清除失败');
+      }
+    }
+    // 页面命令分发器（el-dropdown @command）
+    function traeCommandUI(command, name) {
+      if (!name) return;
+      if (command === 'trae-retry') startTraeCapture(name);
+      else if (command === 'trae-clear') clearTraeKey(name);
     }
     function openAdd() {
       addForm.name = ''; addForm.path = ''; addError.value = ''; addTried.value = [];
@@ -2836,6 +2897,8 @@ const app = createApp({
         appliedSeq = j.seq;
         if (j.added) { ElMessage.info('发现新 agent：' + j.added); loadAgents().then(loadSnapshot); }
         if (j.removed) { ElMessage.info('agent 已失效移除：' + j.removed); loadAgents().then(loadSnapshot); }
+        // Trae 密钥写入/清除后，服务端广播 agents（含 hasKey 变化），页面需要刷新侧栏状态
+        if ('traeKey' in j || 'traeKeyCleared' in j) { loadAgents(); return; }
         return;
       }
       if (j.type === 'update') { appliedSeq = j.seq; applyUpdate(j.entries, j.agents, j.projects); return; }
@@ -3136,6 +3199,14 @@ const app = createApp({
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
       agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
+      // Trae 解密按钮（模板里 v-if / @command / :disabled 直接用了这几个名字）：漏在这儿的话
+      // _ctx.isTraeKeyAgent 是 undefined，v-if 一调用就抛 TypeError，整个 app.mount 失败 —— 表现是**整页白屏**，
+      // 而且是渲染期崩的，顶栏的版本错配提示也不会出现，别往缓存/旧进程上查。
+      isTraeKeyAgent, traeBusy, traeCommandUI, startTraeCapture, clearTraeKey,
+      // R10 多选筛选：fAgents / pickAgentsMulti 是活的（661/663 行的 v-model 与 @change），
+      // fProjects / pickProjectsMulti 目前只在注释掉的那段里（项目筛选 2026-09-17 起停用），一起导出是为了恢复时不用再想这件事。
+      // 漏了不白屏，但多选一直不工作，统计弹窗里的 fAgents.length 还会抛同样的 TypeError。
+      fAgents, fProjects, pickAgentsMulti, pickProjectsMulti,
       secs, toggleSec, collapseCard, cardMemo,
       fmtN, fmtDur, fmtTime, agentLetter, ctxUsed, ctxPct, detailOf, titleOf, modelText, toolList,
       isQoder, fmtCredits, fmtPct,
