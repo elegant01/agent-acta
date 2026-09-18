@@ -397,6 +397,46 @@ export function hasDshSessions(base) {
   return false;
 }
 
+// ---------------- GitHub Copilot CLI（~/.copilot/session-state/<id>/events.jsonl） ----------------
+// Copilot 的 ~/.copilot/ide/*.lock 只是 IDE/MCP 通信锁；真正的会话正文落在 session-state 下。
+// 判据与扫描器共用 copilotSessionFiles，避免“探测认得、扫描读不到”的漂移。
+function copilotStateDir(base) {
+  if (!base) return null;
+  if (path.basename(base).toLowerCase() === 'session-state') return isDir(base) ? base : null;
+  const p = path.join(base, 'session-state');
+  return isDir(p) ? p : null;
+}
+
+function isCopilotEvents(fp) {
+  if (!isFile(fp)) return false;
+  try {
+    const head = fs.readFileSync(fp, 'utf8').slice(0, 32768);
+    for (const line of head.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      if (j?.type === 'session.start' || j?.type === 'user.message') return true;
+    }
+  } catch {}
+  return false;
+}
+
+export function copilotSessionFiles(base) {
+  const state = copilotStateDir(base);
+  if (!state) return [];
+  const out = [];
+  for (const id of listDirCached(state) || []) {
+    const dir = path.join(state, id);
+    if (!isDir(dir)) continue;
+    const fp = path.join(dir, 'events.jsonl');
+    if (isCopilotEvents(fp)) out.push({ sessionId: id, dir, fp });
+  }
+  return out;
+}
+
+export function hasCopilotSessions(base) {
+  return copilotSessionFiles(base).length > 0;
+}
+
 // ---------------- zcode（~/.zcode/cli/db/db.sqlite，WAL 模式的 SQLite 库） ----------------
 // ZCode 的会话**不在工作区里**（workspace 下没有 claude 那样的 jsonl 转录），而是集中写在用户目录的
 // 一个 SQLite 库里：session / message / part / session_input / tool_usage / model_usage / turn_usage。
@@ -527,6 +567,8 @@ export function sniffBase(base) {
     }
     return { kind: 'tracecode', sessions: traeLogs, traces: null };
   }
+  // Copilot：session-state/*/events.jsonl 必须抢在通用目录兜底之前，否则 ~/.copilot 会被误判为未知目录。
+  if (hasCopilotSessions(base)) return { kind: 'copilot', sessions: base, traces: null };
   const sessions = path.join(base, 'sessions');
   const traces = path.join(base, 'traces');
   const projects = path.join(base, 'projects');

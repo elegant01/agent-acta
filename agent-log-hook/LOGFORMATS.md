@@ -16,10 +16,28 @@
 | cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ✅ 新版取 `<timestamp>`；老版退回转录文件的 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
+| copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
 | tracecode / traework | `%APPDATA%\Trae CN\logs\<启动时间戳>\window1\renderer.log`（TraeWork 走 `%APPDATA%\Trae Work\` 或 `%APPDATA%\Trae SOLO\`） | 文本日志（每行一条 `[ai-chat/v2] [Handler] message {json}`） | 轮（每个 `MetadataHandler received metadata` 开一轮，与 claude/codex 同款） | ⚠️ `chat_start_time` 与 `DoneHandler` 行时间戳的差值 | ❌ **renderer.log 不含 token 用量**（`fee_usage` 恒为 null，计费在后端）；calls 固定 1（每轮一次 LLM 调用，无独立 token_count 事件）。**R23 起是回退源**：SQLCipher 库读不出来时才用它（见下方 traedb 一节） |
 | traedb（Trae CN / Trae Work 的 SQLCipher 库） | `<产品根>\ModularData\ai-agent\database.db`（**SQLCipher 4.x 加密**的 SQLite 库；产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`） | `chat_session` / `chat_turn`（一轮一行）/ `chat_message_general`·`chat_message_task`·`chat_message_chat`（正文）/ `server_history_info`（逐次调用）/ `project` / `fts_session_title` | 轮（`chat_turn` 一行 = 一轮） | ✅ 轮起止取 `turn.context` 的 chat 时间；工具逐个取 `plan_item.timing` 的真实耗时 | ✅ `server_history_info` 的 `exact_*` 精确用量（逐次求和）；上下文占用与窗口分母都有（`prompt_max_tokens`）。**需要 `traeKey`**（见下），没配时回退 renderer.log |
+
+## copilot（GitHub Copilot CLI）
+
+> **真正的会话数据不在 `ide/*.lock`。** `~/.copilot/ide/<uuid>.lock` 只是 VS Code/MCP 通信锁；打开 Copilot CLI 并发送消息后，正文会写入
+> `~/.copilot/session-state/<sessionId>/events.jsonl`，同根的 `workspace.yaml` 保存工作目录/标题。
+>
+> `events.jsonl` 里的 `user.message.data.content` 是用户原文，`assistant.message.data.content` 是 AI 输出，
+> `data.model` 是模型，`data.turnId` 是轮次键。`transformedContent` 含系统注入，不作为用户输入。
+> `assistant.message.data.toolRequests` 可提供工具名和入参；无法从事件配对到返回值时不虚构工具输出。
+>
+> token 和逐次耗时优先从同根 `session-store.db` 的 `assistant_usage_events` 读取：
+> `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_write_tokens` / `reasoning_tokens` / `duration_ms` / `time_to_first_token_ms`。
+> 数据库用只读模式打开，WAL 变化会触发重新聚合；数据库不存在或暂时不可读时，正文条目仍保留，只缺用量补充。
+>
+> 解析器按 `sessionId + turnId` 生成稳定条目，完整正文留在内存快照供 `/api/entry` 详情读取；尾部半行 JSON 会等下一轮补全后再解析。
+> 首版不把 Copilot 宣称为逐事件时间轴 agent，避免把普通事件时间戳误画成精确的工具/流式轨迹。
+
 
 ## zcode（ZCode CLI）
 

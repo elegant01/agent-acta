@@ -57,7 +57,7 @@ export const sorted = { cache: null };
 // 与 gemini / cursor 同一路数（整份重解析 + {mtime,size} 签名跳过没变的文件），故不进 OFF_KINDS。
 // tracecode / tracework 走 codearts 那种「文本日志 + off 增量读」：renderer.log 在会话进行中持续追加，
 // 用 mtime+size 签名跳过没变的文件、用 off 续读新增行，故进 OFF_KINDS（data.sessions[] 持久化）。
-export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', 'codex', 'kimi', 'tracecode', 'tracework']);
+export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', 'codex', 'kimi', 'copilot', 'tracecode', 'tracework']);
 
 // 解析器修订号：某个 kind 的「落盘 turns 内容」口径变了就 +1（否则老 index 恢复出来的条目还是旧口径，
 // 只有重扫才更新，表现为「改了代码重启还是老样子」）。只给需要保护的 kind 写；没写的表示不校验。
@@ -81,7 +81,7 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 // claude:5 —— qoder 卡片改显真实用量：落盘 turns 每轮多了 credits / ctxRatio / compacts /
 //             compPre / compPost（qoder 的 token 恒为 0，积分与上下文占比才是真信号）。
 //             老 index 的轮没有这些字段，不 bump 的话 qoder 卡片会全显 0。
-export const PARSER_REV = { buddyjsonl: 3, claude: 5, kimi: 3, codex: 2, codearts: 1, tracecode: 2, tracework: 2 };
+export const PARSER_REV = { buddyjsonl: 3, claude: 5, kimi: 3, codex: 2, copilot: 1, codearts: 1, tracecode: 2, tracework: 2 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

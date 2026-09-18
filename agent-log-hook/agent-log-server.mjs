@@ -45,6 +45,7 @@ import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_N
 import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
+import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          traeDbFile, traeLogKindOf, traeLogsFromDb,
@@ -275,6 +276,26 @@ function migrateKimiRename() {
   return moved;
 }
 
+function migrateCopilotKind() {
+  const cur = agentConfs.get('copilot');
+  if (!cur) return false;
+  for (const base of candidateBases('copilot')) {
+    const conf = sniffBase(base);
+    if (!conf || conf.kind !== 'copilot') continue;
+    const same = cur.kind === conf.kind && samePath(cur.sessions, conf.sessions) && samePath(cur.traces, conf.traces);
+    if (same) return false;
+    agentConfs.set('copilot', { ...cur, kind: conf.kind, sessions: conf.sessions, traces: conf.traces || null });
+    console.log('[config] migrated copilot kind/path:', cur.kind + ' -> ' + conf.kind, '(' + conf.sessions + ')');
+    return true;
+  }
+  return false;
+}
+
+// Copilot 初接入前可能已有一个自动项被旧的通用探测误接到错误父目录；候选路径命中真实格式时纠正它。
+function migrateCopilotKindAndPath() {
+  return migrateCopilotKind();
+}
+
 // dsh 接入前，本机那条 dsh 是**手工加的**、kind 填的是 atomcode（当时没有解析器，这是唯一办法）。
 // 现在有了真解析器，这些老配置必须纠正过来，否则它们挡在自动发现前面（discoverAgents 见名字已存在
 // 就不接管），侧栏会一直是 0 条 —— 正是 kimi 当年「升级过的机器上完全看不出来」的翻版。
@@ -358,9 +379,10 @@ function loadConfig() {
   }
   // R15：无论哪个版本，都把历史 kimi-code 改名为 kimi（改了就落盘）
   const migrated = migrateKimiRename();
+  const migratedCopilot = migrateCopilotKindAndPath();
   // dsh 同理：手工加的那条要把 kind 从 atomcode 纠正过来（见 migrateDshKind）
   // trae 系同理：tracecode/tracework 的老配置改接 SQLCipher 库（见 migrateTraeKind）
-  if (migrateDshKind() || migrateTraeKind() || migrated) saveConfig();
+  if (migrateDshKind() || migrateTraeKind() || migrated || migratedCopilot) saveConfig();
 }
 
 // ---------------- 环境诊断（/api/diagnose） ----------------
@@ -456,7 +478,10 @@ function diagnose() {
             ? 'SQLCipher 库认出来了，但读不出来：' + traeDbErr.get(name) +
               '（库里是 Trae 的完整会话记录；没配 traeKey 时只能用 renderer.log 的骨架数据，' +
               '密钥的获取办法见 README「Trae 的 SQLCipher 库」一节）'
-            : (row.kind === 'traedb')
+            : (row.kind === 'copilot' && copilotScanErr.get(name))
+              ? 'Copilot 目录认出来了，但最近一次读取用量库失败：' + copilotScanErr.get(name) +
+                '（正文仍会从 session-state/*/events.jsonl 解析；用量库恢复后自动补齐）'
+            : (row.kind === 'traedb' )
               ? '库认出来了、也能解密，但一条会话都没解析出来（库可能是空的，或 schema 与已知版本不同）'
               : '目录认出来了、也在扫，但一条都没解析出来——多半是格式细节对不上';
     } else {
@@ -554,7 +579,7 @@ function discoverAgents() {
       }
       // source:auto 的 kind 可能因解析器升级而过时（如 codex 早期被当成 atomcode），重新嗅探自愈
       if (cur.source === 'auto' && cur.sessions) {
-        const base = path.dirname(cur.sessions);
+        const base = cur.kind === 'copilot' ? cur.sessions : path.dirname(cur.sessions);
         const re = sniffBase(base);
         if (re && (re.kind !== cur.kind || re.sessions !== cur.sessions)) {
           const old = cur.kind;
@@ -780,6 +805,7 @@ function scanBranch(conf) {
     case 'gemini': return { kind: 'gemini', list: conf.sessions };
     case 'cursor': return { kind: 'cursor', list: conf.sessions };
     case 'dsh': return { kind: 'dsh', list: conf.sessions };
+    case 'copilot': return { kind: 'copilot', list: conf.sessions };
     case 'zcode': return { kind: 'zcode', list: conf.sessions }; // list = db.sqlite 文件路径（不是目录）
     case 'traedb': return { kind: 'traedb', list: conf.sessions }; // list = database.db 文件路径（不是目录）
     // list 只用来判「有没有根可扫」；真正的遍历在 scanOneAgent 里按 rootsOf(conf) 逐个走
@@ -836,6 +862,8 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'gemini') scanGemini(agent, b.list);
     else if (b.kind === 'cursor') scanCursor(agent, b.list);
     else if (b.kind === 'dsh') scanDsh(agent, b.list);
+    // Copilot：正文在 session-state/*/events.jsonl，用量由同根 session-store.db 补齐；ide/*.lock 不是会话正文。
+    else if (b.kind === 'copilot') scanCopilot(agent, b.list);
     else if (b.kind === 'zcode') scanZcode(agent, b.list);
     // traedb：库优先 + 读不出来回退 renderer.log（两边的取舍见 scanTraeAgent）
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
@@ -1356,6 +1384,26 @@ function entryContent(id, full) {
       // 模型名拿到与否决定说哪一段：拿到了就说清「模型名从哪来」，没拿到就解释为什么连模型名都没有。
       const note = (t.models && t.models.length) ? CURSOR_MODEL_NOTE : CURSOR_NO_USAGE_NOTE;
       return { user: t.user, assistant: t.assistant, tools: [], calls: [], callsNote: note, v: 'r' + (st.data.rev || 0) };
+    }
+    if (src.kind === 'copilot') {
+      const st = files.get(src.file);
+      const t = st?.data?.turns?.[src.turn];
+      if (!t) return null;
+      const tools = (t.tools || []).map(x => {
+        const fi = {}, fo = {};
+        return {
+          name: x.name, tid: x.tid, error: x.error, dur: x.dur || 0,
+          input: trunc(x.input, full, fi), inputTrunc: !!fi.t,
+          output: trunc(x.output, full, fo), outputTrunc: !!fo.t,
+        };
+      });
+      const calls = (t.callList || []).map(c => ({ ...c }));
+      const out = {
+        user: t.user || '', assistant: (t.texts || []).join('\n\n---\n\n'),
+        tools, calls, v: 'c' + (st.data.rev || 0), events: [],
+      };
+      if (t.err && t.errMsg) out.callsNote = '这一轮没有成功拿到模型回复：' + t.errMsg;
+      return out;
     }
     if (src.kind === 'dsh') {
       // 同 gemini / cursor：扫描时已把整轮（用户输入 / 正文 / 工具 / 逐次调用）解析进内存，直接读。
