@@ -81,7 +81,9 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 // claude:5 —— qoder 卡片改显真实用量：落盘 turns 每轮多了 credits / ctxRatio / compacts /
 //             compPre / compPost（qoder 的 token 恒为 0，积分与上下文占比才是真信号）。
 //             老 index 的轮没有这些字段，不 bump 的话 qoder 卡片会全显 0。
-export const PARSER_REV = { buddyjsonl: 3, claude: 5, kimi: 3, codex: 2, copilot: 1, codearts: 1, tracecode: 2, tracework: 2 };
+// claude:6 —— 用户中断开卡标 aborted："[Request interrupted by user]" 不再混在真实请求里当 ok，
+//             落盘 turns 每轮多了 aborted 字段，老 index 没有，bump 让 claude 系（claude/qoder/qoder-cn）重扫。
+export const PARSER_REV = { buddyjsonl: 3, claude: 6, kimi: 3, codex: 2, copilot: 1, codearts: 1, tracecode: 2, tracework: 2 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

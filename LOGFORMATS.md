@@ -124,6 +124,8 @@
 > - 子会话（`session.parent_id` 非空）独立成行，标题带 `⤷ ` 前缀，不并入父会话（不重复计 token）。
 > - 项目取 `session.directory`（缺失回退 `session.path`）；标题取 `session.title`。
 > - 全空的轮（只有 user 消息、没有任何 part 与 assistant）不灌条目 —— 那是"打开了没说话"的噪音。
+> - 上下文**只有占用没有分母**：源头没有窗口容量字段（`session` / `message.tokens` 里都没有），
+>   所以卡片只显示 `ctxUsed`、不画进度条（与 zcode / cursor 缺分母时的处理一致）。
 > - 已知边界：用户输入只看 user 消息的 text part；`session_input.prompt`（排队输入）**不接** ——
 >   实测该表在有数据的库里是空的，正文都在 part 里，接它反而有把排队输入错配到轮次上的风险。
 >

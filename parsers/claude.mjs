@@ -49,6 +49,7 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
       // R19：claude 的转录没有「轮结束」标志（被打断就是戛然而止），服务端只能推算 ——
       // 后面还有轮 = 这一轮确定结束了；最后一轮收不了口，由页面按最后活动时间兜底。
       finished: i < data.turns.length - 1,
+      aborted: !!t.aborted, // 用户中断（"[Request interrupted by user]"），与 status:'error' 独立
       toolNames: t.toolNames || {},
       // 仅 qoder 落这三个字段：页面据此把「积分 / 上下文占比 / 压缩前后 token」替进卡片
       //（qoder 的 token 恒为 0，按原样渲染会是一排假 0）。
@@ -111,11 +112,15 @@ export function scanClaude(agent, root, onlyFile) {
             const text0 = claudeUserText(content);
             if (!text0) continue;
             if (claudeIsCommandText(text0)) continue; // 命令消息不算请求
+            // 用户中断（Esc）：转录里是一条 user 角色的 "[Request interrupted by user…]"，
+            // 它不是真实请求，但按「开卡标特殊状态」口径保留记录 —— aborted=true，页面灰显「已打断」。
+            const interrupted = /^\[Request interrupted by user( for tool use)?\]$/.test(text0.trim());
             data.turns.push({
               idx: data.turns.length, time: ts, lastTs: ts,
               tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, ctxUsed: 0,
               credits: 0, ctxRatio: 0, compacts: 0, compPre: 0, compPost: 0, // qoder 专属，见 emitClaudeTurns
-              models: [], mids: [], err: false, preview: text0.replace(/\s+/g, ' ').slice(0, 300),
+              models: [], mids: [], err: false, aborted: interrupted,
+              preview: text0.replace(/\s+/g, ' ').slice(0, 300),
               toolNames: {}, // R20：工具名去重计数（toolNameCounts 说的第二形态：逐行扫到就累计）
             });
           } else if (j.type === 'system' && j.subtype === 'compact_boundary' && data.turns.length) {

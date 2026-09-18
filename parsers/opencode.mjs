@@ -133,6 +133,7 @@ function addTool(t, d, row, fallbackTs) {
     tool = {
       name: String(d.tool || d.name || '?'),
       tid: tid ? String(tid) : null,
+      pid: row?.id || null,   // 来源 part：没有 callID 的工具靠它避免被重复登记一次
       ct: start,
       input: state.input ?? d.input ?? '',
       output: state.output ?? state.result ?? d.output ?? '',
@@ -188,10 +189,11 @@ function addAssistantCall(t, msg, d, parts) {
   if (status.failed) call.error = errorText(d) || status.finish || 'error';
   const names = [];
   for (const p of parts) {
-    if (p.data?.type === 'tool') {
-      const tool = addTool(t, p.data, p.row, created);
-      if (tool.name) names.push(tool.name);
-    }
+    if (p.data?.type !== 'tool') continue;
+    // 工具已经在 parsePart 里登记过（可能没有 callID，所以不能靠 tid 找）：按来源 part 认领，不重复登记
+    const tid = p.data.callID || p.data.callId || p.data.toolCallID || null;
+    const tool = t.tools.find(x => x.pid === p.row.id) || (tid ? t.byTool.get(String(tid)) : null);
+    if (tool?.name) names.push(tool.name);
   }
   if (names.length) call.tools = names;
   t.callList.push(call);
