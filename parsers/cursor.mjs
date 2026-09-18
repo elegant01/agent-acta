@@ -1,5 +1,5 @@
 // ---------------- cursor 解析器 ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCursor。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCursor。
 // <base>/projects/<项目slug>/agent-transcripts/<会话uuid>/<同名>.jsonl，每行一个事件：
 //   {role:'user'|'assistant', message:{content:[{type:'text',text}]}}
 // 只有 text 块——**没有 token、没有模型、没有时间戳、没有工具调用**，所以这一路是「对话内容优先」的接入：

@@ -1,5 +1,5 @@
 // ---------------- trace 解析器（sessions/<pid>.json + traces/<pid>/trace_*.json） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanTraces。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanTraces。
 // trace 是一次性写入的整文件 JSON（无 off 增量语义，不进 OFF_KINDS，每次启动重扫重建）。
 import fs from 'node:fs';
 import path from 'node:path';

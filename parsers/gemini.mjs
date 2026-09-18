@@ -1,5 +1,5 @@
 // ---------------- gemini 解析器（~/.gemini/tmp/<项目slug>/） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanGemini。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanGemini。
 // 两个数据源，同一个会话只取一处（有会话文件的以它为准，其余回落到提示词流水）：
 //
 //   1) chats/session-<时间>-<短id>.jsonl —— **新版 CLI（2026-09 起）的会话正文**，一行一条记录。

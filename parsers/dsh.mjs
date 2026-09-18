@@ -1,5 +1,5 @@
 // ---------------- dsh 型解析器（DeepSeek Harness：sessions/<slug>/<会话目录>/session*.jsonl.zstd） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanDsh。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanDsh。
 //
 // 事件流是从 dsh 自己的源码里核出来的（@deepseek-ai/dsh-agent-loop 里逐条 session.append，
 // 本机又拿 2 个真实会话逐行验过）。一行一个 {type, seq, time, data}：

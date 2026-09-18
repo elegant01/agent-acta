@@ -2,20 +2,20 @@
 // Agent 请求日志聚合服务
 // 聚合 atomcode / codebuddy / workbuddy / claude / codex / codearts / gemini / cursor / kimi / dsh 等多款 AI agent 的本地日志，
 // 增量扫描 + 内存索引 + HTTP API + SSE 实时推送。后台常驻, http://127.0.0.1:14570
-// 用法（下面这段就是 --help 打印的内容；`agentlog` 是 npm bin 名，在源码目录里直接跑就换成 node agent-log-server.mjs）:
-//   agentlog                    前台常驻（服务本体）
-//   agentlog --ensure           确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
-//   agentlog --open             等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
-//   agentlog --stop             停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
-//   agentlog --where            打印自身安装路径 + 两段可直接抄的 hook 命令
-//   agentlog --version, -v      打印版本号 + 服务脚本指纹（用来判断端口上跑的是不是这一版）
-//   agentlog --help, -h         打印这段用法
-//   agentlog --install-hooks    把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
-//   agentlog --uninstall-hooks  移除上面写入的 hook
+// 用法（下面这段就是 --help 打印的内容；`agentacta` 是 npm bin 名，在源码目录里直接跑就换成 node agent-acta-server.mjs）:
+//   agentacta                    前台常驻（服务本体）
+//   agentacta --ensure           确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
+//   agentacta --open             等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
+//   agentacta --stop             停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
+//   agentacta --where            打印自身安装路径 + 两段可直接抄的 hook 命令
+//   agentacta --version, -v      打印版本号 + 服务脚本指纹（用来判断端口上跑的是不是这一版）
+//   agentacta --help, -h         打印这段用法
+//   agentacta --install-hooks    把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
+//   agentacta --uninstall-hooks  移除上面写入的 hook
 //      上面两条可加 --agent atomcode,claude 限定目标，加 --dry 只报不改
 //   认不出来的参数直接报错退出——不会默默变成「起一个前台服务」占住端口和终端
-//   代码位置随意（自定位）；用户数据（config/index/pid）固定在 ~/.agent-log/，与任何 agent 的安装目录无关
-//   —— 1.9.0 起从 ~/.atomcode/agent-log/ 搬了过来，老机器下次启动服务时自动搬，不用手工操作
+//   代码位置随意（自定位）；用户数据（config/index/pid）固定在 ~/.agent-acta/，与任何 agent 的安装目录无关
+//   —— 2.0.0 起从 ~/.agent-log/ 搬过来（再往前是 ~/.atomcode/agent-log/，两条老位置都认），下次启动服务时自动搬
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -55,7 +55,7 @@ import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWi
 const ARGV = process.argv.slice(2);
 const OPEN_URL = ARGV.includes('--open'); // 拉起后顺带打开浏览器（替代原来的 autostart.vbs）
 // 拉起模式：不启服务本体，只保证它在跑（替代原来的 ensure.vbs）。
-// --open 隐式进拉起模式：否则 `agentlog --open` 会把服务跑在前台占住终端、且永远走不到 openBrowser——
+// --open 隐式进拉起模式：否则 `agentacta --open` 会把服务跑在前台占住终端、且永远走不到 openBrowser——
 // 用户看到的「起服务 + 自动开页面」就变成了「卡住 + 什么都不开」。裸跑（无参数）仍是前台常驻。
 const ENSURE = ARGV.includes('--ensure') || OPEN_URL;
 const SHOW_WHERE = ARGV.includes('--where');            // 只打印自身路径与 hook 命令，给别人配 hook 用
@@ -73,7 +73,7 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 
 // 参数校验：认不出来的参数不能静默忽略。
 // 静默的代价不是「没反应」而是「有副作用」——所有开关都落空，就会一路走到文件末尾的默认分支＝
-// 前台常驻起服务，于是 `agentlog --versoin`（任何 typo 同理）会占住 14570 端口和当前终端，
+// 前台常驻起服务，于是 `agentacta --versoin`（任何 typo 同理）会占住 14570 端口和当前终端，
 // 而使用者以为自己只是在查个版本。--version / --help 恰是最常被敲的两个参数，以前连它们都在这个坑里。
 // 校验必须早于任何副作用（建数据目录 / 抢端口 / 写 hook），所以放在这里而不是 dispatch 里。
 // 退出码用 2：跟「跑起来了但失败」（1）分开，脚本好分辨是参数写错了还是执行错了。
@@ -87,8 +87,8 @@ const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不�
     if (!KNOWN_FLAGS.includes(ARGV[i])) unknown.push(ARGV[i]);
   }
   if (unknown.length) {
-    console.error('[agent-log] 不认识的参数：' + unknown.join(' '));
-    console.error('[agent-log] 支持的参数见：agentlog --help');
+    console.error('[agent-acta] 不认识的参数：' + unknown.join(' '));
+    console.error('[agent-acta] 支持的参数见：agentacta --help');
     process.exit(2);
   }
 }
@@ -97,25 +97,31 @@ const HOME = os.homedir();
 const QODER_RUNS_DIR = path.join(HOME, '.qoder-cn', 'logs', 'runs'); // qodercli.log 所在，模型名映射来源
 const PORT = Number(process.env.AGENT_LOG_PORT || 14570);
 const ROOT = path.dirname(fileURLToPath(import.meta.url));       // 脚本所在目录（页面/vendor 相对它定位）
-// 用户数据目录：~/.agent-log —— 跟 ~/.claude / ~/.codex / ~/.kimi-code 同一层规则，
+// 用户数据目录：~/.agent-acta —— 跟 ~/.claude / ~/.codex / ~/.kimi-code 同一层规则，
 // 与代码位置无关（换机器、重装、升级都不冲配置），也**不依赖任何别的产品的安装目录**。
 // 2026-09-18 之前它固定在 ~/.atomcode/agent-log/：那时它还只是个「看 atomcode 每轮 token」的小工具，
 // 名字顺着宿主的窝叫；现在它聚合十几个 agent，「放在 atomcode 目录里」既误导、又会被 atomcode 的
 // 卸载程序连锅端走（配置里那些手工 agent 与 traeKey 是用户唯一带不走的东西）。老数据由 migrateDataDir 自动搬。
-const DATA_DIR = path.join(HOME, '.agent-log');
-const LEGACY_DATA_DIR = path.join(HOME, '.atomcode', 'agent-log'); // 旧位置：只读来搬迁与兼容，**绝不再往里写**
+const DATA_DIR = path.join(HOME, '.agent-acta');
+// 旧位置（按「越新越靠前」排）：只读来搬迁与兼容，**绝不再往里写**。
+// 每搬一次家就往这里加一条 —— 跨代升级（比如从没装过 1.9.0、数据还躺在 ~/.atomcode/agent-log 的机器）
+// 靠它一步到位，不必先经过中间那一代。
+const LEGACY_DATA_DIRS = [
+  path.join(HOME, '.agent-log'),             // 1.9.0 ~ 1.x：命令还叫 agentlog 的那个时代
+  path.join(HOME, '.atomcode', 'agent-log'), // 1.9.0 之前：顺着 atomcode 的窝叫
+];
 const LEGACY_CONFIG_NAME = 'agent-log-config.json';                // 旧配置文件名（新名是 config.json）
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const INDEX_DIR = path.join(DATA_DIR, 'index');
 // --stop 的兜底线索；判活仍以端口为准。按端口分文件：换 AGENT_LOG_PORT 起第二个实例时不会互相覆盖
 const PID_FILE = path.join(DATA_DIR, 'server-' + PORT + '.pid');
-const PAGE_FILE = path.join(ROOT, 'agent-log-page.html');
+const PAGE_FILE = path.join(ROOT, 'agent-acta-page.html');
 const VENDOR_DIR = path.join(ROOT, 'vendor');
 
 // 本进程跑的到底是哪一版代码 —— 用命令来辨认（版本号 + 服务脚本内容指纹）。
 //
 // 为什么非要有这个东西：`npm i -g <新版 tgz>` 换掉的是**磁盘上的文件**，换不掉**已经在跑的进程**。
-// 而服务是从磁盘现读 agent-log-page.html 的，于是升级后会出现最难查的一种状态：
+// 而服务是从磁盘现读 agent-acta-page.html 的，于是升级后会出现最难查的一种状态：
 // **页面是新的、接口是旧的** —— 页面点「用量统计」请求 /api/daily，旧服务不认识这条路由，
 // 落到兜底 404 返回纯文本 'not found'，页面再 r.json() 就报「Unexpected token 'o'」；
 // 同一台机器上 .cursor 也扫不到、手动加也加不上（旧服务的 sniffBase 里根本没有 cursor 分支）。
@@ -204,7 +210,7 @@ function saveConfig() {
   // 这时落盘 = 把默认预置写成用户的配置：手工加的 agent、traeKey、ctxWindows 全被顶掉，
   // 用户刻意删掉的 agent 还会复活（loadConfig 开头那条红线）。宁可这一次不落盘。
   if (configMissingWithLegacy) {
-    console.error('[config] 拒绝写盘：本次没读到任何配置，而老配置还在 ' + LEGACY_DATA_DIR +
+    console.error('[config] 拒绝写盘：本次没读到任何配置，而老配置还在 ' + (legacyWithConfig() || LEGACY_DATA_DIRS.join(' / ')) +
       ' —— 多半是数据目录没搬完。把那里的配置拷到 ' + CONFIG_FILE + ' 后再启动服务。');
     return;
   }
@@ -354,7 +360,7 @@ function loadConfig() {
   }
   // 保险丝（见 saveConfig 开头）：读到配置就一切照常；一条都没读到、而老配置还在旧位置 → 禁止落盘。
   // 它防的不是「搬迁逻辑写错了」，而是「搬迁逻辑将来被改错了」—— 那条链一旦走通是不可逆的。
-  configMissingWithLegacy = !j && hasRealConfig(LEGACY_DATA_DIR);
+  configMissingWithLegacy = !j && !!legacyWithConfig();
   // 预置只在「没有配置」时发生（全新安装 / v1 老配置迁移）。
   // v2/v3 配置就是用户意图的完整快照：删过的 agent 不能再被这里重新塞回来（否则又是删不掉）。
   if (!j || j.v === 1) {
@@ -1820,7 +1826,7 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
     // ⚠️ 这是**能力声明**（一份名单），不是**探测**（没去翻这一轮的 events）—— 所以谁把逐事件接进
     //    别的解析器（claude/codex/kimi，见任务文档 §8 的「明确不在本次范围」），**必须把这个 kind 加进
     //    EVENT_AGENTS**；否则那个 agent 会一边正常渲染轨迹、一边在顶上挂着「没有逐事件时间」的告警。
-    //    页面侧另有一道自纠正兜底（真加载到 events 就不显示那条告警，见 agent-log-page.html 的
+    //    页面侧另有一道自纠正兜底（真加载到 events 就不显示那条告警，见 agent-acta-page.html 的
     //    sessHasEvents），所以最坏情况是「名单漏更新」，不会是「明明有数据却被藏起来」。
   }
   sessions.sort((a, b) => (b.to - a.to) || String(a.key).localeCompare(String(b.key)));
@@ -2076,7 +2082,7 @@ function clearTraeKeys() {
 function startTraeCapture() {
   if (!traeCaptureSupported()) return { ok: false, error: '这个平台/这份安装里没有抓取脚本（tools/grab-trae-key.ps1），只能在 Windows 上从页面抓' };
   if (traeCapture.phase === 'running') return { ok: false, error: '已有一次抓取在进行中，等它结束（或到 Trae 里发一条消息帮它命中）' };
-  const outFile = path.join(os.tmpdir(), 'agentlog-traekey-' + process.pid + '-' + Date.now() + '.json');
+  const outFile = path.join(os.tmpdir(), 'agentacta-traekey-' + process.pid + '-' + Date.now() + '.json');
   let child;
   try {
     child = spawn('powershell.exe',
@@ -2135,7 +2141,7 @@ let shuttingDown = false;
 function shutdown(why) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log('[agent-log-server] shutting down: ' + why);
+  console.log('[agent-acta] shutting down: ' + why);
   // 抓取中的脚本不等它了：留着它只会继续扫内存、把（含明文密钥的）结果文件写到一个没人读的路径上
   if (traeCaptureChild) { try { traeCaptureChild.kill(); } catch {} traeCaptureChild = null; }
   if (traeCaptureTimer) { clearInterval(traeCaptureTimer); traeCaptureTimer = null; }
@@ -2530,7 +2536,9 @@ function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); star
 //   2) claude 的 hook command 走 shell —— 路径含空格时必须加引号。
 // 安全约定：目标文件解析失败就整体放弃、一个字都不改；改动前先把原文件备份成 <文件名>.bak。
 const SELF_PATH = fileURLToPath(import.meta.url).replace(/\\/g, '/'); // 统一正斜杠：node 与 JSON 都吃得下
-const HOOK_NAME = 'agent-log';
+// 键名（atomcode 用）。改名前的旧键 `agent-log` 不用单独列：它里面那条命令写着旧文件名，
+// 会被下面 isOurs 的双名判据认出来并删掉（见 planAtomcode 的收拢分支）。
+const HOOK_NAME = 'agent-acta';
 const HOOK_TIMEOUT_MS = 15000;
 const HOOK_AGENTS = ['atomcode', 'claude'];
 
@@ -2540,7 +2548,12 @@ function hookTargets() {
     { agent: 'claude', file: path.join(HOME, '.claude', 'settings.json'), home: path.join(HOME, '.claude') },
   ];
 }
-const isOurs = s => typeof s === 'string' && s.includes('agent-log-server.mjs');
+// 「这条 hook 是不是我们写的」——**旧文件名要长期一起认**。
+// 判据只看命令里的脚本文件名（与路径无关）。2.0.0 改名时如果只认新名，老机器上已经写好的 hook
+// 就既收不拢也卸不掉：--install-hooks 会并列再写一条（claude 变两个 SessionStart、atomcode 留两个键），
+// 于是每次开会话都把服务拉两遍，其中一条还指向早已不存在的文件。
+const isOurs = s => typeof s === 'string' &&
+  (s.includes('agent-acta-server.mjs') || s.includes('agent-log-server.mjs'));
 
 function readJsonFile(file) {
   if (!fs.existsSync(file)) return { data: {} };
@@ -2613,7 +2626,7 @@ function runHooks(install) {
   if (unknown.length) { console.log(`! --agent 只认 ${HOOK_AGENTS.join(' / ')}，不认识：${unknown.join(', ')}`); return 1; }
   const targets = hookTargets().filter(t => !AGENT_FILTER || AGENT_FILTER.includes(t.agent));
   let changed = 0, blocked = 0;
-  console.log(install ? '安装 agent-log hook：' : '移除 agent-log hook：');
+  console.log(install ? '安装 agent-acta hook：' : '移除 agent-acta hook：');
   for (const t of targets) {
     if (!fs.existsSync(t.home)) { console.log(`- ${t.agent}: 跳过（未检测到 ${t.home}）`); continue; }
     const existed = fs.existsSync(t.file);
@@ -2637,7 +2650,7 @@ function runHooks(install) {
 // 抄一份的下场可预见：文件头的用法和 --help 的输出会各改各的，最后谁也说不清哪份是真的——
 // 跟 BUILD 取脚本内容指纹同一个理由：能不靠人维护的就不靠人维护。
 function printUsage() {
-  console.log('agent-log-viewer ' + VERSION + ' (' + BUILD + ')');
+  console.log('agent-acta ' + VERSION + ' (' + BUILD + ')');
   console.log('');
   try {
     const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
@@ -2647,7 +2660,7 @@ function printUsage() {
       console.log(lines[i].replace(/^\/\/ ?/, ''));
     }
   } catch {
-    console.log('（读不到自身源码，打不出用法；跑 agentlog --where 可看安装路径与版本指纹）');
+    console.log('（读不到自身源码，打不出用法；跑 agentacta --where 可看安装路径与版本指纹）');
   }
 }
 
@@ -2658,8 +2671,9 @@ function printWhere() {
   console.log('数据/配置 : ' + DATA_DIR);
   // --where 必须零副作用（不能顺手搬），所以老数据还没搬过来时，这里只把话说清楚：
   // 否则用户按这条路径去找配置、发现目录不存在，会以为配置丢了。
-  if (!hasRealConfig(DATA_DIR) && hasRealConfig(LEGACY_DATA_DIR)) {
-    console.log('            （还没搬：老数据仍在 ' + LEGACY_DATA_DIR + '，下次启动服务时自动搬过来）');
+  const pendingLegacy = hasRealConfig(DATA_DIR) ? null : legacyWithConfig();
+  if (pendingLegacy) {
+    console.log('            （还没搬：老数据仍在 ' + pendingLegacy + '，下次启动服务时自动搬过来）');
   }
   for (const t of hookTargets()) console.log(`${t.agent.padEnd(9)}: ${t.file}${fs.existsSync(t.file) ? '' : '（尚未创建）'}`);
   console.log('');
@@ -2732,13 +2746,13 @@ async function evictStale() {
   if (!victims.length) {
     // pid 文件对不上（陈旧 / 被别人覆盖）—— 只有确认监听者就是本服务时才敢杀，
     // 否则 AGENT_LOG_PORT 指错时会把别人的进程杀掉（与 --stop 同一条红线）
-    if (!listeners.length) { console.error('[agent-log] 旧服务停不掉：找不到监听进程的 pid'); return false; }
-    if (!(await pingOk())) { console.error('[agent-log] 端口 ' + PORT + ' 上的监听者不响应 /api/ping，不敢强杀 —— 请手动确认后重试'); return false; }
+    if (!listeners.length) { console.error('[agent-acta] 旧服务停不掉：找不到监听进程的 pid'); return false; }
+    if (!(await pingOk())) { console.error('[agent-acta] 端口 ' + PORT + ' 上的监听者不响应 /api/ping，不敢强杀 —— 请手动确认后重试'); return false; }
     victims = listeners;
   }
-  for (const pid of victims) { console.log('[agent-log] 强制结束旧服务 pid ' + pid); killPid(pid); }
+  for (const pid of victims) { console.log('[agent-acta] 强制结束旧服务 pid ' + pid); killPid(pid); }
   if (await waitPortClosed(4000)) return true;
-  console.error('[agent-log] 旧服务停不掉：端口 ' + PORT + ' 仍被占用');
+  console.error('[agent-acta] 旧服务停不掉：端口 ' + PORT + ' 仍被占用');
   return false;
 }
 
@@ -2754,23 +2768,24 @@ async function runEnsure() {
     // 宁可漏重启一次，也不能杀掉一个正在干活的服务。hook 的超时是 15s，这条最坏路径留得出余量。
     let cur = p;
     for (let i = 0; i < 2 && !cur; i++) { await sleep(1000); if (!(await portOpen(600))) break; cur = await probeVersion(); }
-    if (!cur) { console.log('[agent-log] 端口 ' + PORT + ' 已被占用但暂时问不出信息（可能正在首扫），按已在运行处理'); if (OPEN_URL) openBrowser(); return; }
+    if (!cur) { console.log('[agent-acta] 端口 ' + PORT + ' 已被占用但暂时问不出信息（可能正在首扫），按已在运行处理'); if (OPEN_URL) openBrowser(); return; }
     // 同一版：幂等退出（绝大多数情况走这条）。**版本号也要比**：BUILD 只覆盖服务脚本，
     // 「只改了 package.json 的版本号」这种发布不换指纹，不比版本号的话服务会一直自报旧版本号 ——
     // 而「服务自报的版本」正是排障时要看的那一行，报错了比报不出来更误导。
     if (cur.build === BUILD && (!cur.version || cur.version === VERSION)) { if (OPEN_URL) openBrowser(); return; }
     // 不是我这版 —— 这正是「升级了包、旧进程还在跑」的那个状态，必须换班，否则页面新、接口旧
-    console.log('[agent-log] 端口上的服务是另一版（在跑 ' + (cur.version || '?') + '/' + (cur.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），自动重启…');
+    console.log('[agent-acta] 端口上的服务是另一版（在跑 ' + (cur.version || '?') + '/' + (cur.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），自动重启…');
     // 停不干净也照样往下走：下面的 spawn 要么顺利接管（端口已空），要么自己 EADDRINUSE 幂等退出（还占着），不会打架。
     // 反面做法（这里 return）在「优雅关闭成功、只是端口释放得慢」时会让服务彻底没人拉 —— 比停不干净更糟。
-    if (!(await evictStale())) console.error('[agent-log] 自动重启未完全成功：如页面顶部仍提示版本不一致，请手动 agentlog --stop 后再 agentlog --open');
+    if (!(await evictStale())) console.error('[agent-acta] 自动重启未完全成功：如页面顶部仍提示版本不一致，请手动 agentacta --stop 后再 agentacta --open');
   }
   spawnServer();
   for (let i = 0; i < 24; i++) { await sleep(250); if (await portOpen()) break; } // 最多等 ~6s，端口一监听就返回
   if (OPEN_URL) openBrowser();
 }
 
-// ---------------- 数据目录搬迁（~/.atomcode/agent-log → ~/.agent-log，一次性） ----------------
+// ---------------- 数据目录搬迁（旧位置 → ~/.agent-acta，一次性） ----------------
+// 每换一次名/换一次窝，就往 LEGACY_DATA_DIRS 里加一条；下面按「越新越靠前」取第一个有真配置的搬。
 // 判据盯的是「新目录里有没有**真配置**」，不是「新目录在不在」。空的新目录到处都是：用户手工建的、
 // 上次搬到一半留下的、下面那句 mkdirSync 顺手建出来的 —— 它们都会被当成「已经搬好了」，而
 // loadConfig() 读不到配置就装载默认预置，首扫一 saveConfig()，用户的 agent 列表 / traeKey /
@@ -2785,6 +2800,12 @@ async function runEnsure() {
 // 这一轮干脆不搬 —— 服务本来也起不来，等下一轮真握有端口时再搬。
 function hasRealConfig(dir) {
   return isFile(path.join(dir, 'config.json')) || isFile(path.join(dir, LEGACY_CONFIG_NAME));
+}
+// 第一个「有真配置」的旧位置。多条 legacy 时以新者为准 —— 那份配置一定是搬迁后又被改过的，
+// 比老的更接近用户意图；老的那条原样留着，不动它（红线②：搬迁永不删旧东西）。
+function legacyWithConfig() {
+  for (const d of LEGACY_DATA_DIRS) if (hasRealConfig(d)) return d;
+  return null;
 }
 function parseConfigFile(f) {   // 搬迁验收：能解析、且长得像配置（有 agents 键）
   try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j && typeof j === 'object' && j.agents ? j : null; } catch { return null; }
@@ -2805,13 +2826,14 @@ function moveInto(srcDir, dstDir) {
 async function migrateDataDir() {
   try {
     if (hasRealConfig(DATA_DIR)) return false;            // 新家已有真配置：幂等，旧目录一动不动
-    if (!hasRealConfig(LEGACY_DATA_DIR)) return false;    // 全新安装（或旧目录已空）：没有旧数据可搬
+    const legacyDir = legacyWithConfig();                 // 旧位置可能有两条（改过两次名），取有新配置的那条
+    if (!legacyDir) return false;                         // 全新安装（或旧目录已空）：没有旧数据可搬
     if (await portOpen(400)) {
       console.log('[data] 端口 ' + PORT + ' 上已有实例在跑，本轮不搬数据目录（等它退出，下次启动再搬）');
       return false;
     }
-    const legacyCfgSrc = isFile(path.join(LEGACY_DATA_DIR, 'config.json'))
-      ? path.join(LEGACY_DATA_DIR, 'config.json') : path.join(LEGACY_DATA_DIR, LEGACY_CONFIG_NAME);
+    const legacyCfgSrc = isFile(path.join(legacyDir, 'config.json'))
+      ? path.join(legacyDir, 'config.json') : path.join(legacyDir, LEGACY_CONFIG_NAME);
     fs.mkdirSync(DATA_DIR, { recursive: true });          // 合并语义：新目录可能已存在（空目录/半截搬迁）
     // ① 配置先落地：同卷 rename 秒成；旧目录被 junction 指到别的盘时会 EXDEV，退回拷贝
     try { fs.renameSync(legacyCfgSrc, CONFIG_FILE); }
@@ -2824,19 +2846,21 @@ async function migrateDataDir() {
       return false;
     }
     // ② 其余尽力搬：index/、pid、*.before-*、agent-log-index.json.bak 都在这一步，搬不动就留在原地
-    moveInto(LEGACY_DATA_DIR, DATA_DIR);
+    moveInto(legacyDir, DATA_DIR);
     // ③ 旧位置留一张说明。用**同级文件**而不是在旧路径下重建目录写 MOVED.txt：
     //    重建出来的旧数据目录是个降级陷阱（旧版本跑起来 mkdirSync 成功、配置读不到 → 默认预置静默 0 条）。
+    //    文件名 = 那条 legacy 目录自己的名字 + -MOVED.txt（如 ~/.atomcode/agent-log-MOVED.txt、
+    //    ~/.agent-log-MOVED.txt），两条 legacy 各留各的，互不覆盖。
     try {
-      const legacyParent = path.dirname(LEGACY_DATA_DIR);
+      const legacyParent = path.dirname(legacyDir);
       if (isDir(legacyParent)) {
-        fs.writeFileSync(path.join(legacyParent, 'agent-log-MOVED.txt'),
-          'agentLog 的用户数据目录已搬到：' + DATA_DIR + '\r\n' +
-          '本文件是搬迁留下的说明：' + LEGACY_DATA_DIR + ' 下剩下的空目录与残留文件都可以删。\r\n' +
-          '若这里跑的是 1.9.0 之前的旧版服务，请先升级 —— 否则它会当成配置丢了，用默认配置静默跑出 0 条。\r\n');
+        fs.writeFileSync(path.join(legacyParent, path.basename(legacyDir) + '-MOVED.txt'),
+          'AgentActa 的用户数据目录已搬到：' + DATA_DIR + '\r\n' +
+          '本文件是搬迁留下的说明：' + legacyDir + ' 下剩下的空目录与残留文件都可以删。\r\n' +
+          '若这里跑的是 2.0.0 之前的旧版服务，请先升级 —— 否则它会当成配置丢了，用默认配置静默跑出 0 条。\r\n');
       }
     } catch {}
-    console.log('[data] 数据目录已搬迁：' + LEGACY_DATA_DIR + ' -> ' + DATA_DIR);
+    console.log('[data] 数据目录已搬迁：' + legacyDir + ' -> ' + DATA_DIR);
     return true;
   } catch (e) {
     console.error('[data] 搬迁失败（服务照常启动，但本次不会写入任何默认配置）：' + e.message);
@@ -2850,13 +2874,13 @@ async function migrateDataDir() {
 function readPidFile() {
   // 兜底读旧位置：升级后的第一步往往就是 --stop（换班），那时数据目录还在老地方，
   // 那份 pid 文件仍是找到旧实例的线索。判活红线不变：强杀只认端口上的监听者，pid 只是线索。
-  for (const f of [PID_FILE, path.join(LEGACY_DATA_DIR, 'server-' + PORT + '.pid')]) {
+  for (const f of [PID_FILE, ...LEGACY_DATA_DIRS.map(d => path.join(d, 'server-' + PORT + '.pid'))]) {
     try { const n = Number(fs.readFileSync(f, 'utf8').trim()); if (Number.isInteger(n) && n > 0) return n; } catch {}
   }
   return 0;
 }
 function removePidFiles() {   // 同上：新位置没有就清掉旧位置的陈旧文件（数据目录迟早搬过来，别留个假的）
-  for (const f of [PID_FILE, path.join(LEGACY_DATA_DIR, 'server-' + PORT + '.pid')]) {
+  for (const f of [PID_FILE, ...LEGACY_DATA_DIRS.map(d => path.join(d, 'server-' + PORT + '.pid'))]) {
     try { fs.unlinkSync(f); } catch {}
   }
 }
@@ -2910,11 +2934,11 @@ function pingOk() {
 async function runStop() {
   if (!(await portOpen(300))) {
     removePidFiles();  // 顺手清掉陈旧 pid 文件
-    console.log('[agent-log] 服务没在运行（端口 ' + PORT + ' 空闲）');
+    console.log('[agent-acta] 服务没在运行（端口 ' + PORT + ' 空闲）');
     return 0;
   }
   await postShutdown();
-  if (await waitPortClosed(5000)) { console.log('[agent-log] 已停止（端口 ' + PORT + ' 已释放）'); return 0; }
+  if (await waitPortClosed(5000)) { console.log('[agent-acta] 已停止（端口 ' + PORT + ' 已释放）'); return 0; }
   // 优雅关闭没生效：可能是老版本实例（没有 /api/shutdown），也可能事件循环正被首扫堵着
   const own = readPidFile();
   const listeners = listenerPids();
@@ -2922,20 +2946,20 @@ async function runStop() {
   if (!victims.length) {
     // pid 文件对不上（陈旧 / 被别人覆盖）—— 只有在确认监听者就是本服务时才敢强杀，
     // 否则 AGENT_LOG_PORT 指错时会把别人的进程杀掉
-    if (!listeners.length) { console.error('[agent-log] 端口 ' + PORT + ' 被占用，但找不到监听进程的 pid，请手动处理'); return 1; }
+    if (!listeners.length) { console.error('[agent-acta] 端口 ' + PORT + ' 被占用，但找不到监听进程的 pid，请手动处理'); return 1; }
     if (!(await pingOk())) {
-      console.error('[agent-log] 端口 ' + PORT + ' 被占用，但监听者不响应 /api/ping、也不匹配 pid 文件，疑似别的程序 —— 未强杀，请手动确认');
+      console.error('[agent-acta] 端口 ' + PORT + ' 被占用，但监听者不响应 /api/ping、也不匹配 pid 文件，疑似别的程序 —— 未强杀，请手动确认');
       return 1;
     }
     victims = listeners;
   }
-  for (const pid of victims) { console.log('[agent-log] 强制结束 pid ' + pid); killPid(pid); }
+  for (const pid of victims) { console.log('[agent-acta] 强制结束 pid ' + pid); killPid(pid); }
   if (await waitPortClosed(5000)) {
     removePidFiles();
-    console.log('[agent-log] 已停止（端口 ' + PORT + ' 已释放）');
+    console.log('[agent-acta] 已停止（端口 ' + PORT + ' 已释放）');
     return 0;
   }
-  console.error('[agent-log] 停止失败：端口 ' + PORT + ' 仍被占用');
+  console.error('[agent-acta] 停止失败：端口 ' + PORT + ' 仍被占用');
   return 1;
 }
 
@@ -2944,7 +2968,7 @@ if (HELP) {          // 放在所有分支最前：--help 就该是「什么都�
   process.exit(0);
 }
 if (SHOW_VERSION) {  // 同上：纯查询，不能有任何副作用（以前它会真的起一个前台服务）
-  console.log('agent-log-viewer ' + VERSION + ' (' + BUILD + ')');
+  console.log('agent-acta ' + VERSION + ' (' + BUILD + ')');
   process.exit(0);
 }
 if (SHOW_WHERE) {
@@ -2973,27 +2997,27 @@ loadModelDisplayMap(QODER_RUNS_DIR);
 server.on('error', async e => {
   // 幂等：已在运行则静默退出（hook / 自启每次会话都会拉起）
   if (e.code === 'EADDRINUSE') {
-    // 但「已在跑的那个是别的版本」绝不能静默：直接跑 node agent-log-server.mjs 的人会看到「服务在跑」
+    // 但「已在跑的那个是别的版本」绝不能静默：直接跑 node agent-acta-server.mjs 的人会看到「服务在跑」
     // 却始终用不上新代码，然后去查页面上的怪现象。这里只报不改 —— 想换班请用 --ensure/--open（它会自动重启）。
     const p = await probeVersion(1500);
     if (p && (p.build !== BUILD || (p.version && p.version !== VERSION))) {
-      console.error('[agent-log-server] 端口 ' + PORT + ' 上的服务是另一版（在跑 ' + (p.version || '?') + '/' + (p.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），本次未启动。');
-      console.error('[agent-log-server] 换班请跑：agentlog --stop 然后 agentlog --open（或直接 agentlog --open，它会自动重启旧服务）');
-    } else console.log('[agent-log-server] already running, exit');
+      console.error('[agent-acta] 端口 ' + PORT + ' 上的服务是另一版（在跑 ' + (p.version || '?') + '/' + (p.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），本次未启动。');
+      console.error('[agent-acta] 换班请跑：agentacta --stop 然后 agentacta --open（或直接 agentacta --open，它会自动重启旧服务）');
+    } else console.log('[agent-acta] already running, exit');
     process.exit(0);
   }
-  console.error('[agent-log-server]', e.message); process.exit(1);
+  console.error('[agent-acta]', e.message); process.exit(1);
 });
 server.listen(PORT, '127.0.0.1', () => {
-  console.log('[agent-log-server] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
+  console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
   // R12 自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入机制的旧版/拷贝，
   // 浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
   try {
     if (!fs.readFileSync(PAGE_FILE, 'utf8').includes('__AGENT_LOG_SHARED__'))
-      console.error('[agent-log-server] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
+      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
         '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
   } catch (e) {
-    console.error('[agent-log-server] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
+    console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
   }
   // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在上面已退出，不会走到这
   try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}

@@ -1,5 +1,5 @@
 // ---------------- buddy jsonl（codebuddy / workbuddy：<base>/projects/<slug>/<sessionId>.jsonl） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanBuddy 与口径函数
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanBuddy 与口径函数
 // （buddyUserText / buddyCall / buddyPreview —— 详情 entryContent 与扫描必须同一口径）。
 //
 // 与 claude 同族的逐行 jsonl，但记录类型不同：

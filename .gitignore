@@ -5,5 +5,6 @@ server-dev.log
 *.bak-presplit
 _resplit.cjs
 
-# 页面编辑过程的临时备份
+# 页面编辑过程的临时备份（改名前的历史备份仍按老名忽略）
 agent-log-page.html.bak*
+agent-acta-page.html.bak*

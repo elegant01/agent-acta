@@ -1,5 +1,5 @@
 // ---------------- codex 解析器（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodex + 口径函数
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodex + 口径函数
 // （codexUserText / codexTokenUsage —— 详情 entryContent 与扫描必须同一口径）。
 //
 // 事件流：session_meta(cwd) → event_msg/task_started(开轮, 带 model_context_window)

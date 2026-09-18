@@ -1,5 +1,5 @@
 // ---------------- kimi 解析器（~/.kimi-code 与 ~/.kimi 两个变体，wire.jsonl 事件流） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanKimiFile / scanKimi /
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanKimiFile / scanKimi /
 // stripKimiMeta（详情 entryContent 与扫描必须同一口径）。
 //
 // 目录摆法（isKimiWire / kimiWireIn / kimiWires）在主文件的 discovery.mjs——嗅探与扫描共用，

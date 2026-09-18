@@ -1,4 +1,4 @@
-# AgentLog —— 本地 AI agent 请求日志面板
+# AgentActa —— 本地 AI agent 请求日志面板
 
 聚合多款 AI agent 的本地日志，在浏览器里查看每一「轮次/请求」的耗时、token、缓存、上下文占用与工具调用明细。
 本地常驻服务 + SSE 实时推送，无外部依赖、无上报。
@@ -11,16 +11,16 @@
 # 打包方（源码目录里；版本号取自 package.json 的 version，发版前先 bump）
 mkdir -p ../dist                      # ⚠️ 必须先建：npm pack --pack-destination 不会自动建目录，
                                          #    缺了它报的是 ENOENT: open ...tgz，看不出是目录不存在
-npm pack --pack-destination ../dist   # → dist/agent-log-viewer-<版本>.tgz（约 0.68MB）
+npm pack --pack-destination ../dist   # → dist/agent-acta-<版本>.tgz（约 0.68MB）
 node ../test/pack-smoke.mjs           # 冒烟：解包→隔离环境跑起来→逐个接口与 vendor 资源探一遍
 # 想连口径一起验（冒烟只看「包里有没有」）：解包后把 R6_SRC 指过去
-#   tar -xzf ../dist/agent-log-viewer-<版本>.tgz -C /tmp/al && \
-#   R6_SRC=/tmp/al/package/agent-log-server.mjs node ../test/r6-verify.mjs
+#   tar -xzf ../dist/agent-acta-<版本>.tgz -C /tmp/al && \
+#   R6_SRC=/tmp/al/package/agent-acta-server.mjs node ../test/r6-verify.mjs
 
 # 接收方（只要有 node，不需要 git、不需要网络、不需要源码目录）
-npm i -g agent-log-viewer-<版本>.tgz    # 装完多一个命令 agentlog
-agentlog --install-hooks                # 把「会话启动自动拉起」写进你的 agent 配置
-agentlog --open                         # 起服务并打开页面
+npm i -g agent-acta-<版本>.tgz    # 装完多一个命令 agentacta
+agentacta --install-hooks                # 把「会话启动自动拉起」写进你的 agent 配置
+agentacta --open                         # 起服务并打开页面
 ```
 
 > **`npm pack` 之后跑一下 `pack-smoke.mjs`**（在仓库根）：`node --check` 查的是源码目录，
@@ -33,7 +33,7 @@ agentlog --open                         # 起服务并打开页面
 `--install-hooks` 干的事：读改写 `~/.atomcode/hooks.json`（atomcode）与 `~/.claude/settings.json`（claude code），
 **保留原有内容，只加自己那一条**；重复跑无副作用（幂等）；改动前把原文件备份成 `<文件名>.bak`；
 目标文件 JSON 解析失败就整体放弃、一个字都不改；没检测到的 agent（目录不存在）自动跳过。
-加 `--dry` 只预览不写，`--agent atomcode` 可只装一个；反悔就 `agentlog --uninstall-hooks`。
+加 `--dry` 只预览不写，`--agent atomcode` 可只装一个；反悔就 `agentacta --uninstall-hooks`。
 
 ### 自己用 / 要改源码
 
@@ -41,35 +41,35 @@ agentlog --open                         # 起服务并打开页面
 npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），不留副本、改源码即时生效
 ```
 
-- 不用 npm 也行：把本目录拷到任意位置，跑一次 `node <目录>/agent-log-server.mjs --ensure`，
+- 不用 npm 也行：把本目录拷到任意位置，跑一次 `node <目录>/agent-acta-server.mjs --ensure`，
   浏览器打开 <http://127.0.0.1:14570>（加 `--open` 顺手开页面）。
 
 ### 命令一览
 
 | 命令 | 作用 |
 |---|---|
-| `agentlog` | 前台常驻（服务本体） |
-| `agentlog --ensure` | 确保在跑的是**本版**服务：同版就幂等退出，是旧版则自动重启（hook 里调的就是它） |
-| `agentlog --open` | 起服务并打开浏览器 |
-| `agentlog --stop` | 停掉在跑的服务（先走 `/api/shutdown` 优雅关闭并落盘索引，拿不到响应才按 pid 强杀；没在跑则直接退出） |
-| `agentlog --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
-| `agentlog --uninstall-hooks` | 移除上面写入的 hook |
-| `agentlog --where` | 打印自身安装路径 + 两段可直接抄的 hook 命令 |
-| `agentlog --version`（`-v`） | 打印版本号 + 服务脚本指纹（就是 `--where` 里那行「版本/指纹」，用来判断端口上跑的是不是这一版） |
-| `agentlog --help`（`-h`） | 打印用法（内容取的就是服务脚本开头的注释，不存在两份会各改各的用法） |
+| `agentacta` | 前台常驻（服务本体） |
+| `agentacta --ensure` | 确保在跑的是**本版**服务：同版就幂等退出，是旧版则自动重启（hook 里调的就是它） |
+| `agentacta --open` | 起服务并打开浏览器 |
+| `agentacta --stop` | 停掉在跑的服务（先走 `/api/shutdown` 优雅关闭并落盘索引，拿不到响应才按 pid 强杀；没在跑则直接退出） |
+| `agentacta --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
+| `agentacta --uninstall-hooks` | 移除上面写入的 hook |
+| `agentacta --where` | 打印自身安装路径 + 两段可直接抄的 hook 命令 |
+| `agentacta --version`（`-v`） | 打印版本号 + 服务脚本指纹（就是 `--where` 里那行「版本/指纹」，用来判断端口上跑的是不是这一版） |
+| `agentacta --help`（`-h`） | 打印用法（内容取的就是服务脚本开头的注释，不存在两份会各改各的用法） |
 
 > **参数写错了会报错，不会默默起服务**：认不出来的参数（含 typo，如 `--versoin`）走 stderr 报错并以退出码 `2` 结束。
 > 以前它们被静默忽略，所有开关落空就落到默认分支＝前台常驻起服务 —— 只想查个版本，结果占住了端口和终端。
 >
-> **改完服务端代码 / 升级到新版，重启一步到位**：直接 `agentlog --ensure`（或 `--open`）。
+> **改完服务端代码 / 升级到新版，重启一步到位**：直接 `agentacta --ensure`（或 `--open`）。
 > 它会比对端口上那个服务自报的代码指纹，不一致就优雅停掉再拉起来 —— 不用再手工 `--stop` 再等端口释放。
 >
 > 为什么必须有这一步：升级包换掉的是**磁盘上的文件**，换不掉**已经在跑的进程**；
-> 而服务是从磁盘现读 `agent-log-page.html` 的，于是会变成**页面是新的、接口是旧的** ——
+> 而服务是从磁盘现读 `agent-acta-page.html` 的，于是会变成**页面是新的、接口是旧的** ——
 > 新接口一律 404（页面报 `统计失败：Unexpected token 'o', "not found" is not valid JSON`），
 > 新接入的 agent 也扫不到、手动加也加不上。三个症状一个根因。
 >
-> 直接跑 `agentlog`（前台常驻）撞上端口被占时，若版本不同它会**明说**是哪一版在跑，不再静默退出。
+> 直接跑 `agentacta`（前台常驻）撞上端口被占时，若版本不同它会**明说**是哪一版在跑，不再静默退出。
 > 页面侧也有一条常驻红条说同一件事，并给出该敲的命令。
 
 ### 想让它自动常驻
@@ -77,7 +77,7 @@ npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），�
 **不需要任何常驻脚本**：`--ensure` 幂等，挂在**你常用 agent 自己的 hook** 上，用哪个 agent 就由它把服务带起来。
 
 ```bash
-agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
+agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
 ```
 
 想手工写就照下面抄。实测冷启动 0.4s、热启动 0.1s（幂等），不会拖慢会话。
@@ -87,9 +87,9 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 ```json
 {
   "hooks": {
-    "agent-log": {
+    "agent-acta": {
       "event": "session_start",
-      "command": "node <本目录>/agent-log-server.mjs --ensure",
+      "command": "node <本目录>/agent-acta-server.mjs --ensure",
       "timeout_ms": 15000
     }
   }
@@ -97,7 +97,7 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 ```
 
 ⚠️ atomcode 的 hook 命令**不经过 shell**，引号会被当成路径的一部分、含空格的路径无解——所以这里**不要加引号**，
-本目录路径里也别有空格。改完可用 `atomcode hooks list` 确认已加载，`atomcode hooks test agent-log` 实跑一次。
+本目录路径里也别有空格。改完可用 `atomcode hooks list` 确认已加载，`atomcode hooks test agent-acta` 实跑一次。
 
 **claude code** —— `~/.claude/settings.json`（走 shell，引号是安全的）：
 
@@ -105,13 +105,13 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "node \"<本目录>/agent-log-server.mjs\" --ensure", "timeout": 15 } ] }
+      { "hooks": [ { "type": "command", "command": "node \"<本目录>/agent-acta-server.mjs\" --ensure", "timeout": 15 } ] }
     ]
   }
 }
 ```
 
-其它支持 hook 的 agent 同理加一行；一个都没有的话，`agentlog --open` 手动起也一样。
+其它支持 hook 的 agent 同理加一行；一个都没有的话，`agentacta --open` 手动起也一样。
 
 > **别做成 atomcode 插件**：实测 atomcode **不会加载已安装插件里的 hook**（只装插件时 `atomcode hooks list` 是 0 个，
 > 跑完会话服务也没被拉起），`marketplace add/install/trust` 这一套在"自动拉起"上没有作用。
@@ -122,7 +122,7 @@ agentlog --install-hooks        # 一条命令写完（先 --dry 可预览）
 
 ## 使用
 
-- 打开 <http://127.0.0.1:14570>（`agentlog --open` 会替你起服务并打开）
+- 打开 <http://127.0.0.1:14570>（`agentacta --open` 会替你起服务并打开）
 - 右上角状态徽标 = SSE 实时连接状态；**点它可以调刷新频率**（1s / 2s / 3s 默认 / 5s / 10s / 不实时更新）
 - 徽标旁「空闲自停」下拉：页面全关且没有新日志超过 30 分钟 / 2 小时 / 6 小时后，服务自己退出（默认关）
 - 可用 **Agent / 项目 / 时间范围 / 状态 / 关键词**筛选；点任意卡片展开用户输入、AI 输出、执行链路、LLM 调用明细与工具调用
@@ -197,7 +197,7 @@ atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQL
 ## Trae 的 SQLCipher 库
 
 Trae CN 把 AI 会话的完整记录写在 `%APPDATA%\Trae CN\ModularData\ai-agent\database.db`，这是**真 SQLCipher 加密库**
-（SQLCipher 4.5.7，AES-256；口径见 `LOGFORMATS.md` 的 traedb 一节）。agentLog 读它需要配置里给一把钥匙（`traeKey`），
+（SQLCipher 4.5.7，AES-256；口径见 `LOGFORMATS.md` 的 traedb 一节）。AgentActa 读它需要配置里给一把钥匙（`traeKey`），
 这一节讲清：为什么这把钥匙必须手动搞到、怎么搞。
 
 **为什么不能自动**：这把钥匙是**整机安装级**的（本机实测：`ai-agent` 与 `ai-chat` 两个库、跨 2025-08 → 2026-09
@@ -218,7 +218,7 @@ powershell -ExecutionPolicy Bypass -File tools/grab-trae-key.ps1
    `PRAGMA key = "x'…'"` 的整条字符串会在进程堆里驻留数小时（实测），内存扫描直接可捞；
 4. 抓到后脚本会把 key 打印出来并**复制到剪贴板**。
 
-**填进配置**：`~/.agent-log/config.json` 的 trae 条目补一个字段（示例路径按需改名）：
+**填进配置**：`~/.agent-acta/config.json` 的 trae 条目补一个字段（示例路径按需改名）：
 
 ```json
 "trae": {
@@ -229,7 +229,7 @@ powershell -ExecutionPolicy Bypass -File tools/grab-trae-key.ps1
 }
 ```
 
-不想提权、或暂时不配也不影响用：agentLog 自动回退读 `renderer.log`（轮次 / 用户输入 / 工具 / 状态 / 轮级耗时都在，
+不想提权、或暂时不配也不影响用：AgentActa 自动回退读 `renderer.log`（轮次 / 用户输入 / 工具 / 状态 / 轮级耗时都在，
 **但没有 token、没有 AI 正文、没有逐次调用明细**），诊断页会写「SQLCipher 库认出来了，但读不出来」并指到本节。填对后下一轮扫描自动换成完整数据。
 
 > key 是**每台机器各自一把**：分发给同事时，每人都要在自己机器上跑一次上面的脚本——
@@ -333,15 +333,14 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
 
 ## 数据与配置
 
-> **数据目录 1.9.0 起搬到 `~/.agent-log/`（以前是 `~/.atomcode/agent-log/`）。**搬家的两个理由：那个
-> 位置误导（它只是最早「看 atomcode 逐次 token」留下的窝，服务现在聚合十几个 agent），而且有风险
-> （atomcode 的卸载器删掉 `~/.atomcode` 时会把配置和索引一起带走，而里面的手工 agent 与 `traeKey`
-> 是重装也带不回来的东西）。
-> **升级不用手工操作**：下次启动服务时自动搬一次（配置、索引、pid 一起过去），旧位置只留下一张
-> `~/.atomcode/agent-log-MOVED.txt` 说明，`~/.atomcode/agent-log/` 剩下的空目录可以删。
-> 若数据目录里已有新版配置，则一切照旧、不再搬；搬迁只在「新位置还没有真配置」时发生。
+> **数据目录 2.0.0 起在 `~/.agent-acta/`。**沿革：最早在 `~/.atomcode/agent-log/`（那时它还只是个
+> 「看 atomcode 逐次 token」的小工具，名字顺着宿主的窝叫）→ 1.9.0 搬到 `~/.agent-log/`（跟
+> `~/.claude` / `~/.codex` 同一层规则）→ 2.0.0 随改名落到 `~/.agent-acta/`。
+> **升级不用手工操作**：下次启动服务时自动搬一次（配置、索引、pid 一起过去），**两条老位置都认**，
+> 跨代升级（从没装过 1.9.0 的机器）也一步到位；旧位置各留一张 `<老目录名>-MOVED.txt` 说明。
+> 若新位置里已经有真配置，则一切照旧、不再搬；搬迁只在「新位置还没有真配置」时发生。
 
-- 配置：`~/.agent-log/config.json`（v3，含扫描节奏 `scanMs`）
+- 配置：`~/.agent-acta/config.json`（v3，含扫描节奏 `scanMs`）
   - 老版本（v1/v2）会自动升级到 v3；v2 里 codebuddy/workbuddy 若仍是出厂默认的 trace 预设，
     且本机存在 `~/.codebuddy/projects`，会被就地改成 `projects` 解析；**自己改过路径的一律不动**。
   - `sessionsExtra`（可选，数组）：**额外的同格式日志根**。一个 agent 默认只有一个 `sessions`，
@@ -355,10 +354,10 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
     其余 agent 的窗口来自各自源头（atomcode 的 `.meta`、cursor 的 `composerData`），不由这张表决定。
   - `traeKey`（可选）：Trae CN 的 SQLCipher 库密钥（64 位十六进制）。**不配也能用**——trae 自动回退
     `renderer.log` 骨架；配置后才读库（有完整用户输入与逐调用明细）。获取办法见「Trae 的 SQLCipher 库」一节。
-- 索引：`~/.agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
+- 索引：`~/.agent-acta/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
   - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
-- pid 文件：`~/.agent-log/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
+- pid 文件：`~/.agent-acta/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
   被强杀过的进程留下的陈旧文件不会误导它）
 - **空闲自停**：右上角「空闲自停」下拉可选 30 分钟 / 2 小时 / 6 小时（默认关）。
   条件是**页面全关（无 SSE 连接）且这段时间没有任何新日志**——正在跑会话就会一直续期。
@@ -368,11 +367,11 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
 ## 常见问题
 
 **页面打不开 / 一直「重连中…」**
-先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `agentlog --ensure`
-（没走 npm 就 `node <本目录>/agent-log-server.mjs --ensure`）；
+先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `agentacta --ensure`
+（没走 npm 就 `node <本目录>/agent-acta-server.mjs --ensure`）；
 仍不行多半是 `node` 不在 PATH（`node -v` 确认）。
 
-> **刷新时先看到一个会呼吸的绿方块 +「正在加载 AgentLog…」是正常的**：那是页面在等 `vendor/` 下的
+> **刷新时先看到一个会呼吸的绿方块 +「正在加载 AgentActa…」是正常的**：那是页面在等 `vendor/` 下的
 > vue / element-plus 加载完（本机一闪而过）。**超过 8 秒**它会定格成灰色方块、文字变红写着
 > 「页面没加载起来 —— …（多半是 /vendor 下的脚本没取到）」——真看到这句就按 F12 看控制台的 404，
 > 再刷一次通常就好。（这段占位只存在于 Vue 挂载之前，挂载完自动消失。）
@@ -429,49 +428,49 @@ gemini 是整文件重写、没有偏移语义；cursor 是追加式但「后到
 个别轮次里 `turn-metrics.tokenDelta` 会大于该轮所有已落盘调用的用量之和（全量抽样约 62/431 轮）——
 大概是有些调用没写进会话文件。面板报的是**可核对的逐次调用之和**，`turn-metrics` 只用来取轮级耗时。
 
-**验 hook 时 `atomcode hooks test agent-log | grep …` 卡住不返回**
+**验 hook 时 `atomcode hooks test agent-acta | grep …` 卡住不返回**
 不是 hook 卡了，是**管道卡了**：服务子进程是 `detached` 被拉起来的，它会把 hook 进程 stdout 管道的写端一直攥着，
 于是任何等 EOF 的消费者（`| grep`、`| tail`、命令替换）都要等到服务退出为止——而服务默认是**永不退出**的（空闲自停需手动开）。
 把 hook 输出**重定向到文件**再看即可，本机实测 0.8s 返回、`Duration 357ms / SUCCESS`：
 
 ```bash
-atomcode hooks test agent-log > /tmp/hook.txt 2>&1; grep -E "Duration|Status" /tmp/hook.txt
+atomcode hooks test agent-acta > /tmp/hook.txt 2>&1; grep -E "Duration|Status" /tmp/hook.txt
 ```
 
 真正要看的是「服务有没有被拉起来」，直接跑 hook 那条命令再探端口最实在：
 
 ```bash
-agentlog --stop && node <本目录>/agent-log-server.mjs --ensure && curl http://127.0.0.1:14570/api/ping
+agentacta --stop && node <本目录>/agent-acta-server.mjs --ensure && curl http://127.0.0.1:14570/api/ping
 ```
 
 **端口被占**
 服务自身检测到 `EADDRINUSE` 会静默退出（幂等），不会起两个实例。
 
 **想把它停掉**
-`agentlog --stop`。服务本身没有常驻控制通道，这是唯一的停止入口：先 POST `/api/shutdown`
+`agentacta --stop`。服务本身没有常驻控制通道，这是唯一的停止入口：先 POST `/api/shutdown`
 （会落盘索引再退，本机实测 ~0.3s），老版本实例没有这个接口，才退化为按监听 pid 强杀（约 5s）。
 不想手动停就开「空闲自停」，或干脆让它挂着——它只读文件，不占 CPU。
 
 > ⚠️ 实测补齐：`/api/shutdown` **不保证进程立刻退干净**。曾出现 4 个残留进程继续占着端口，
 > 下一次启动时被它们挡下（日志写「端口 X 上的服务是另一版…本次未启动」）并**连到旧实例**——
 > 而旧实例跑的是旧代码，于是「新接口 404、新字段 undefined」全都冒出来，排查时很容易得出相反结论。
-> 判断端口上到底跑的是哪一版，一律以 `agentlog --where` / `GET /api/version` 的 `build` 指纹为准。
+> 判断端口上到底跑的是哪一版，一律以 `agentacta --where` / `GET /api/version` 的 `build` 指纹为准。
 
 **改了源码，刷新页面却没变化**
-先确认「端口上跑的到底是哪一份」——`agentlog --where` 打印的是 **`agentlog` 这条命令**会用哪一份，
+先确认「端口上跑的到底是哪一份」——`agentacta --where` 打印的是 **`agentacta` 这条命令**会用哪一份，
 而服务也可能是被 hook 直接拉起的**源码**那份（本机就是这样：`~/.claude/settings.json` 里的 hook 是
-`node "F:/centos/agentLog/agent-log-plugin/agent-log-server.mjs" --ensure`，
+`node "F:/centos/AgentActa/agent-acta/agent-acta-server.mjs" --ensure`，
 服务脚本内容一变就把在跑的重启成源码版）。判据取进程命令行，或比对 `GET /api/version` 的 `build`
 与两份脚本各自的 SHA1。
 
-服务只从**自己脚本所在的目录**读 `agent-log-page.html` 和 `vendor/`，所以「服务跑哪份，页面就是哪份」。
+服务只从**自己脚本所在的目录**读 `agent-acta-page.html` 和 `vendor/`，所以「服务跑哪份，页面就是哪份」。
 反过来：**改页面只要刷新浏览器**（页面是每个请求现读的），**改服务端才需要重启**。
 
 ⚠️ 两个容易踩的坑：
-- `agentlog` 这个 npm shim 指向**全局安装副本**（`%APPDATA%\npm\node_modules\agent-log-viewer\`，真拷贝）。
-  端口上跑的若是源码那份，**单独执行 `agentlog --ensure` 会把服务换成旧副本**（版本号可能一样，
+- `agentacta` 这个 npm shim 指向**全局安装副本**（`%APPDATA%\npm\node_modules\agent-acta\`，真拷贝）。
+  端口上跑的若是源码那份，**单独执行 `agentacta --ensure` 会把服务换成旧副本**（版本号可能一样，
   `build` 指纹不同，于是「新接口 404、新字段 undefined」一起冒出来）。要重启就统一走源码：
-  `node <源码目录>/agent-log-server.mjs --ensure`；或先 `agentlog --stop`，再用同一条源码命令起来。
+  `node <源码目录>/agent-acta-server.mjs --ensure`；或先 `agentacta --stop`，再用同一条源码命令起来。
 - 想让全局装成软链、改完即时生效：`npm i -g <源码目录>`（等价 `npm link`，不留副本）；
   发版给别人则用 `npm pack --pack-destination dist` + `npm i -g ./dist/<新包>.tgz`
   （相对路径**必须带 `./`**，否则 npm 把它当 git 地址去 ssh 拉）。

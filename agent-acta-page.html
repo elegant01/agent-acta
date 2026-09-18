@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- 服务端发这张页面时会把下面 content 里那个 token 换成本进程的代码指纹（见 agent-log-server.mjs 的 '/' 路由）。
+<!-- 服务端发这张页面时会把下面 content 里那个 token 换成本进程的代码指纹（见 agent-acta-server.mjs 的 '/' 路由）。
      只放**一处**、且不参与任何 JS 判断 —— token 在整个文件里必须唯一：服务端是全文替换，
      页面上再写一遍会被一起换掉（曾把比对写成 `PAGE_BUILD === '<token>'`，注入后左右两边一起变，永远判「不一致」）。 -->
 <meta name="agent-log-build" content="__AGENT_LOG_BUILD__">
@@ -552,7 +552,7 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 <div id="app" v-cloak>
   <el-config-provider :locale="zhCn">
   <header class="topbar">
-    <div class="brand"><span class="logo">A</span>AgentLog</div>
+    <div class="brand"><span class="logo">A</span>AgentActa</div>
     <div class="top-right">
       <el-dropdown trigger="click" placement="bottom-end" @command="setIdle">
         <span class="live-tag idle" :class="{idleOn: idleExitMs > 0}" :title="'页面全关且没有新日志持续这么久后，服务自己退出（下次开会话会被 hook 自动拉起）。当前：' + idleText">
@@ -585,7 +585,7 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
     <el-icon><Warning></Warning></el-icon>
     <div class="vm-txt">
       <b>页面和服务的版本不一致</b>：{{ versionMismatch }}
-      <div class="vm-fix">在终端里执行 <code>agentlog --open</code>（会自动重启旧服务），若仍不行就先 <code>agentlog --stop</code> 再 <code>agentlog --open</code>，然后刷新本页。</div>
+      <div class="vm-fix">在终端里执行 <code>agentacta --open</code>（会自动重启旧服务），若仍不行就先 <code>agentacta --stop</code> 再 <code>agentacta --open</code>，然后刷新本页。</div>
     </div>
   </div>
 
@@ -1488,7 +1488,7 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 
 <div id="boot">
   <span class="boot-logo">A</span>
-  <div class="boot-txt">正在加载 AgentLog…</div>
+  <div class="boot-txt">正在加载 AgentActa…</div>
 </div>
 <script>
 // 只干一件事：脚本迟迟不来（vendor 404、解析报错、磁盘慢）时，把占位图从「转着等」换成「一句能查的话」。
@@ -1507,7 +1507,7 @@ window.setTimeout(function () {
 <script src="/vendor/element-plus-icons.js"></script>
 <script>
 // ===== 跨端共享片段（需求书 R12：防漂移）=====
-// projNorm / projKey / rangeDayStart 的**唯一来源**是 agent-log-server.mjs 里的 SHARED_JS，
+// projNorm / projKey / rangeDayStart 的**唯一来源**是 agent-acta-server.mjs 里的 SHARED_JS，
 // 服务端在 GET / 时把它原样注入到下面这行占位符处。本文件**不许再抄一份**——以前页面/服务端
 // 各存一份、靠注释提醒人工同步，漂了就是静默的筛选错位（点项目 0 条、「今天」各算各的）。
 // test/shared-snippet-test.mjs 会拦「页面里又出现本地实现」。
@@ -1523,7 +1523,7 @@ if (typeof projNorm !== 'function' || typeof projKey !== 'function' || typeof ra
     b0.className = 'fail';
     b0.querySelector('.boot-txt').textContent = '页面缺少服务端注入的共享片段 —— 请通过服务端地址（http://127.0.0.1:' + (location.port || '14570') + '/）访问，不要直接打开 html 文件；若已是服务端地址，说明在跑的服务太旧，请升级后重启。';
   }
-  throw new Error('agent-log: shared snippet missing (projNorm/projKey/rangeDayStart) — 页面必须由服务端注入后访问');
+  throw new Error('agent-acta: shared snippet missing (projNorm/projKey/rangeDayStart) — 页面必须由服务端注入后访问');
 }
 </script>
 <script>
@@ -1557,7 +1557,7 @@ const MODEL_ICONS = [
   ['mai-code', 'copilot.svg'],
 ];
 
-// 服务端在把这张页面发出来的时候，把「它是哪一版」填进这个占位符（见 agent-log-server.mjs 的 '/' 路由）。
+// 服务端在把这张页面发出来的时候，把「它是哪一版」填进这个占位符（见 agent-acta-server.mjs 的 '/' 路由）。
 // 页面据此比对「我这张页面」和「正在伺候我的服务」是不是同一版 —— 升级包之后旧进程还在占端口时，
 // 这两者会不一样，而症状会散成好几件看着不相干的事（新接口 404、新 agent 扫不到、图表报 JSON 解析错）。
 //
@@ -2208,7 +2208,7 @@ const app = createApp({
     // 模型名一律先落成字符串再拼。原因：卡片标题就是 models.join(', ')，而 join 对非字符串一律调
     // toString —— 只要数组里混进一个对象（某个 agent 的某个版本把 model 写成 {slug:…}），标题就会
     // 变成「[object Object], [object Object]…」：日志本身没坏，看起来却像整张卡片乱了。
-    // 服务端已经统一强制过（见 agent-log-server.mjs 的 modelName / modelList）；这里是页面侧第二道，
+    // 服务端已经统一强制过（见 agent-acta-server.mjs 的 modelName / modelList）；这里是页面侧第二道，
     // 因为页面比服务端好更新——老服务端配新页面时也得能正常显示。
     const modelText = list => (list || []).map(m => {
       if (typeof m === 'string') return m.trim();
@@ -2239,7 +2239,7 @@ const app = createApp({
     const detailOf = id => details[id];
 
     // 项目名归一化（projNorm / projKey）与时间窗口起点（rangeDayStart）**不在本文件里** ——
-    // 唯一来源是 agent-log-server.mjs 的 SHARED_JS，服务端在 GET / 时注入（见上方「跨端共享片段」）。
+    // 唯一来源是 agent-acta-server.mjs 的 SHARED_JS，服务端在 GET / 时注入（见上方「跨端共享片段」）。
     // 同一个项目被各家 agent 写成不同样子——claude/atomcode/codex 写 F:\centos\next-admin，
     // codebuddy/gemini 写小写盘符，cursor 只有 slug f-centos-next-admin（盘符和分隔符都退化成 -，反推不回来）。
     // 归一**只作用在「项目」这个筛选维度**：条目上的 project 一个字节都不改，卡片页脚照旧显示真实来源。
@@ -2942,7 +2942,7 @@ const app = createApp({
       const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'agent-log-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.json';
+      a.download = 'agent-acta-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.json';
       a.click();
       URL.revokeObjectURL(a.href);
     }

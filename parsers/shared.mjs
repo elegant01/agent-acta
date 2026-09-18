@@ -1,5 +1,5 @@
 // ---------------- 解析器公共依赖（parsers/* 共用，唯一出口） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。这里只放「解析器真正需要的」：
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。这里只放「解析器真正需要的」：
 //   * 扫描状态（files / entries / srcs / pidCwd / dirty …）—— 由主进程创建、所有解析器**共享同一份**，
 //     千万不要在这里 new 完再导出别名（那会是两份 Map，条目会凭空消失）；
 //   * 条目登记（addEntry / toolNameCounts）；

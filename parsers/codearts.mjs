@@ -1,5 +1,5 @@
 // ---------------- codearts 解析器（%APPDATA%/codearts-agent/User/logs/CodeArts Agent-*.log） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodearts。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodearts。
 // 文本日志，opencode 风格事件：
 //   【AgentCore question】partsInfo {sessionID, model.modelID, parts[text]}  → 用户开新轮
 //   【AgentCore updated tokens】 tokens:[...],"input":N,"output":N,...         → 每次 LLM 调用的 token（跟在 step-finish 后）

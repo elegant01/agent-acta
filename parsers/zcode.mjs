@@ -1,5 +1,5 @@
 // ---------------- zcode 解析器（~/.zcode/cli/db/db.sqlite，WAL 模式的 SQLite 库） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanZcode / zcodeScanErr / zcodeIdBase。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanZcode / zcodeScanErr / zcodeIdBase。
 //
 // 表结构与关联（本机实测，见 LOGFORMATS.md 的 zcode 一节）：
 //   session(id, parent_id, directory, title, task_type, time_created/updated/archived)

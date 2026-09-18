@@ -1,5 +1,5 @@
 // ---------------- claude 解析器（~/.claude/projects/<slug>/*.jsonl） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanClaude + claudeUserText /
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanClaude + claudeUserText /
 // claudeIsToolResultOnly / claudeIsCommandText（详情 entryContent 与扫描必须同一口径）。
 // 逐行增量解析 transcript：user 文本消息开新 turn，assistant 累加 usage/tools
 import fs from 'node:fs';

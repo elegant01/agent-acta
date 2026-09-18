@@ -1,5 +1,5 @@
 // ---------------- atomcode 解析器（sessions/<hash>/*.meta + *.jsonl） ----------------
-// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。导出：
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出：
 //   expandMeta      —— .meta 轮次 → 条目（scanAtomcodeDir 与分片首扫共用）
 //   scanAtomcodeDir —— 一个 hash 会话目录：*.jsonl 逐行增量（轮时间戳/预览）+ *.meta 全量
 //   atomcodeDirs    —— hash 会话目录列表
