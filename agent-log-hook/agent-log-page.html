@@ -1554,6 +1554,7 @@ const MODEL_ICONS = [
   ['wenxin', 'wenxin-color.svg'], ['ernie', 'wenxin-color.svg'],
   ['mimo', 'xiaomimimo.svg'],
   ['yuanbao', 'yuanbao-color.svg'], ['bytedance', 'bytedance-color.svg'], ['pangu', 'huawei-color.svg'],
+  ['mai-code', 'copilot.svg'],
 ];
 
 // 服务端在把这张页面发出来的时候，把「它是哪一版」填进这个占位符（见 agent-log-server.mjs 的 '/' 路由）。
@@ -2321,6 +2322,7 @@ const app = createApp({
       ['mimo', 'xiaomimimo.svg'],
       ['pangu', 'huawei-color.svg'],
       ['yuanbao', 'yuanbao-color.svg'],
+      ['mai-code', 'copilot.svg'], // 蚂蚁 mai-code 系模型（mai-code-xxx）借 GitHub Copilot 图标
     ];
     const modelIcon = models => {
       const list = models || [];
