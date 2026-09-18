@@ -1773,7 +1773,11 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
     for (const m of e.models || []) modelSet.add(m);
   }
   agg.models = [...modelSet];
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools }));
+  // ctx / ctxUsed / credits / ctxRatio / compacts / compPre / compPost 按需透传：
+  // qoder 的 token 恒为 0、真实用量在积分与上下文占比（见 parsers/claude.mjs 的 emitClaudeTurns），
+  // 会话视图的逐轮用量图靠这些字段决定画「积分模式」还是「token 模式」；普通 agent 这些键是
+  // undefined，JSON 序列化时自动丢掉，响应体积零增量。
+  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost }));
   return { ok: true, ...agg };
 }
 

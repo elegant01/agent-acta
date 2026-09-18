@@ -528,6 +528,30 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .sv-cur-line{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text);border-radius:1px;pointer-events:none}
 .sv-ov-x{display:flex;justify-content:space-between;font-size:11px;color:var(--placeholder);margin-top:3px;font-variant-numeric:tabular-nums}
 
+/* 逐轮用量图：横轴是**轮次序号**（等宽分列，真实时间轴归概览条管，两边不抢语义）。
+   柱子是纯 CSS 百分比（同统计图那套 :3019 的归一逻辑），折线用一张铺满的 SVG（preserveAspectRatio=none），
+   x 坐标按「第 i 列中心 = (i+0.5)/N」算 —— 与 flex 等分列严格对齐的前提是列本身等宽，所以列里不许有内容撑宽。 */
+.sv-chart{margin:12px 0 14px;border:1px solid var(--border-light);border-radius:8px;background:var(--card);padding:8px 10px 6px}
+.sv-chart-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--secondary);cursor:pointer;user-select:none}
+.sv-chart-h .li{display:inline-flex;align-items:center;gap:5px}
+.sv-chart-h .sv-hint{margin-left:auto;color:var(--placeholder)}
+.sv-chart-body{position:relative;display:flex;gap:2px;height:120px;margin-top:8px}
+.sv-col{position:relative;flex:1;min-width:0;cursor:pointer;border-radius:2px}
+.sv-col:hover{background:var(--border-light)}
+/* 柱体限宽居中：轮少时 flex 等分会把每列撑到几百像素宽，满宽柱子就是几大块纯色的布。
+   限宽只收窄**视觉**，点击热区仍是整列（.sv-col），折线 x 按列中心算也不受影响。 */
+.sv-bar{position:absolute;top:0;bottom:0;left:0;right:0;max-width:56px;margin:0 auto;display:flex;flex-direction:column;justify-content:flex-end}
+.sv-bar i{display:block;width:100%}
+.sv-bar i:first-child{border-radius:0 0 2px 2px}
+.sv-bar i:last-child{border-radius:2px 2px 0 0}
+.sv-bar i:only-child{border-radius:2px}
+/* 压缩标记（qoder）：红点落在该轮上下文占比的高度上，tooltip 带压缩前后 token */
+.sv-mark{position:absolute;left:50%;transform:translate(-50%,50%);width:7px;height:7px;border-radius:50%;background:var(--red);border:1px solid #fff;pointer-events:none}
+/* 折线铺满容器、坐标系 0~100：x 与 flex 列中心对齐（见 .sv-chart 注释），stroke 不随拉伸变粗 */
+.sv-line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.sv-chart-x{display:flex;gap:2px;margin-top:3px;font-size:10px;color:var(--placeholder);font-variant-numeric:tabular-nums}
+.sv-x-tick{flex:1;min-width:0;text-align:center;overflow:hidden;white-space:nowrap}
+
 /* 逐事件一行：时间列与标签列定宽（否则每行的内容起点会参差不齐），内容自适应省略 */
 .sv-evs{border:1px solid var(--border-light);border-radius:8px;background:var(--card);padding:4px 0}
 .sv-evs-h{font-size:11.5px;color:var(--secondary);margin:2px 0 4px}
@@ -1008,6 +1032,44 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
             <span v-if="sessCur.models && sessCur.models.length" class="sess-models">{{ modelText(sessCur.models) }}</span>
           </div>
 
+          <!-- 逐轮用量图：模式由**数据**决定（sessChart 的注释），不按 agent 名硬编码 ——
+               token 系画「缓存+输入+输出」堆叠柱 + 耗时折线；qoder 画积分柱 + 上下文占比线 + 压缩红点；
+               全 0（cursor 这类源头就没有用量）时 sessChart 为 null，整块不渲染（卡片上已有「无用量」说明，
+               画一排 0 没有意义）。横轴是轮次序号（等宽），真实时间轴在下面概览条里，两图各司其职。
+               点柱子 = 定位并展开那一轮，与概览条 sessOvClick 同一语义。 -->
+          <div v-if="sessChart" class="sv-chart">
+            <div class="sv-chart-h" @click="sessChartOpen = !sessChartOpen">
+              <span class="sess-arrow">{{ sessChartOpen ? '▾' : '▸' }}</span>
+              <span>逐轮用量</span>
+              <template v-if="sessChart.mode === 'token'">
+                <span class="li"><i class="sv-chip" style="background:var(--s-cache)"></i>缓存</span>
+                <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>输入</span>
+                <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>输出</span>
+                <span v-if="sessChart.linePts" class="li"><i class="sv-chip" style="background:var(--green)"></i>耗时</span>
+              </template>
+              <template v-else>
+                <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>积分</span>
+                <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>上下文占比</span>
+                <span class="li"><i class="sv-chip" style="background:var(--red)"></i>压缩</span>
+              </template>
+              <span class="sv-hint">点柱子定位到那一轮</span>
+            </div>
+            <template v-if="sessChartOpen">
+              <div class="sv-chart-body">
+                <div v-for="r in sessChart.rows" :key="r.id" class="sv-col" :title="r.tip" @click="sessChartGo(r.id)">
+                  <div class="sv-bar"><i v-for="(seg, si) in r.stack" :key="si" :style="{height: seg.h + '%', background: seg.c}"></i></div>
+                  <i v-if="r.mark" class="sv-mark" :style="{bottom: r.mark.y + '%'}"></i>
+                </div>
+                <svg v-if="sessChart.linePts" class="sv-line" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <polyline :points="sessChart.linePts" fill="none" :stroke="sessChart.lineColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="sv-chart-x">
+                <span v-for="(r, i) in sessChart.rows" :key="r.id" class="sv-x-tick">{{ i % sessChart.tickEvery === 0 ? '#' + (i + 1) : '' }}</span>
+              </div>
+            </template>
+          </div>
+
           <!-- hasTimeline 是**服务端**算的（能力名单 EVENT_AGENTS，目前是 dsh / zcode / traedb / opencode），页面不硬编码 agent 名单。
                sessHasEvents 是页面侧的自纠正：真加载到 events 就不显示这条告警（防名单漏更新）。
                ⚠️ 措辞别写成「这个 agent 的日志没有逐事件时间戳」—— 那是错的：claude/codebuddy/gemini
@@ -1175,6 +1237,11 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
                 </template>
               </template>
               <el-skeleton v-else :rows="2" animated></el-skeleton>
+              <!-- 轮详情底部的「收起」：复用卡片的 .detail-foot（吸底 + 渐变上沿，十几屏高也随时点得到）。
+                   交互同 collapseCard：折叠后把轮头滚回视野，见 sessCollapseTurn。 -->
+              <div class="detail-foot">
+                <el-button size="small" @click="sessCollapseTurn(tk.id, $event)">收起</el-button>
+              </div>
             </div>
           </div>
         </template>
@@ -2104,6 +2171,74 @@ const app = createApp({
       }
       return out;
     });
+    // ---------------- 逐轮用量图 ----------------
+    // 模式由**数据**决定，不按 agent 名硬编码：
+    //   qoder 模式 —— 任一轮带 credits（qoder 的 token 恒为 0，积分与上下文占比才是真信号，
+    //     见 emitClaudeTurns）：积分柱 + 上下文占比折线（分母=1，不用再查窗口表）+ 压缩红点；
+    //   token 模式 —— 有非 0 的 token/耗时：「缓存+输入+输出」堆叠柱 + 耗时折线（各自归一，
+    //     同统计图「每档自带峰值、别跨档比柱高」的口径，两组刻度在 tooltip 里给真实数）；
+    //   全 0（cursor 这类源头就没有用量，连时间戳都没有）—— null，整块不渲染。
+    // 柱高按本图内最大值归一；耗时线为 0 的会话（拿不到耗时）不画线，别贴一条假直线在底部。
+    const sessChartOpen = ref(true);
+    const sessChart = computed(() => {
+      const c = sessCur.value;
+      if (!c || !c.entries || !c.entries.length) return null;
+      const es = c.entries;
+      const qoder = es.some(e => e.credits != null);
+      if (!qoder && !es.some(e => (e.tin || 0) + (e.tout || 0) + (e.tcache || 0) + (e.dur || 0) > 0)) return null;
+      const N = es.length;
+      const x = i => ((i + 0.5) / N * 100).toFixed(3);   // 列中心，与 flex 等分列严格对齐（见 .sv-chart 注释）
+      const tickEvery = Math.max(1, Math.ceil(N / 12));
+      if (qoder) {
+        const maxCr = Math.max(1e-9, ...es.map(e => e.credits || 0));
+        const rows = es.map((e, i) => {
+          const cr = e.credits || 0, ratio = Math.min(1, e.ctxRatio || 0);
+          return {
+            id: e.id,
+            stack: cr > 0 ? [{ h: Math.max(1.5, cr / maxCr * 100), c: 'var(--s-out)' }] : [],
+            mark: e.compacts ? { y: ratio * 100, tip: '' } : null,
+            tip: '#' + (i + 1) + '　' + fmtTime(e.time) + '\n积分 ' + fmtCredits(cr) + '　上下文占比 ' + fmtPct(e.ctxRatio)
+              + (e.compacts ? '\n压缩 ×' + e.compacts + (e.compPre ? '（' + fmtN(e.compPre) + ' → ' + fmtN(e.compPost) + ' tok）' : '') : '')
+              + (e.dur ? '\n耗时 ' + fmtDur(e.dur) : ''),
+          };
+        });
+        const linePts = es.map((e, i) => x(i) + ',' + (100 - Math.min(100, (e.ctxRatio || 0) * 100)).toFixed(2)).join(' ');
+        return { mode: 'qoder', rows, linePts, lineColor: 'var(--s-in)', tickEvery };
+      }
+      const maxTok = Math.max(1, ...es.map(e => (e.tin || 0) + (e.tout || 0) + (e.tcache || 0)));
+      const maxDur = Math.max(0, ...es.map(e => e.dur || 0));
+      const rows = es.map((e, i) => {
+        const tot = (e.tin || 0) + (e.tout || 0) + (e.tcache || 0);
+        const p = v => v > 0 ? Math.max(1.5, v / maxTok * 100) : 0;
+        const stack = [];
+        if (e.tcache) stack.push({ h: p(e.tcache), c: 'var(--s-cache)' });
+        if (e.tin) stack.push({ h: p(e.tin), c: 'var(--s-in)' });
+        if (e.tout) stack.push({ h: p(e.tout), c: 'var(--s-out)' });
+        const cu = ctxUsed(e);
+        return {
+          id: e.id, stack, mark: null,
+          tip: '#' + (i + 1) + '　' + fmtTime(e.time) + '\n输入 ' + fmtN(e.tin) + ' · 输出 ' + fmtN(e.tout) + ' · 缓存 ' + fmtN(e.tcache) + '（合计 ' + fmtN(tot) + '）'
+            + '\n耗时 ' + fmtDur(e.dur)
+            + (cu ? '\n上下文占用 ' + fmtN(cu) + (e.ctx ? ' / ' + fmtN(e.ctx) + '（' + ctxPct(e) + '%）' : '') : ''),
+        };
+      });
+      const linePts = maxDur > 0 ? es.map((e, i) => x(i) + ',' + (100 - (e.dur || 0) / maxDur * 100).toFixed(2)).join(' ') : '';
+      return { mode: 'token', rows, linePts, lineColor: 'var(--green)', tickEvery };
+    });
+    // 点柱子 = 定位并展开那一轮（与概览条 sessOvClick 同一语义：已展开就只滚动，不折回去）
+    function sessChartGo(id) { sessToggleTurn(id, true); }
+
+    // 轮详情底部的「收起」：与卡片的 collapseCard 同款 —— 折叠这一轮并把轮头滚回视野
+    // （详情可能有十几屏高，收起后滚动位置会停在别处；等 DOM 变矮再量，否则算的是收起前的高度）。
+    async function sessCollapseTurn(id, ev) {
+      const turn = ev && ev.target && ev.target.closest ? ev.target.closest('.sess-turn') : null;
+      const s = new Set(sessOpen.value);
+      s.delete(id);
+      sessOpen.value = s;
+      await nextTick();
+      if (turn) turn.scrollIntoView({ block: 'nearest' });
+    }
+
     // 轮 id -> 该轮已加载的 events[]（只含展开过、且确实有逐事件的轮）
     const sessEvIndex = computed(() => {
       const o = {};
@@ -2323,6 +2458,9 @@ const app = createApp({
       ['pangu', 'huawei-color.svg'],
       ['yuanbao', 'yuanbao-color.svg'],
       ['mai-code', 'copilot.svg'], // 蚂蚁 mai-code 系模型（mai-code-xxx）借 GitHub Copilot 图标
+      ['muse', 'meta-color.svg'], // Muse 系模型（muse-xxx）
+      ['nemotron', 'nvidia-color.svg'], // Nemotron 系模型（nemotron-xxx）
+      ['ling-', 'antgroup-color.svg'], // 蚂蚁百灵 Ling 系模型（ling-xxx）
     ];
     const modelIcon = models => {
       const list = models || [];
@@ -3222,6 +3360,7 @@ const app = createApp({
       sessSearch, sessSort, sessListFiltered, sessPick, pickSession, sessCur, sessCurLoading,
       sessOpen, sessToggleTurn, sessDetail, sessFullIds, sessLoadFull, sessHi, sessEventClick,
       sessCursor, sessSpan, sessFrom, sessTo, sessHasEvents, sessOvTurns, sessOvEvents, sessEvIndex, sessEvRows, sessOvClick,
+      sessChart, sessChartOpen, sessChartGo, sessCollapseTurn,
       fmtAgo, sumTok,
       Search, Refresh, Download, QuestionFilled, Warning, DataLine,
     };
