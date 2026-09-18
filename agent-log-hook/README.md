@@ -217,7 +217,7 @@ powershell -ExecutionPolicy Bypass -File tools/grab-trae-key.ps1
    `PRAGMA key = "x'…'"` 的整条字符串会在进程堆里驻留数小时（实测），内存扫描直接可捞；
 4. 抓到后脚本会把 key 打印出来并**复制到剪贴板**。
 
-**填进配置**：`~/.atomcode/agent-log/agent-log-config.json` 的 trae 条目补一个字段（示例路径按需改名）：
+**填进配置**：`~/.agent-log/config.json` 的 trae 条目补一个字段（示例路径按需改名）：
 
 ```json
 "trae": {
@@ -332,7 +332,15 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
 
 ## 数据与配置
 
-- 配置：`~/.atomcode/agent-log/agent-log-config.json`（v3，含扫描节奏 `scanMs`）
+> **数据目录 1.9.0 起搬到 `~/.agent-log/`（以前是 `~/.atomcode/agent-log/`）。**搬家的两个理由：那个
+> 位置误导（它只是最早「看 atomcode 逐次 token」留下的窝，服务现在聚合十几个 agent），而且有风险
+> （atomcode 的卸载器删掉 `~/.atomcode` 时会把配置和索引一起带走，而里面的手工 agent 与 `traeKey`
+> 是重装也带不回来的东西）。
+> **升级不用手工操作**：下次启动服务时自动搬一次（配置、索引、pid 一起过去），旧位置只留下一张
+> `~/.atomcode/agent-log-MOVED.txt` 说明，`~/.atomcode/agent-log/` 剩下的空目录可以删。
+> 若数据目录里已有新版配置，则一切照旧、不再搬；搬迁只在「新位置还没有真配置」时发生。
+
+- 配置：`~/.agent-log/config.json`（v3，含扫描节奏 `scanMs`）
   - 老版本（v1/v2）会自动升级到 v3；v2 里 codebuddy/workbuddy 若仍是出厂默认的 trace 预设，
     且本机存在 `~/.codebuddy/projects`，会被就地改成 `projects` 解析；**自己改过路径的一律不动**。
   - `sessionsExtra`（可选，数组）：**额外的同格式日志根**。一个 agent 默认只有一个 `sessions`，
@@ -346,10 +354,10 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
     其余 agent 的窗口来自各自源头（atomcode 的 `.meta`、cursor 的 `composerData`），不由这张表决定。
   - `traeKey`（可选）：Trae CN 的 SQLCipher 库密钥（64 位十六进制）。**不配也能用**——trae 自动回退
     `renderer.log` 骨架；配置后才读库（有完整用户输入与逐调用明细）。获取办法见「Trae 的 SQLCipher 库」一节。
-- 索引：`~/.atomcode/agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
+- 索引：`~/.agent-log/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
   - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
-- pid 文件：`~/.atomcode/agent-log/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
+- pid 文件：`~/.agent-log/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
   被强杀过的进程留下的陈旧文件不会误导它）
 - **空闲自停**：右上角「空闲自停」下拉可选 30 分钟 / 2 小时 / 6 小时（默认关）。
   条件是**页面全关（无 SSE 连接）且这段时间没有任何新日志**——正在跑会话就会一直续期。

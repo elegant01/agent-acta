@@ -184,7 +184,7 @@ export function modelList(v) {
 //
 // 所以这里只能按模型名查表，**查不到就返回 0**：页面退化成「只显示占用、不画进度条」。
 // 不要为认不出的模型编一个分母 —— 那会让一个假百分比看起来像真的一样。
-// 用户可以在 config（agent-log-config.json）的 ctxWindows 里补自己的模型：{"kimi-k3": 262144}。
+// 用户可以在 config（~/.agent-log/config.json）的 ctxWindows 里补自己的模型：{"kimi-k3": 262144}。
 // 键可以是全名，也可以是前缀（取最长命中）。
 export const CTX_WINDOWS_DEFAULT = {
   'claude-': 200000,          // Anthropic 家族默认 200K；`[1m]` beta 会话实际是 1M，转录里看不出来（会低估）

@@ -148,7 +148,7 @@ function Show-Result([string]$key) {
     Write-Host ''
     Write-Host ' (also copied to clipboard)'
     Write-Host ' Paste it into the agentLog config, trae entry "traeKey" field:'
-    Write-Host "   $(Join-Path $env:USERPROFILE '.atomcode\agent-log\agent-log-config.json')"
+    Write-Host "   $(Join-Path $env:USERPROFILE '.agent-log\config.json')"
     Write-Host '================================================================'
     Write-Host ''
     try { Set-Clipboard -Value $key } catch {}

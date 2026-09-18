@@ -14,7 +14,8 @@
 //   agentlog --uninstall-hooks  移除上面写入的 hook
 //      上面两条可加 --agent atomcode,claude 限定目标，加 --dry 只报不改
 //   认不出来的参数直接报错退出——不会默默变成「起一个前台服务」占住端口和终端
-//   代码位置随意（自定位）；用户数据（config/index）固定在 ~/.atomcode/agent-log/
+//   代码位置随意（自定位）；用户数据（config/index/pid）固定在 ~/.agent-log/，与任何 agent 的安装目录无关
+//   —— 1.9.0 起从 ~/.atomcode/agent-log/ 搬了过来，老机器下次启动服务时自动搬，不用手工操作
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -95,8 +96,15 @@ const HOME = os.homedir();
 const QODER_RUNS_DIR = path.join(HOME, '.qoder-cn', 'logs', 'runs'); // qodercli.log 所在，模型名映射来源
 const PORT = Number(process.env.AGENT_LOG_PORT || 14570);
 const ROOT = path.dirname(fileURLToPath(import.meta.url));       // 脚本所在目录（页面/vendor 相对它定位）
-const DATA_DIR = path.join(HOME, '.atomcode', 'agent-log');      // 用户数据目录（与插件代码分离，升级不冲配置）
-const CONFIG_FILE = path.join(DATA_DIR, 'agent-log-config.json');
+// 用户数据目录：~/.agent-log —— 跟 ~/.claude / ~/.codex / ~/.kimi-code 同一层规则，
+// 与代码位置无关（换机器、重装、升级都不冲配置），也**不依赖任何别的产品的安装目录**。
+// 2026-09-18 之前它固定在 ~/.atomcode/agent-log/：那时它还只是个「看 atomcode 每轮 token」的小工具，
+// 名字顺着宿主的窝叫；现在它聚合十几个 agent，「放在 atomcode 目录里」既误导、又会被 atomcode 的
+// 卸载程序连锅端走（配置里那些手工 agent 与 traeKey 是用户唯一带不走的东西）。老数据由 migrateDataDir 自动搬。
+const DATA_DIR = path.join(HOME, '.agent-log');
+const LEGACY_DATA_DIR = path.join(HOME, '.atomcode', 'agent-log'); // 旧位置：只读来搬迁与兼容，**绝不再往里写**
+const LEGACY_CONFIG_NAME = 'agent-log-config.json';                // 旧配置文件名（新名是 config.json）
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const INDEX_DIR = path.join(DATA_DIR, 'index');
 // --stop 的兜底线索；判活仍以端口为准。按端口分文件：换 AGENT_LOG_PORT 起第二个实例时不会互相覆盖
 const PID_FILE = path.join(DATA_DIR, 'server-' + PORT + '.pid');
@@ -188,7 +196,17 @@ function agentsList() {
   });
 }
 
+let configMissingWithLegacy = false; // 见 loadConfig 里的保险丝说明；saveConfig 据此拒绝落盘
+
 function saveConfig() {
+  // 保险丝：本次一条配置都没读到，而老配置还躺在旧位置 —— 说明数据目录没搬完（或搬岔了）。
+  // 这时落盘 = 把默认预置写成用户的配置：手工加的 agent、traeKey、ctxWindows 全被顶掉，
+  // 用户刻意删掉的 agent 还会复活（loadConfig 开头那条红线）。宁可这一次不落盘。
+  if (configMissingWithLegacy) {
+    console.error('[config] 拒绝写盘：本次没读到任何配置，而老配置还在 ' + LEGACY_DATA_DIR +
+      ' —— 多半是数据目录没搬完。把那里的配置拷到 ' + CONFIG_FILE + ' 后再启动服务。');
+    return;
+  }
   const agents = {};
   for (const [n, c] of agentConfs) {
     agents[n] = {
@@ -303,7 +321,19 @@ function migrateTraeKind() {
 function loadConfig() {
   agentConfs.clear();
   let j = null;
-  try { j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
+  try { j = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {
+    // 回退：**同目录**下的旧文件名。覆盖两种人 —— 手工把老目录拷到新路径的，以及老版本刚写过的。
+    // 读到就顺手改名为 config.json（与 loadIndex 把旧单文件索引改名成 .bak 同一套路）：
+    // 否则下次还走回退，而且会出现「读的是旧名、写的是新名」两份配置。
+    try {
+      const old = path.join(DATA_DIR, LEGACY_CONFIG_NAME);
+      j = JSON.parse(fs.readFileSync(old, 'utf8'));
+      try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
+    } catch {}
+  }
+  // 保险丝（见 saveConfig 开头）：读到配置就一切照常；一条都没读到、而老配置还在旧位置 → 禁止落盘。
+  // 它防的不是「搬迁逻辑写错了」，而是「搬迁逻辑将来被改错了」—— 那条链一旦走通是不可逆的。
+  configMissingWithLegacy = !j && hasRealConfig(LEGACY_DATA_DIR);
   // 预置只在「没有配置」时发生（全新安装 / v1 老配置迁移）。
   // v2/v3 配置就是用户意图的完整快照：删过的 agent 不能再被这里重新塞回来（否则又是删不掉）。
   if (!j || j.v === 1) {
@@ -2578,6 +2608,11 @@ function printWhere() {
   console.log('版本/指纹 : ' + VERSION + ' / ' + BUILD + '（页面上点「环境诊断」也能看到服务自报的版本）');
   console.log('页面      : ' + PAGE_FILE);
   console.log('数据/配置 : ' + DATA_DIR);
+  // --where 必须零副作用（不能顺手搬），所以老数据还没搬过来时，这里只把话说清楚：
+  // 否则用户按这条路径去找配置、发现目录不存在，会以为配置丢了。
+  if (!hasRealConfig(DATA_DIR) && hasRealConfig(LEGACY_DATA_DIR)) {
+    console.log('            （还没搬：老数据仍在 ' + LEGACY_DATA_DIR + '，下次启动服务时自动搬过来）');
+  }
   for (const t of hookTargets()) console.log(`${t.agent.padEnd(9)}: ${t.file}${fs.existsSync(t.file) ? '' : '（尚未创建）'}`);
   console.log('');
   console.log('atomcode ~/.atomcode/hooks.json 里的 command（不能带引号）：');
@@ -2687,11 +2722,95 @@ async function runEnsure() {
   if (OPEN_URL) openBrowser();
 }
 
+// ---------------- 数据目录搬迁（~/.atomcode/agent-log → ~/.agent-log，一次性） ----------------
+// 判据盯的是「新目录里有没有**真配置**」，不是「新目录在不在」。空的新目录到处都是：用户手工建的、
+// 上次搬到一半留下的、下面那句 mkdirSync 顺手建出来的 —— 它们都会被当成「已经搬好了」，而
+// loadConfig() 读不到配置就装载默认预置，首扫一 saveConfig()，用户的 agent 列表 / traeKey /
+// ctxWindows 就被默认值顶掉。这是整件事里**唯一不可逆**的损失，所以判据必须落在配置文件本身
+// （saveConfig 里另有一道保险丝，防的是这段逻辑将来被改坏）。
+//
+// 顺序也由这个代价定：**先配置、后其余**。索引搬不动只是下次重扫（索引里存的是「源日志 mtime+size
+// → 已解析数据」，源日志没动，条目一条不少）；配置搬不动就是上面那条不可逆链。
+//
+// 端口门：端口被占 = 已经有实例在跑（多半是旧版，它正在写旧目录）。此时把目录搬走，它下一次
+// scheduleSave()/saveConfig() 会把旧目录连同 index/ 整个重建出来，留下两个都在写的目录。所以
+// 这一轮干脆不搬 —— 服务本来也起不来，等下一轮真握有端口时再搬。
+function hasRealConfig(dir) {
+  return isFile(path.join(dir, 'config.json')) || isFile(path.join(dir, LEGACY_CONFIG_NAME));
+}
+function parseConfigFile(f) {   // 搬迁验收：能解析、且长得像配置（有 agents 键）
+  try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return j && typeof j === 'object' && j.agents ? j : null; } catch { return null; }
+}
+// 尽力搬：目标已有的文件一律不覆盖（合并语义），单个文件失败只记日志、不抛。
+// 没有扩展名白名单 —— *.before-* 是配置升级翻车时唯一的对照物，2MB 的 agent-log-index.json.bak
+// 是 v2 索引的孤本，.tmp 残留可能是人工恢复的线索，全部照搬，一律不清理。
+function moveInto(srcDir, dstDir) {
+  for (const e of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (e.name === LEGACY_CONFIG_NAME || e.name === 'config.json') continue;  // 配置单独在第 ① 步处理
+    const s = path.join(srcDir, e.name), d = path.join(dstDir, e.name);
+    try {
+      if (e.isDirectory()) { fs.mkdirSync(d, { recursive: true }); moveInto(s, d); }
+      else if (!fs.existsSync(d)) { try { fs.renameSync(s, d); } catch { fs.copyFileSync(s, d); } }
+    } catch (err) { console.error('[data] 搬迁 ' + s + ' 失败（不影响其它文件）：' + err.message); }
+  }
+}
+async function migrateDataDir() {
+  try {
+    if (hasRealConfig(DATA_DIR)) return false;            // 新家已有真配置：幂等，旧目录一动不动
+    if (!hasRealConfig(LEGACY_DATA_DIR)) return false;    // 全新安装（或旧目录已空）：没有旧数据可搬
+    if (await portOpen(400)) {
+      console.log('[data] 端口 ' + PORT + ' 上已有实例在跑，本轮不搬数据目录（等它退出，下次启动再搬）');
+      return false;
+    }
+    const legacyCfgSrc = isFile(path.join(LEGACY_DATA_DIR, 'config.json'))
+      ? path.join(LEGACY_DATA_DIR, 'config.json') : path.join(LEGACY_DATA_DIR, LEGACY_CONFIG_NAME);
+    fs.mkdirSync(DATA_DIR, { recursive: true });          // 合并语义：新目录可能已存在（空目录/半截搬迁）
+    // ① 配置先落地：同卷 rename 秒成；旧目录被 junction 指到别的盘时会 EXDEV，退回拷贝
+    try { fs.renameSync(legacyCfgSrc, CONFIG_FILE); }
+    catch { try { fs.copyFileSync(legacyCfgSrc, CONFIG_FILE); } catch (err) { console.error('[data] 配置拷贝失败：' + err.message); } }
+    if (!parseConfigFile(CONFIG_FILE)) {
+      // 半截文件比没有更坏（下次会被当成「已有配置」而跳过搬迁）—— 删掉它，留给下次重搬
+      try { fs.unlinkSync(CONFIG_FILE); } catch {}
+      console.error('[data] 配置没能搬到 ' + CONFIG_FILE + '（老配置仍在 ' + legacyCfgSrc + '）：本次不写入任何默认配置，' +
+        '服务可以用，但请手工把那份配置拷到新路径后再启动（否则下次会重试搬迁）。');
+      return false;
+    }
+    // ② 其余尽力搬：index/、pid、*.before-*、agent-log-index.json.bak 都在这一步，搬不动就留在原地
+    moveInto(LEGACY_DATA_DIR, DATA_DIR);
+    // ③ 旧位置留一张说明。用**同级文件**而不是在旧路径下重建目录写 MOVED.txt：
+    //    重建出来的旧数据目录是个降级陷阱（旧版本跑起来 mkdirSync 成功、配置读不到 → 默认预置静默 0 条）。
+    try {
+      const legacyParent = path.dirname(LEGACY_DATA_DIR);
+      if (isDir(legacyParent)) {
+        fs.writeFileSync(path.join(legacyParent, 'agent-log-MOVED.txt'),
+          'agentLog 的用户数据目录已搬到：' + DATA_DIR + '\r\n' +
+          '本文件是搬迁留下的说明：' + LEGACY_DATA_DIR + ' 下剩下的空目录与残留文件都可以删。\r\n' +
+          '若这里跑的是 1.9.0 之前的旧版服务，请先升级 —— 否则它会当成配置丢了，用默认配置静默跑出 0 条。\r\n');
+      }
+    } catch {}
+    console.log('[data] 数据目录已搬迁：' + LEGACY_DATA_DIR + ' -> ' + DATA_DIR);
+    return true;
+  } catch (e) {
+    console.error('[data] 搬迁失败（服务照常启动，但本次不会写入任何默认配置）：' + e.message);
+    return false;
+  }
+}
+
 // ---------------- --stop 停止服务 ----------------
 // 服务原本「拉起来就永不退出」：没有任何停止入口，只能 netstat 找端口占用者再 taskkill（还容易杀错）。
 // 判活一律以「端口是否还监听」为准，不信 pid 文件 —— 被 taskkill /F 过的进程会留下陈旧 pid 文件。
 function readPidFile() {
-  try { const n = Number(fs.readFileSync(PID_FILE, 'utf8').trim()); return Number.isInteger(n) && n > 0 ? n : 0; } catch { return 0; }
+  // 兜底读旧位置：升级后的第一步往往就是 --stop（换班），那时数据目录还在老地方，
+  // 那份 pid 文件仍是找到旧实例的线索。判活红线不变：强杀只认端口上的监听者，pid 只是线索。
+  for (const f of [PID_FILE, path.join(LEGACY_DATA_DIR, 'server-' + PORT + '.pid')]) {
+    try { const n = Number(fs.readFileSync(f, 'utf8').trim()); if (Number.isInteger(n) && n > 0) return n; } catch {}
+  }
+  return 0;
+}
+function removePidFiles() {   // 同上：新位置没有就清掉旧位置的陈旧文件（数据目录迟早搬过来，别留个假的）
+  for (const f of [PID_FILE, path.join(LEGACY_DATA_DIR, 'server-' + PORT + '.pid')]) {
+    try { fs.unlinkSync(f); } catch {}
+  }
 }
 function listenerPids() {
   try {
@@ -2742,7 +2861,7 @@ function pingOk() {
 }
 async function runStop() {
   if (!(await portOpen(300))) {
-    try { fs.unlinkSync(PID_FILE); } catch {}  // 顺手清掉陈旧 pid 文件
+    removePidFiles();  // 顺手清掉陈旧 pid 文件
     console.log('[agent-log] 服务没在运行（端口 ' + PORT + ' 空闲）');
     return 0;
   }
@@ -2764,7 +2883,7 @@ async function runStop() {
   }
   for (const pid of victims) { console.log('[agent-log] 强制结束 pid ' + pid); killPid(pid); }
   if (await waitPortClosed(5000)) {
-    try { fs.unlinkSync(PID_FILE); } catch {}
+    removePidFiles();
     console.log('[agent-log] 已停止（端口 ' + PORT + ' 已释放）');
     return 0;
   }
@@ -2795,6 +2914,10 @@ if (ENSURE) {
   process.exit(0);
 }
 
+// 老数据搬家。放在这里（默认前台分支）而不是放到最上面的分支派发前，有两个理由：
+//   1) --help / --version 必须零副作用，--stop 可能正被用来停一个旧实例、更不能搬；
+//   2) 端口被别的实例占着时绝不搬（旧实例下一次落盘会把旧目录重建出来，见 migrateDataDir 的说明）。
+await migrateDataDir();
 fs.mkdirSync(DATA_DIR, { recursive: true });
 loadConfig();
 // 从 qoder-cn 的 qodercli.log 提取模型名映射（key → display_name），供 modelName 使用。
