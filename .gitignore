@@ -1,0 +1,6 @@
+# 运行日志（server 每次启动会写）
+agent-log-hook/server-dev.log
+
+# R18 拆分前的备份 + 一次性拆分脚本
+agent-log-hook/*.bak-presplit
+agent-log-hook/_resplit.cjs

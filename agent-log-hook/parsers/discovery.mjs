@@ -1,0 +1,563 @@
+// ---------------- 目录嗅探与摆法（discovery：sniffBase 及其全部判据） ----------------
+// 从 agent-log-server.mjs 拆出（纯搬家，逻辑零改动）。这是「日志在哪、认成什么格式」的唯一来源：
+//   * candidateBases / probeBases —— 各平台候选根目录（自动发现与诊断共用）
+//   * hasXxx 系列判据 —— 每种 kind 的目录/文件特征（读盘量刻意压到最小：这是每 3s 一轮的路径）
+//   * sniffBase —— 判据编排（分支顺序就是优先级，见各分支注释，顺序动不得）
+// 解析器（scanXxx）不在这里；kimi 的扫描（scanKimi）import 本文件的 kimiWires。
+import fs from 'node:fs';
+import path from 'node:path';
+import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
+
+// 各平台候选根目录：win / mac / linux / harmonyos(ohos 走 POSIX 分支)
+// 名字别名：codeart 的真实目录是 codearts-agent（华为 CodeArts IDE）
+// kimi：两个**已知**落盘格式的变体——kimi-code CLI（~/.kimi-code，走别名）与
+//       Kimi CLI（~/.kimi，就是名字本身），两者的 wire.jsonl 摆法见 hasKimiSessions
+// trae：TraeCode 桌面版的 Electron 应用目录名是 'Trae CN'（带空格），不是 'trae'，
+//       故别名指向真实的安装目录名，basesFor 才能在 %APPDATA% 下找到它。
+// traework：TraeWork 桌面版前身叫 'Trae SOLO'（2026年6月改名），两个目录名都列上，
+//          装了哪个版本都能被发现。
+// qoder：Qoder CN 版落盘目录是 ~/.qoder-cn，不加别名自动发现永远认不出（只能手动添加）。
+const NAME_ALIASES = {
+  codeart: ['codearts-agent'], codearts: ['codearts-agent'], kimi: ['kimi-code'],
+  trae: ['Trae CN', 'TraeCN', 'Trae Code', 'TraeCode'],
+  traework: ['Trae Work', 'TraeWork', 'Trae SOLO', 'TraeSOLO'],
+  qoder: ['qoder-cn'],
+};
+// 「只给诊断看、**不参与自动发现**」的候选路径。
+//
+// 为什么单列一份：需求书 R15 还要求覆盖 Kimi 桌面版（Win/mac/Linux/鸿蒙 PC），但这几个变体的
+// 落盘格式本机无从查证（没装、也没有样本）。把它们塞进 candidateBases 的代价是**目录里随便一个
+// `sessions/` 子目录都会被 sniffBase 的兜底分支认成 atomcode**，于是自动发现把 kimi 注册成
+// atomcode、侧栏显示 0 条 —— 正好是这一版刚修掉的那个故障的另一个入口。
+// 所以：诊断里照常列出来（有人装了桌面版就能一眼看到路径与顶层结构，截图发回来补解析器），
+// 自动发现一律不碰。等真拿到样本、写了解析器，再把它挪进 NAME_ALIASES。
+//
+// 名单是按**社区/论坛里报过的落盘位置**列的（官网没写）：kimi-desktop 与 KimiDesktop 是同一个
+// Electron 目录的两种书写（大小写不一致的报道都有），kimi-work / kimi-webbridge 是主目录下那两个
+// 点目录，kimi-desktop-updater 是自动更新器 —— 更新器命中的概率低，但列上不花钱，
+// 万一会话日志落在它那儿，诊断里会直接标出来。
+// 注：`kimi-desktop` / `KimiDesktop` 这两个**不在**这里 —— 它们已经从「猜的路径」升级成
+// 「有明确锚点的真路径」（读它的 daimon-storage.json → shareDir → 内嵌 kimi-code home，见
+// kimiDesktopSessionsRoots）。剩下的三个仍旧只是「论坛里提过的落盘位置」，没有格式样本。
+const PROBE_ONLY_BASES = { kimi: ['kimi-work', 'kimi-webbridge', 'kimi-desktop-updater'] };
+// 把「若干名字 → 各平台约定目录」展开（candidateBases 与 probeBases 共用）
+//
+// 这里就是「四平台都能用」里**平台相关的那一半**，它按 `process.platform` 分支、不认具体 agent：
+//   win32            → ~/.<n>、%APPDATA%\<n>、%LOCALAPPDATA%\<n>（Electron 应用一般在这里）
+//   darwin           → ~/.<n>、~/Library/Application Support/<n>、~/.config/<n>
+//   linux / ohos / 其他 POSIX → ~/.<n>、$XDG_CONFIG_HOME(默认 ~/.config)/<n>、~/.local/share/<n>
+// 鸿蒙 PC 的 Node 不是 win32 也不是 darwin，会落到最后一个分支 —— 与 Linux 同一套 XDG 约定，
+// 这正是它该走的那套（真机要是报出别的 platform 值，在这里加一个分支即可，解析器不用动）。
+// 另一半（解析器本身）与平台无关：只认文件内容，不碰路径分隔符、不调平台专属 API。
+function basesFor(names) {
+  const bases = [];
+  for (const n of names) {
+    bases.push(path.join(HOME, '.' + n)); // 全平台通用约定
+    if (process.platform === 'win32') {
+      if (process.env.APPDATA) bases.push(path.join(process.env.APPDATA, n));       // 桌面版 Electron 走这里
+      if (process.env.LOCALAPPDATA) bases.push(path.join(process.env.LOCALAPPDATA, n));
+    } else if (process.platform === 'darwin') {
+      bases.push(path.join(HOME, 'Library', 'Application Support', n));
+      bases.push(path.join(HOME, '.config', n));
+    } else { // linux / ohos(HarmonyOS) / 其他 POSIX
+      bases.push(path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), n));
+      bases.push(path.join(HOME, '.local', 'share', n));
+    }
+  }
+  return bases;
+}
+function probeBases(name) {
+  const n = PROBE_ONLY_BASES[name];
+  return n ? basesFor(n) : [];
+}
+
+// ---------------- Kimi 桌面版的日志根（它内嵌了一份 kimi-code） ----------------
+// 桌面版的会话**不在** `%APPDATA%\kimi-desktop` 里 —— 那个目录只有 Electron 的缓存与自身配置。
+// 真正的会话在它自己挑的一个「数据根」下，结构是：
+//     <shareDir>/…/runtime/kimi-code/home/sessions/<slug>/<会话 id>/agents/main/wire.jsonl
+// 也就是一份**标准 kimi-code home**（同样带 session_index.jsonl、workspaces.json），
+// 所以解析器完全复用 scanKimi，一个新格式都不用写。
+//
+// shareDir 记在桌面版自己的 `daimon-storage.json` 里（`{"shareDir":"E:\\KimiData"}`），
+// 用户可以在设置里把它挪到别的盘 —— 本机就挪到了 E 盘，所以**不能写死路径**，必须读这个文件。
+//
+// 为什么不写死「daimon-share/daimon」那两层：那两层的名字是实现细节，可能随版本变；
+// 而 `runtime/kimi-code/home` 是它内嵌的 kimi-code 的固定布局。所以按「往下探两层、每层都试一下
+// <此处>/runtime/kimi-code/home」来找 —— 只探两层是刻意的：更深会走进 `app/daimon/node_modules`，
+// 那是几万次 readdir，而 discoverAgents 每次启动都要跑。
+const KIMI_DESKTOP_APPS = ['kimi-desktop', 'KimiDesktop'];
+function kimiDesktopShareDirs() {
+  const out = [];
+  for (const dir of basesFor(KIMI_DESKTOP_APPS)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(dir, 'daimon-storage.json'), 'utf8'));
+      if (j && typeof j.shareDir === 'string' && j.shareDir.trim()) out.push(j.shareDir.trim());
+    } catch {}   // 没装 / 老版本没这个文件 / 文件坏了 —— 都当没有
+  }
+  return [...new Set(out)];
+}
+function findKimiHomes(dir, depth, out) {
+  const sessions = path.join(dir, 'runtime', 'kimi-code', 'home', 'sessions');
+  if (isDir(sessions)) { out.push(sessions); return; }
+  if (depth >= 2) return;
+  let names; try { names = fs.readdirSync(dir); } catch { return; }
+  for (const n of names.slice(0, 60)) {
+    const p = path.join(dir, n);
+    if (isDir(p)) findKimiHomes(p, depth + 1, out);
+  }
+}
+function kimiDesktopSessionsRoots() {
+  const out = [];
+  for (const sd of kimiDesktopShareDirs()) findKimiHomes(sd, 0, out);
+  return [...new Set(out)];
+}
+function candidateBases(name) {
+  return [...new Set(basesFor([name, ...(NAME_ALIASES[name] || [])]))];
+}
+
+export function hasCodeartsLogs(logsDir) {
+  try { return fs.readdirSync(logsDir).some(n => /^CodeArts Agent-.*\.log$/i.test(n)); } catch { return false; }
+}
+
+// TraeCode / TraeWork 桌面版：<base>/logs/<启动时间戳>/window1/renderer.log
+// 判据：logs 目录下存在任意形如 YYYYMMDDTHHMMSS 的 timestamp 目录，且该目录下有 window1/renderer.log，
+//       并在 renderer.log 头 256KB 内扫到 `[ai-chat/v2]` 锚点（确认是 Trae 系的会话日志，不是 VS Code 等邻居）。
+//
+// 为什么读 256KB 而不是头 4KB：Trae 的 renderer.log 头部是 Electron 初始化日志
+// （[ThirdPartyToken]、[HubNet]、[external-modules] 等），第一条 `[ai-chat/v2]` 事件要等到
+// 第 1800 行左右（约 200KB）才出现。头 4KB 一条都扫不到，判据恒为 false → 自动发现静默失败。
+// 256KB 内若还没有，基本可认定这份 renderer.log 不是 Trae 的会话日志（只是同名文件）。
+//
+// 区分 tracecode 与 tracework **不靠这里**——sniffBase 根据 base 目录名（Trae CN vs Trae Work/SOLO）
+// 返回不同 kind；判据本身只回答「是不是 Trae 系的日志根」。
+//
+// 读盘量：最多枚举 5 个 timestamp 目录，每个最多读 256KB。
+export function hasTraeRendererLogs(logsDir) {
+  if (!isDir(logsDir)) return false;
+  let tsCount = 0;
+  let names; try { names = fs.readdirSync(logsDir); } catch { return false; }
+  for (const ts of names) {
+    if (tsCount++ > 5) break;
+    // timestamp 目录名形如 20260917T154413（YYYYMMDDTHHMMSS）—— 这是 Trae 启动时创建的目录
+    if (!/^\d{8}T\d{6}$/.test(ts)) continue;
+    const fp = path.join(logsDir, ts, 'window1', 'renderer.log');
+    try {
+      const st = fs.statSync(fp);
+      if (!st.isFile() || st.size === 0) continue;
+      const fd = fs.openSync(fp, 'r');
+      try {
+        const buf = Buffer.alloc(Math.min(262144, st.size));  // 256KB
+        const n = fs.readSync(fd, buf, 0, buf.length, 0);
+        const head = buf.toString('utf8', 0, n);
+        if (head.includes('[ai-chat/v2]')) return true;
+      } finally { fs.closeSync(fd); }
+    } catch {}
+  }
+  return false;
+}
+
+export function hasTraceFiles(tracesDir) {
+  try {
+    for (const d of fs.readdirSync(tracesDir)) {
+      const dd = path.join(tracesDir, d);
+      if (!isDir(dd)) continue;
+      try { if (fs.readdirSync(dd).some(n => n.startsWith('trace_') && n.endsWith('.json'))) return true; } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+// codex CLI: <base>/sessions/YYYY/MM/DD/rollout-<时间>-<uuid>.jsonl（按日期三层嵌套）
+export function hasCodexRollouts(dir, depth = 0) {
+  let names; try { names = fs.readdirSync(dir); } catch { return false; }
+  if (names.some(n => /^rollout-.*\.jsonl$/.test(n))) return true;
+  if (depth >= 3) return false;
+  for (const n of names) {
+    const p = path.join(dir, n);
+    if (isDir(p) && hasCodexRollouts(p, depth + 1)) return true;
+  }
+  return false;
+}
+
+export function hasClaudeJsonl(projectsDir) {
+  try {
+    for (const d of fs.readdirSync(projectsDir)) {
+      const dd = path.join(projectsDir, d);
+      if (!isDir(dd)) continue;
+      try { if (fs.readdirSync(dd).some(n => n.endsWith('.jsonl'))) return true; } catch {}
+    }
+  } catch {}
+  return false;
+}
+
+// buddy 型（codebuddy / workbuddy）与 claude 型同为 projects/<slug>/*.jsonl，靠记录判别：
+// claude 顶层是 {"type":"user"|"assistant"}（"message" 是嵌套对象），buddy 顶层是 {"type":"message","role":...}
+// 这是每个扫描周期都会跑的嗅探路径，读盘量必须小：最多看 3 个目录 × 2 个文件 × 头 16KB
+export function hasBuddyJsonl(projectsDir) {
+  try {
+    let dirs = 0;
+    for (const d of fs.readdirSync(projectsDir)) {
+      const dd = path.join(projectsDir, d);
+      if (!isDir(dd)) continue;
+      if (++dirs > 3) break;
+      let names; try { names = fs.readdirSync(dd).filter(n => n.endsWith('.jsonl')).slice(0, 2); } catch { continue; }
+      for (const n of names) {
+        try {
+          const head = fs.readFileSync(path.join(dd, n), 'utf8').slice(0, 16384);
+          for (const line of head.split('\n')) {
+            if (!line.includes('"type":"message"')) continue;
+            try { const j = JSON.parse(line); if (j.type === 'message' && (j.role === 'user' || j.role === 'assistant')) return true; } catch {}
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// gemini 型：<base>/tmp/<项目slug>/ 下每个会话一份 session-*.json，外加同目录的 logs.json 提示词流水。
+// 目录名是项目 slug（不是 hash），判据取「有会话文件」或「有 logs.json」都算——新版 CLI 只写后者
+export function hasGeminiSessions(tmpDir) {
+  let slugs = 0;
+  for (const d of listDirCached(tmpDir) || []) {
+    const dd = path.join(tmpDir, d);
+    if (!isDir(dd)) continue;
+    if (++slugs > 3) break;
+    const names = listDirCached(path.join(dd, 'chats'));
+    if (names && names.some(n => n.startsWith('session-') && n.endsWith('.jsonl'))) return true;
+    try { if (fs.statSync(path.join(dd, 'logs.json')).isFile()) return true; } catch {}
+  }
+  return false;
+}
+
+// cursor 型：<base>/projects/<项目slug>/agent-transcripts/<会话uuid>/<同名>.jsonl，每行一个 {role, message}。
+// 判据是**顶行没有 type**——这一条就把两个同构的邻居区分开了：claude 顶层 type=user/assistant、
+// buddy 顶层 type=message，cursor 顶层只有 role/message。读取量与 hasBuddyJsonl 同级（≤3 目录 × 头 16KB）
+//
+// 探测深度是**故意放宽**的：原来只看前 3 个 slug、每个 slug 只看第一个文件、每条文件只看**第一条**
+// 能解析的记录。三条都可能误判「这里不是 cursor」：
+//   · .cursor/projects 下并存两种项目目录 —— 真跑过 Agent 的（有 agent-transcripts/，只有它算数）
+//     和 Cursor 自己临时工作区的（只有 mcps/）。按字母序排在前面的常常是后者；
+//   · 第一个会话可能刚开、转录是空的或只有半行；
+//   · 首行是半行 JSON 时原来直接 break 整个文件，后面明明有正经记录也看不到。
+// 代价仍然有上限：最多 5 个项目 × 2 个会话 × 1 个文件 × 头 16KB。
+export function hasCursorTranscripts(projectsDir) {
+  try {
+    let slugs = 0;
+    for (const d of fs.readdirSync(projectsDir)) {
+      const at = path.join(projectsDir, d, 'agent-transcripts');
+      if (!isDir(at)) continue;
+      if (++slugs > 5) break;
+      // 每个项目最多试 2 份转录（枚举交给 cursorTranscriptFiles，与扫描共用同一套落法判定）
+      for (const { fp } of cursorTranscriptFiles(at).slice(0, 2)) {
+        try {
+          const head = fs.readFileSync(fp, 'utf8').slice(0, 16384);
+          for (const line of head.split('\n').slice(0, 8)) {   // 头 8 行里有一条像样的记录就够（原来只试 1 行）
+            const t = line.trim();
+            if (!t || !t.includes('"role"')) continue;
+            let j; try { j = JSON.parse(t); } catch { continue; }   // 半行/截断行：跳过继续，别放弃整个文件
+            if (!j || j.type) continue;                             // 有顶层 type ⇒ 不是 cursor（claude/buddy 都有）
+            if (j.role !== 'user' && j.role !== 'assistant') continue;
+            // message 既可能是 {content:[…]}，也可能是纯字符串 —— cursorText() 两种都认，
+            // 判据这边必须同样两种都认，否则会出现「解析器读得出来、探测却说不认识」的自相矛盾
+            if (typeof j.message === 'string' || (j.message && Array.isArray(j.message.content))) return true;
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// Kimi 的会话落盘（两个变体，wire.jsonl 事件流格式相同，只是摆法差一层）：
+//   kimi-code CLI : ~/.kimi-code/sessions/<workdir slug>/session_<uuid>/agents/main/wire.jsonl
+//   Kimi CLI      : ~/.kimi/sessions/<md5(workdir)>/<uuid>/wire.jsonl        （直接躺在会话目录里）
+// 两个都可能在会话里挂子 agent 目录（agents/<agent-id>/、subagents/<agent-id>/），同样各有一份
+// wire.jsonl —— 那些也算数（否则子 agent 那一轮的 token 就丢了），所以判据按「会话目录里任意深度
+// ≤2 处存在 wire.jsonl」写，而不是写死 `agents/main`。
+//
+// 为什么不能只看路径、还要验一下文件头：`<x>/<y>/wire.jsonl` 这个形状并非 kimi 专属，
+// atomcode 的 sessions/<hash>/ 里同样可能出现同名文件（扫描器是按目录走的，误认成 kimi 会让
+// 整个 atomcode 目录一条都扫不出来）。所以两手都用：
+//   · 结构 —— 会话目录下 ≤2 层内找到 wire.jsonl；
+//   · 内容 —— 只读**头 512 字节**，要求第一行是 {"type":"metadata","protocol_version":…}。
+//     只读头 512 字节是因为这一行**必然在最前且很短**（本机实测 94 字节），
+//     与下面那段踩坑正好相反：以前的判据去读头 8KB 找 turn.prompt，而第 2 行是 20KB 的 systemPrompt，
+//     8KB 里一行有效事件都没有，判据恒为 false → sniffBase 落到 atomcode 兜底 → 自动发现把 kimi
+//     认成 atomcode、扫出 0 条。
+//
+//   那个错的隐蔽之处在于**升级过的机器上完全看不出来**：本机配置里那条 kimi 是历史手动项
+//   kimi-code 迁移过来的（迁移时直接把 kind 写成 kimi），它一直有 59 条数据，看着一切正常；
+//   只有干净环境（新同事、或用户删掉 kimi 条目后让自动发现重新接管）才会暴露成「装得好好的 kimi，
+//   侧栏里 0 条」。所以断言别信本机，要信隔离 profile（见根目录 r15-kimi-test.mjs）。
+//
+// 上限 200 个 session：这是每个扫描周期都会走的嗅探路径，不能让一个畸形目录把它拖住。
+const WIRE_RELS = [['agents', 'main', 'wire.jsonl'], ['wire.jsonl'], ['subagents', 'main', 'wire.jsonl']];
+export function isKimiWire(fp) {
+  if (!fs.existsSync(fp)) return false;
+  try {
+    let fd; try { fd = fs.openSync(fp, 'r'); } catch { return false; }
+    try {
+      const buf = Buffer.alloc(512);
+      const n = fs.readSync(fd, buf, 0, 512, 0);
+      if (n <= 0) return false;
+      const first = buf.toString('utf8', 0, n);
+      // 头一行就是 metadata：不去 find('turn.prompt')，那一行可能在 20KB 之外（见上）
+      return /^\{[^\n]*"type"\s*:\s*"metadata"/.test(first) && first.includes('"protocol_version"');
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+// 会话目录 -> 那一份 wire.jsonl 的绝对路径（找不到返回 null）。子目录只探一层：agents/<id>/、subagents/<id>/
+export function kimiWireIn(sessDir) {
+  for (const rel of WIRE_RELS) {
+    const fp = path.join(sessDir, ...rel);
+    if (isKimiWire(fp)) return fp;
+  }
+  try {
+    for (const sub of listDirCached(sessDir) || []) {
+      if (sub !== 'agents' && sub !== 'subagents') continue;
+      const sd = path.join(sessDir, sub);
+      if (!isDir(sd)) continue;
+      for (const id of (listDirCached(sd) || []).slice(0, 8)) {
+        const fp = path.join(sd, id, 'wire.jsonl');
+        if (isKimiWire(fp)) return fp;
+      }
+    }
+  } catch {}
+  return null;
+}
+// 一个 sessions 根目录下的全部 (会话目录, wire.jsonl)：扫描与嗅探共用，避免两处各写一遍摆法
+export function kimiWires(base) {
+  const out = [];
+  for (const slug of listDirCached(base) || []) {
+    const slugDir = path.join(base, slug);
+    if (!isDir(slugDir)) continue;
+    for (const sess of listDirCached(slugDir) || []) {
+      const sessDir = path.join(slugDir, sess);
+      if (!isDir(sessDir)) continue;
+      const fp = kimiWireIn(sessDir);
+      if (fp) out.push({ sessDir, fp });
+    }
+  }
+  return out;
+}
+export function hasKimiSessions(base) {
+  if (!isDir(base)) return false;
+  let checked = 0;
+  try {
+    for (const slug of (listDirCached(base) || []).slice(0, 60)) {
+      const slugDir = path.join(base, slug);
+      if (!isDir(slugDir)) continue;
+      for (const sess of (listDirCached(slugDir) || []).slice(0, 40)) {
+        if (++checked > 200) return false;
+        if (kimiWireIn(path.join(slugDir, sess))) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// ---------------- dsh（DeepSeek Harness） ----------------
+// 落盘：~/.dsh/sessions/<项目 slug（形如 --F-centos-next-admin--）>/session-<uuid>/session.v3.jsonl.zstd
+//   （同级的 settings.yaml / profiles/ / storages/ 都不是会话正文）
+//
+// 摆法与 atomcode 只差在第二层：atomcode 是 sessions/<hash>/<文件>.jsonl，dsh 是
+// sessions/<slug>/<会话目录>/<文件>.zstd。所以光靠「sessions 下是目录」这个兜底判据，
+// dsh 会被认成 atomcode，而 atomcode 的解析器一个文件都匹配不到 → 侧栏 0 条、且完全静默
+// （这正是 kimi 当初的处境，见 sniffBase 里那段）。判据因此必须排在兜底前面。
+//
+// 一个会话目录里**可能同时躺着两份**：session.v3.jsonl.zstd（当前格式）与 session.jsonl.zstd
+// （格式迁移前的残留，实测只有会话头 + 几条配置事件、没有轮次）。两个都在时以 .v3 为准。
+const DSH_SESSION_FILES = ['session.v3.jsonl.zstd', 'session.jsonl.zstd'];
+
+export function dshSessionFile(sessDir) {
+  for (const n of DSH_SESSION_FILES) {
+    const fp = path.join(sessDir, n);
+    try { if (fs.statSync(fp).isFile()) return fp; } catch {}
+  }
+  return null;
+}
+
+// 判据**只看有没有 .zstd 会话文件、不解压**：sniffBase 每轮扫描都要跑，解压太贵。
+// 代价是老 Node（< 22.15，没有 zlib.zstdDecompressSync）上仍会把它认成 dsh、却扫不出条目 ——
+// 那种机器由诊断直说原因（见 diagnose 里的 dsh 分支），而不是静默变成 0 条。
+export function hasDshSessions(base) {
+  if (!isDir(base)) return false;
+  let checked = 0;
+  try {
+    for (const slug of (listDirCached(base) || []).slice(0, 60)) {
+      const slugDir = path.join(base, slug);
+      if (!isDir(slugDir)) continue;
+      for (const sess of (listDirCached(slugDir) || []).slice(0, 40)) {
+        if (++checked > 200) return false;
+        if (dshSessionFile(path.join(slugDir, sess))) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// ---------------- zcode（~/.zcode/cli/db/db.sqlite，WAL 模式的 SQLite 库） ----------------
+// ZCode 的会话**不在工作区里**（workspace 下没有 claude 那样的 jsonl 转录），而是集中写在用户目录的
+// 一个 SQLite 库里：session / message / part / session_input / tool_usage / model_usage / turn_usage。
+// 这正是「聊了几轮、手动添加却检测不到日志」的根因 —— 扫文件树的嗅探永远看不到数据库里的数据。
+//
+// 判据是**内容**（sqlite_master 里有没有 session+message+part 三张核心表），不是文件名：
+// 叫 db.sqlite 的文件遍地都是，内容不符一律不认，免得把别的工具的库接进来。
+// 只读打开、查完即关；库被锁/损坏/不是 sqlite 一律返回 null（下一轮扫描再试，不报错不崩溃）。
+// 嗅探路径每轮扫描都会走，这里只开一次库、查一张 sqlite_master，开销与读一个小文件同级。
+// node:sqlite 加载器在 shared.mjs（cursor / zcode / discovery 共用同一份实例）。
+export function zcodeDbVerify(fp) {
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    return names.has('session') && names.has('message') && names.has('part');
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+
+// 手工添加可能填：db.sqlite 文件本身 / db 目录 / cli 目录 / .zcode 基目录 —— 四种都认。
+// 返回命中的**数据库文件路径**（sessions 字段存文件路径，不是目录），认不出返回 null。
+export function zcodeDbFile(base) {
+  if (!base) return null;
+  try {
+    if (fs.statSync(base).isFile()) return zcodeDbVerify(base) ? base : null;
+  } catch { return null; }
+  for (const rel of ['db.sqlite', path.join('db', 'db.sqlite'), path.join('cli', 'db', 'db.sqlite')]) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && zcodeDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+
+// ---------------- traedb（Trae CN / Trae Work 的 SQLCipher 会话库，见 parsers/traedb.mjs） ----------------
+// 路径：<产品根>/ModularData/ai-agent/database.db。**判据只能是「路径 + 文件特征」**：
+// 库是 SQLCipher 加密的（头 16 字节是随机 salt，不是 'SQLite format 3\0'），拿 sqlite 去开必然失败 ——
+// zcode 那种「查 sqlite_master 认表」的内容判据在这里用不了；而解密需要密钥，嗅探每轮都跑、不能配密钥。
+// 所以：路径组合命中 + 不是明文 sqlite + 有起码的体量，就认。认错的风险被路径本身兜住
+// （ModularData/ai-agent/database.db 这个组合是 Trae 专属的，别的产品不这么摆）。
+// 文件特征只挡一种误接：用户手工指定时指到一份**明文** sqlite（database.db 这个名字太普通）——
+// 那种库不是这个解析器该读的源（下游解密一定读不出），宁可在这里不认。
+function traeDbVerify(fp) {
+  try {
+    const st = fs.statSync(fp);
+    if (!st.isFile() || st.size < 1024) return false;
+    const fd = fs.openSync(fp, 'r');
+    try {
+      const head = Buffer.alloc(16);
+      const n = fs.readSync(fd, head, 0, 16, 0);
+      return n === 16 && head.toString('latin1') !== 'SQLite format 3\0';
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+// 手工添加可能填：database.db 文件本身 / ai-agent 目录 / ModularData 目录 / 产品根目录 —— 都认。
+// 返回命中的**数据库文件路径**（sessions 字段存文件路径，与 zcode 同款）。
+export function traeDbFile(base) {
+  if (!base) return null;
+  try {
+    const st = fs.statSync(base);
+    if (st.isFile()) return /^database\.db$/i.test(path.basename(base)) && traeDbVerify(base) ? base : null;
+  } catch { return null; }
+  for (const rel of ['database.db', path.join('ai-agent', 'database.db'), path.join('ModularData', 'ai-agent', 'database.db')]) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && traeDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+// db 读不出来（没配密钥 / 密钥不对 / Trae 正在写库）时回退 renderer.log 需要的两样东西：
+//   traeLogKindOf —— 这个产品该用哪个日志解析器（Trae Work / SOLO → tracework，其余 → tracecode）
+//   traeLogsFromDb —— logs 根目录在哪（沿 database.db 往上找 <产品根>/logs）
+// 判据与 sniffBase 的日志分支、candidateBases 的别名表保持同一套（目录名带 work/solo 就是 TraeWork）。
+export function traeLogKindOf(dbPath) {
+  let d = path.dirname(dbPath);
+  for (let i = 0; i < 4; i++) {
+    const bn = path.basename(d).toLowerCase();
+    if (bn.startsWith('trae')) return (bn.includes('work') || bn.includes('solo')) ? 'tracework' : 'tracecode';
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return 'tracecode';   // 认不出产品根（数据被挪到自定义路径）时按主产品 Trae CN 兜底
+}
+export function traeLogsFromDb(dbPath) {
+  let d = path.dirname(dbPath);
+  for (let i = 0; i < 4; i++) {
+    const l = path.join(d, 'logs');
+    if (isDir(l) && hasTraeRendererLogs(l)) return l;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return null;
+}
+
+
+//   buddy 型:  同上目录结构，但记录格式不同（codebuddy / workbuddy）
+//   codearts 型: <base>/User/logs/CodeArts Agent-*.log（sessions 字段存 logs 目录）
+//   gemini 型:  <base>/tmp/<项目slug>/{chats/session-*.json, logs.json}（sessions 字段存 tmp 目录）
+//   cursor 型:  <base>/projects/<项目slug>/agent-transcripts/<会话uuid>/<同名>.jsonl（sessions 字段存 projects 目录）
+//   zcode 型:   <base>/cli/db/db.sqlite（sessions 字段存**数据库文件本身**，不是目录——
+//               手工添加时填 db.sqlite 文件 / db 目录 / cli 目录 / .zcode 基目录都认）
+//   traedb 型:  <base>/ModularData/ai-agent/database.db（同上，sessions 存数据库文件本身；
+//               手工添加时填 database.db 文件 / ai-agent 目录 / ModularData 目录 / 产品根目录都认）
+export function sniffBase(base) {
+  // zcode 是**文件型**源头，必须在 isDir 兜底之前判断：手工添加直接填 db.sqlite 的路径时，
+  // base 是个文件，进不了下面任何一个 isDir 分支
+  const zf = zcodeDbFile(base);
+  if (zf) return { kind: 'zcode', sessions: zf, traces: null };
+  // traedb 同理是文件型（sessions 存 database.db 的路径），也必须在 isDir 兜底之前
+  const tf = traeDbFile(base);
+  if (tf) return { kind: 'traedb', sessions: tf, traces: null };
+  if (!isDir(base)) return null;
+  // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
+  // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、
+  // traces/ 等子目录，但有 ModularData/、logs/、User/ 等，落到 atomcode 兜底会变成 0 条且静默。
+  // 区分 kind 靠 base 目录名（Trae CN → tracecode；Trae Work / SOLO → tracework）：
+  //   装在同一台机器上的两个产品会被自动发现分别注册（不同 name、不同 kind、不同 sessions 路径）。
+  // 这条分支只伺候**库不在**的机器（老版本 Trae / 库被删）或密钥读不出来的回退：库在时上面那条
+  // traedb 已经接走了 —— 回退由主文件按 traeLogKindOf/traeLogsFromDb 指路，不靠这里。⚠️
+  const traeLogs = path.join(base, 'logs');
+  if (isDir(traeLogs) && hasTraeRendererLogs(traeLogs)) {
+    const bn = path.basename(base).toLowerCase();
+    if (bn.includes('work') || bn.includes('solo')) {
+      return { kind: 'tracework', sessions: traeLogs, traces: null };
+    }
+    return { kind: 'tracecode', sessions: traeLogs, traces: null };
+  }
+  const sessions = path.join(base, 'sessions');
+  const traces = path.join(base, 'traces');
+  const projects = path.join(base, 'projects');
+  const caLogs = path.join(base, 'User', 'logs');
+  if (isDir(caLogs) && hasCodeartsLogs(caLogs)) return { kind: 'codearts', sessions: caLogs, traces: null };
+  const geminiTmp = path.join(base, 'tmp');
+  if (isDir(geminiTmp) && hasGeminiSessions(geminiTmp)) return { kind: 'gemini', sessions: geminiTmp, traces: null };
+  // cursor 必须排在 hasClaudeJsonl 前面：那个判据只看「slug 目录里有没有 .jsonl」，不认内容
+  if (isDir(projects) && hasCursorTranscripts(projects)) return { kind: 'cursor', sessions: projects, traces: null };
+  // buddy 先于 trace：这类目录（codebuddy/workbuddy）同时有 traces，但 traces 只是空壳，projects 才是正文
+  if (isDir(projects) && hasBuddyJsonl(projects)) return { kind: 'buddyjsonl', sessions: projects, traces: null };
+  if (isDir(traces) && hasTraceFiles(traces)) return { kind: 'trace', sessions: isDir(sessions) ? sessions : null, traces };
+  if (isDir(projects) && hasClaudeJsonl(projects)) return { kind: 'claude', sessions: projects, traces: null };
+  if (isDir(sessions) && hasCodexRollouts(sessions)) return { kind: 'codex', sessions, traces: null };
+  // kimi：判据是 wire.jsonl 的事件结构，必须排在 atomcode 兜底（isDir(sessions) 就认）前面
+  if (isDir(sessions) && hasKimiSessions(sessions)) return { kind: 'kimi', sessions, traces: null };
+  // dsh：同理必须排在兜底前面 —— 它的 sessions/<slug>/<会话目录>/ 这个摆法会被 atomcode 兜底接走，
+  // 而 atomcode 找的是 <hash>/<文件>.jsonl|.meta，对 dsh 一个都匹配不到 → 0 条且静默
+  if (isDir(sessions) && hasDshSessions(sessions)) return { kind: 'dsh', sessions, traces: null };
+  if (isDir(sessions)) return { kind: 'atomcode', sessions, traces: null };
+  // 直接给的就是 projects 目录（或形如 projects 的目录：<slug>/*.jsonl）
+  if (hasBuddyJsonl(base)) return { kind: 'buddyjsonl', sessions: base, traces: null };
+  if (hasCursorTranscripts(base)) return { kind: 'cursor', sessions: base, traces: null }; // 同样要抢在 hasClaudeJsonl 前
+  if (hasClaudeJsonl(base)) return { kind: 'claude', sessions: base, traces: null };
+  if (path.basename(base).toLowerCase() === 'projects') return { kind: 'claude', sessions: base, traces: null };
+  // 用户手工添加时很可能**直接填 sessions 目录**（本机那条历史配置就是这么填的）。
+  // 这一支同样要抢在 atomcode 前面，否则手工加 dsh 会静默变成 0 条 —— 与 kimi 踩过的坑同源。
+  if (path.basename(base).toLowerCase() === 'sessions' && hasDshSessions(base)) return { kind: 'dsh', sessions: base, traces: null };
+  if (path.basename(base).toLowerCase() === 'sessions') return { kind: 'atomcode', sessions: base, traces: null };
+  if (path.basename(base).toLowerCase() === 'logs' && hasCodeartsLogs(base)) return { kind: 'codearts', sessions: base, traces: null };
+  return null;
+}
+
+export { candidateBases, probeBases, kimiDesktopSessionsRoots, basesFor };

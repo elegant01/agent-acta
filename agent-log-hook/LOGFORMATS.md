@@ -1,0 +1,300 @@
+# AgentLog —— 支持的日志格式与解析边界
+
+本文件收录各 agent 日志格式的字段口径、解析边界与踩坑记录（拆自主 README 的「支持的日志格式」章节）。
+主 README 保留速查与使用说明。
+
+## 格式总览
+
+| agent | 日志位置 | 结构 | 粒度 | 耗时 | token |
+|---|---|---|---|---|---|
+| atomcode | `~/.atomcode/sessions` | `<hash>/<uuid>.meta` + `.jsonl` | 轮；**开了 datalog 就能下钻到每次调用** | ✅ 轮级 | ✅ 轮级汇总；datalog 给逐次真实账 |
+| claude | `~/.claude/projects/<slug>/*.jsonl` | 每消息一行 | 轮（按 user 消息聚合） | ⚠️ 相邻时间戳推算 | ✅ 逐请求累加 |
+| codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | 事件流（**用户输入有两种落点**，见下） | 轮（task_started 分界） | ✅ 时间戳差值 | ✅ 逐次调用 |
+| codearts | `%APPDATA%/codearts-agent/User/logs` | 文本日志 | 轮 | ✅ | ✅ |
+| codebuddy / workbuddy | `~/.codebuddy/projects`、`~/.workbuddy/projects` | `<slug>/<会话 id>.jsonl`，每事件一行 | 轮（按 user 消息聚合） | ✅ 轮级 `durationMs` | ✅ 逐次调用累加（含缓存） |
+| gemini | `~/.gemini/tmp/<项目 slug>/` | `chats/session-*.jsonl`（会话正文，**新版 CLI 的行式格式**）+ `logs.json`（提示词流水，兜底） | 轮（按 user 消息聚合） | ✅ 时间戳差值 | ✅ 会话文件里有；仅剩 logs.json 的老会话没有 |
+| cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ✅ 新版取 `<timestamp>`；老版退回转录文件的 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
+| kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
+| dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
+| trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
+| zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
+| tracecode / traework | `%APPDATA%\Trae CN\logs\<启动时间戳>\window1\renderer.log`（TraeWork 走 `%APPDATA%\Trae Work\` 或 `%APPDATA%\Trae SOLO\`） | 文本日志（每行一条 `[ai-chat/v2] [Handler] message {json}`） | 轮（每个 `MetadataHandler received metadata` 开一轮，与 claude/codex 同款） | ⚠️ `chat_start_time` 与 `DoneHandler` 行时间戳的差值 | ❌ **renderer.log 不含 token 用量**（`fee_usage` 恒为 null，计费在后端）；calls 固定 1（每轮一次 LLM 调用，无独立 token_count 事件）。**R23 起是回退源**：SQLCipher 库读不出来时才用它（见下方 traedb 一节） |
+| traedb（Trae CN / Trae Work 的 SQLCipher 库） | `<产品根>\ModularData\ai-agent\database.db`（**SQLCipher 4.x 加密**的 SQLite 库；产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`） | `chat_session` / `chat_turn`（一轮一行）/ `chat_message_general`·`chat_message_task`·`chat_message_chat`（正文）/ `server_history_info`（逐次调用）/ `project` / `fts_session_title` | 轮（`chat_turn` 一行 = 一轮） | ✅ 轮起止取 `turn.context` 的 chat 时间；工具逐个取 `plan_item.timing` 的真实耗时 | ✅ `server_history_info` 的 `exact_*` 精确用量（逐次求和）；上下文占用与窗口分母都有（`prompt_max_tokens`）。**需要 `traeKey`**（见下），没配时回退 renderer.log |
+
+## zcode（ZCode CLI）
+
+> **会话不在工作区里。** ZCode 不像 claude 那样在 workspace 写逐行 jsonl —— 所有会话集中写在
+> **用户级** SQLite 库 `~/.zcode/cli/db/db.sqlite`（WAL 模式，旁边常有 `db.sqlite-wal` / `db.sqlite-shm`）。
+> 症状是「聊了几轮、手动添加 agent 却检测不到日志」：扫目录树的嗅探永远看不到库里的数据。
+> 1.8.4 起接入，认的就是这个库本身（`sniffBase` 接受 db.sqlite 文件 / db 目录 / cli 目录 / `~/.zcode` 基目录四种填法）。
+>
+> **只读纪律**：一律 `{readOnly:true}` 打开（`node:sqlite`，与 cursor 的 `state.vscdb` 共用加载器），
+> 查完即关，绝不执行任何写操作。库被独占锁定 / 损坏 / schema 变了 → 保留上一轮读到的数据，
+> 原因写进「环境诊断」（`zcodeScanErr`），不崩不误报。
+>
+> **增量**：SQLite 没有字节偏移语义，且 WAL 模式下新数据先落在 `db.sqlite-wal`（库文件本身的 mtime 不动），
+> 所以签名 = **db 与 wal 两个文件的 {mtime,size} 四元组**，变了才整份重解析。库很小（本机 <1MB），
+> 与 gemini/dsh 同属「整份重解析 + 签名跳过」一路 —— zcode 不在 `OFF_KINDS` 里，也不需要 `PARSER_REV`。
+>
+> **切轮与关联**（本机实测 schema）：
+> - 一个 `role=user` 的 message 开一轮，其后 assistant 归这一轮；`turn_usage.user_message_id` 正好是同一个键。
+> - 首个 user 之前的 assistant 序章消息、以及「只挂 timeline/reasoning 标记、没有任何内容」的轮**不灌条目**
+>   （真库每个会话都有一条这种序章，留着就是全空卡片）。
+> - 轮级 token/耗时/状态以 `turn_usage` 为准；缺行（老版本/中断）回退到 `model_usage` 求和。
+>   `tout` 含 `reasoning_tokens`，`tcache` = cache_read + cache_creation。
+> - 工具：part `type=tool` 给入参/返回（`state.input`/`state.output`），`tool_usage` 给真实耗时/退出码/错误，
+>   靠 `tool_call_id ↔ callID` 配对；只有指标没有 part 的（或反之）都各自保留。
+> - 逐次 LLM 明细：`model_usage` 每行一次调用，`assistant_message_id` 指回那条 message，
+>   它的 text parts 就是「本次输出」。
+> - 用户输入兜底：user message 没有 text part 时取 `session_input` 的 `payload.text`
+>   或 `payload.conversationInputIntent.text`（靠 `promoted_message_id` 关联）。
+> - 子 agent 会话（`session.parent_id` 非空）独立成行，标题带 `⤷ ` 前缀，不并入父会话（不重复计 token）。
+>
+> **逐事件时间线**（`EVENT_AGENTS` 第二个成员）：`model_usage.started_at/first_token_at/completed_at`
+> 直接给 TTFT 与流式解码段，`tool_usage.started_at/completed_at/duration_ms` 给工具起止 ——
+> 不需要像 dsh 那样从流式 chunk 推。失败调用没有 `first_token_at`，画占位（同 dsh 约定）。
+>
+> **非文本 part**：`step-finish`（带这步的 token 账，压成一行 JSON）、`reasoning`（只留长度锚点，
+> 正文可能是整段思考且 metadata 常带签名 junk）、`timeline`（模型切换等）、**未知类型与损坏 JSON**
+> 一律进详情的「其他事件」块（结构化 JSON，截到 2000 字）——未知内容不静默丢弃。
+> `step-start` 是纯顺序占位（`{"type":"step-start"}`），只转成时间线的 step 事件，不进 others。
+>
+> **时间字段**一律是 Unix epoch 毫秒（`time_created` / `started_at` 等），为空按 0 处理、排序退回
+> `sequence`（解析侧另有防御：sequence 非数字时退回 time_created）。
+> 上下文窗口容量源头没有 → 卡片只显示占用（ctxUsed），不画进度条（同 cursor 缺分母的处理）。
+> `cli/log/*.jsonl` 与 `cli/rollout/*.jsonl` 是运维流水与模型 IO 副本，**不接**（主源是库）。
+
+## traedb（Trae CN / Trae Work 的 SQLCipher 会话库）
+
+> **Trae 的完整会话数据不在 renderer.log 里，在 SQLCipher 加密的 SQLite 库里**：
+> `<产品根>\ModularData\ai-agent\database.db`（产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`）。
+> renderer.log 只有事件骨架（谁提问、调了什么工具、结束状态）——**没有 token、没有 AI 正文、
+> 没有逐次调用**；这张库什么都有：逐轮精确的 prompt/completion/cache 用量（`server_history_info.extra_info`
+> 的 `exact_*`）、工具调用的入参与返回（`chat_message_task` 的 plan_item JSON）、每轮用户输入与最终回答、
+> 项目路径、会话标题。差异不是「多一点少一点」，是「整张卡片从空的变成满的」。
+>
+> **密钥与回退**：库密钥是 raw-key 模式的 32 字节（64 位十六进制），配置在 agent 的 `traeKey` 字段
+> （抓取办法见 README「Trae 的 SQLCipher 库」一节）。**没配 / 配错 / 库正在被重写** → 自动回退
+> renderer.log 骨架解析（同一个 agent 名下接着用，不另起 agent、不换 kind 名），诊断页写明回退原因；
+> 库能读时反过来清掉日志侧的旧条目 —— 两套源**永不同时在线**（同时在线就是每轮两张重复卡片）。
+> 老配置（kind 还是 tracecode/tracework）在库里就认到 database.db 时自动迁移成 traedb。
+>
+> **SQLCipher 解密**（纯 JS 零依赖，`parsers/traedb.mjs`）：页 4096 字节，page1 头 16 字节 salt 明文、
+> 其余整页 AES-256-CBC；尾 80 字节 = IV(16) + HMAC-SHA512(64)，HMAC 覆盖密文+IV+页号。参数有一张小矩阵
+> （kdf sha512/256/1 × fast_iter 2/1 × hmac 算法 × 页号端序 × 页大小），用 page1+page2 双页 HMAC 探测
+> 真命中的那一组（本机 4.5.7 落在 sha512/2/sha512/LE·u32/4096；别的版本不写死、逐次探测）。
+> **只读纪律**：读的是内存副本，解密结果写进 temp 临时文件、查完即删（含 node:sqlite 产生的
+> -shm/-wal 副产物），真实库一个字节不碰。WAL 一并重放（帧头大端；盐对不上的陈旧帧、最后一个提交帧
+> 之后的尾帧都跳过）。
+>
+> **增量**：签名 = db 与 `-wal` 两个文件的 {mtime,size} 四元组（WAL 模式下新数据先落 wal、库文件
+> mtime 不动），变了才整份重解密（几十毫秒量级）。traedb **不在 `OFF_KINDS`**：每次启动重解密重建，
+> 不需要 `PARSER_REV`。
+>
+> **切轮与字段口径**（对照真实库逐项验证）：
+> - `chat_turn` 一行 = 一轮；`reply_to_message_id` = 用户消息、`response_message_id` = 助手消息；
+>   状态取 `turn_status`（`in_progress`=进行中、`canceled`=打断，其余非 `completed` 值按失败）。
+> - 用户输入：`chat_message_general.content` 的 text 块（图片块记 `[图片]`）。
+> - 助手正文按 response 消息的 `message_type` 三种落点：`task` → plan_item 里
+>   `tool_call_info.name='finish'` 的 `params.summary`（没有 finish —— 未跑完/被取消 —— 取最后一条 thought）；
+>   `chat` → `content.content`（2025 老会话）；`general` → 同用户输入格式。
+> - 工具 = task JSON 的 plan_item（`name≠finish`）：入参 `params`、返回 `result`、耗时取
+>   `timing.tool_call_started_at_ms/finished_at_ms`（老库没有 timing → dur=0）。`finish` 不是工具，它的正文是回答。
+> - token 以 `server_history_info` 里 `session_id == 该轮 reply_to_message_id` 且 `source='llm_default'`
+>   的行为准（一次 LLM 调用一行，`extra_info.exact_*` 精确用量）：轮级 = 逐次求和，
+>   `tin = Σ(prompt−cache_read)`（cache 单列进 `tcache`，与 claude 同口径），`ctxUsed` = 最后一次调用的
+>   prompt 全量（含 cache，同 claude/kimi）；**2025 老会话没有这些行**（源头就没记）→ 回退
+>   `turn.context.token_usage` 的轮级汇总，再没有才恒 0，详情页用 `callsNote` 说明是哪种。
+> - 模型名取 `config_name`（与 server_history_info 同源、跨来源去重才干净），大小写不敏感去重。
+> - 上下文窗口分母取 `user_message_context.model_info.prompt_max_tokens`（源头自己的上限）。
+> - 项目：`project` 表（`chat_session.project_id` → `absolute_path`）；查不到回退 turn.context 的
+>   `workspace_folders` / `references`；都没有才 `(Trae)`。标题：`fts_session_title` → `chat_session.session_title`。
+> - 全空的轮（user/assistant/tools/错误信息全无）、`deleted_at` 置位的会话与轮都不灌条目。
+>
+> **逐事件时间线**（`EVENT_AGENTS` 第三个成员）：user 开轮 → 逐次 llm（时间点取 `created_at`，
+> dur=0 —— 源头没有流式分段，与 dsh/zcode 的 ttft/dur 拆分不同）→ 工具 call/result（`timing` 真实起止，
+> result.dur = 该次工具耗时）→ end 收轮。与其他 agent 同 schema（call/result 的 `i` 指 tools[] 下标）。
+>
+> **密钥轮换**：Trae 自己开库就是用这把钥匙 —— 运行中的进程内存里能找到 `PRAGMA key = "x'…'"`
+> 字符串（随包抓取工具 `tools/grab-trae-key.ps1`：提权扫一次内存，原理见 README「Trae 的 SQLCipher 库」）。
+> Trae 大版本升级 / 库重建后密钥可能换，症状是诊断页
+> 从「已接入」变成「已回退 tracecode 日志解析：密钥不对」，按 README 的步骤重抓一次即可。
+
+## dsh（DeepSeek Harness）
+
+> **dsh 的 `.zstd` 不是「一个 zstd 文件」**：dsh 每落一次盘就**追加一帧**，一个会话几十帧
+> （本机实测 11~76 帧）。而 Node 的 `zlib.zstdDecompressSync` / `createZstdDecompress`
+> **只解第一帧就停** —— 不报错、不继续、也不告诉你后面还有，偏偏第一帧就是那条会话头
+> （解出来 202 字节、1 行）。所以「把文件解压开」得到的是 1 行、0 轮，看上去和「没有数据」一模一样。
+> 服务里是**按 magic 逐帧解**的（见 `dshDecode`）；zstd 帧头里不写本帧的压缩长度，这也是它没法像
+> 别的 agent 那样按字节偏移续读、只能整份重解析的原因。
+> 另：正在写入的那一帧会解压失败，**跳过**即可（下一轮扫描它写完了自然会被解出来），
+> 不要因此把整个会话判成坏的。
+>
+> **dsh 要 Node 22.15+**：`zstdDecompressSync` 是那时才有的。更老的 Node 上 dsh 仍会被**认出来**
+> （目录、格式都判对），但扫不出条目 —— 这时「环境诊断」里会直接写清是 Node 版本的问题，
+> 而不是笼统的「格式细节对不上」。`package.json` 的 `engines.node` 保持 `>=22.5`：
+> 对别的 agent 来说 22.5 完全够用，没必要为了 dsh 把整包的门槛抬上去。
+>
+> **dsh 的「N 次 LLM」怎么数的**：一次**已结算**的模型调用算一次，包括没拿到回复的那些
+> （`assistant/attempt`：报错 / 被中断）。不这么算的话，一轮全是失败时卡片会显示「0 次调用 + token 全 0」，
+> 看着像解析器没接上，而实际上确实调了、只是都失败了 —— 那种轮的状态是 error，详情里会带上源头的报错原文。
+
+## cursor
+
+> **cursor 的时间**：新版转录每条 user 消息里带 `<timestamp>…(UTC±N)</timestamp>`，**按它取每轮的真实时间**
+> （时区偏移自己拆，不交给 `Date.parse` —— 它一律按本机时区解释）；老版本没这个块，
+> 只能退回「整段会话共用文件 mtime」，那种会话里所有轮的时间会一模一样。
+> 另外新版每轮末尾有 `{"type":"turn_ended","status":…}`，非 `success` 会把该轮标成 error。
+
+> **耗时（dur）恒为 0**：源里只在**少数**消息上零星记了 `startedAtMs`/`completedAtMs`
+> （382 个气泡里只有 150/117 个），`turnDurationMs` 更少（19 个，且不在用户气泡上）——
+> 按轮对齐不可靠。用下一轮的开始时间顶上则会把挂机时间算进去，所以宁可留 0。
+
+> **cursor 的模型名与上下文占用从哪来？** 转录文件里**没有**这两个字段（实测只有 `role` + `text`），
+> 记着它的是 Cursor IDE 自己的会话库 `state.vscdb`（SQLite，表 `cursorDiskKV`）：
+>
+> | 键 | 字段 | 含义 |
+> |---|---|---|
+> | `composerData:<会话 id>` | `modelConfig.modelName` | 会话级默认模型 |
+> | `bubbleId:<会话 id>:<气泡 id>` | `modelInfo.modelName` | 该条消息**实际**用的模型 |
+>
+> 键里的会话 id **就是转录所在目录的名字**，能直接对上。**以气泡为准**（会话级配置只是默认值，
+> Auto 模式实际路由到哪个模型只有气泡知道）；实测 `modelInfo` 只挂在 **type=1（用户）气泡**上，
+> 而「一条 user 记录 = 一轮」，所以按顺序一一对应即可。气泡没带的回落到会话级默认值。
+>
+> 三条边界：**① 只用 Node 22.5+ 自带的 `node:sqlite`，没有就静默关闭**（`engines` 已提到 `>=22.5`，
+> 但 npm 的 engines 只是**警告**不是闸门，所以老 Node 上仍要能跑、只是看不到模型名）；
+> **② 只读打开，永不写**，读不到/被锁/结构变了都当作没有，
+> 行为与从前完全一致；**③ 哨兵值当没有** —— 库里实测有 33 个会话写的是 `"default"`（Cursor 内部
+> 枚举，不是模型名），填到卡片上比空着更误导，所以 `default` / `auto` 一律过滤掉。
+> 设 `AGENT_LOG_NO_CURSOR_DB=1` 可完全关掉这个读取。
+>
+> **上下文占用照样取这一层。** `composerData` 上还有 `contextTokensUsed` / `contextTokenLimit`
+> （本机实测 46837 / 256000），卡片上那根「占用 / 窗口 + 百分比」的条就是它。
+> ⚠️ 它是**会话当前**的值、**不是逐轮的** —— 气泡上没有任何逐轮的上下文字段，所以同一会话的每一轮
+> 显示的是同一个数（早期轮次其实远没这么满），详情里写明了这一点。
+>
+> **工具次数也从这一层数。** 助手气泡的 `toolFormerData` 上每个工具调用有唯一 `toolCallId`，
+> 按它去重就是**精确**的工具次数（⚠️ 同一个 id 会在多行气泡里重复出现，实测 1/2/4 次 —— 不去重会翻几倍）。
+> 切轮与转录同一套顺序：一个用户气泡开一轮，其后的助手气泡都算这一轮。
+>
+> **「N 次 LLM」这个徽章 cursor 不显示**，因为本地推不出来：`toolFormerData` 上还有个 `modelCallId`
+> （实测全库 87 个 < 工具调用 123 个，说明一次请求可带多个并行的工具调用），去重它能数出
+> 「**带工具调用的**模型请求数」—— 但每轮收尾那次请求只产文字、不带工具，数不到，所以那是**下界**。
+> 写 0 等于宣称这轮没调过模型，写下界又会被当成准数，于是一律留 `null`（页面据此隐藏这个徽章）。
+> 「N 轮」同理留空。
+>
+> **token 用量还是没有。** `usageData` 是空对象，每条消息的 `tokenCount` 恒为
+> `{"inputTokens":0,"outputTokens":0}`；`promptTokenBreakdown` 是**上下文占用的估算**（按
+> system prompt / tools / rules / 对话分类），不是计费用量。耗时也拿不到：源里只在
+> 少数消息上零星记了 `startedAtMs`/`completedAtMs`（150/117 个，共 382 个），`turnDurationMs` 更是
+> 只在 19 个上、且不在用户气泡上 —— 不足以按轮算耗时，所以 `dur` 恒为 0。详情里会写一段话说明。
+
+## atomcode
+
+> **atomcode 的「LLM 调用明细」要靠 datalog。** `~/.atomcode/sessions` 里最细只到**轮**（`.meta` 的
+> `model_usage` 是轮×模型的聚合，一轮跑 80 次调用也只留一行），拆不开。逐次明细在 `config.toml` 的
+> `[datalog]` 段指向的目录里，**默认关闭**、要用户自己 opt-in（它会 dump 完整请求体，默认关是有意的）。
+> 开了之后：每轮一对 `<时间戳>-<会话uuid>-t<轮号>-p<pid>-i<n>.{md,jsonl}`，`.md` 里每个 round 一段，
+> 带真实的 `prompt/completion/cache`。面板**只读 `.md` 的这几个数字**（那目录实测 16G，其中 11G 是
+> `.jsonl` 完整请求体，不碰；推理全文、工具出入参也一个字节都不往外带）。
+> 没开、或这一轮早于开启时间 → 卡片照常显示轮级汇总，详情里写一行「这一轮没有 datalog 记录…」说清原因。
+>
+> **逐轮耗时那一列显示 `—` 是正常的**：5.1.0 之前的 atomcode 不记这个（旧命名格式里那个 `_(3.9s)_`
+> 是**工具**耗时，不是这一轮的请求耗时，不能拿来充数）。本面板已经能认 v5.1.0 新增的 `dur=Nms`，
+> 装上升级后**新产生的轮次**会自动带上耗时；升级之前的轮次不会补写，永远只能是 `—`。
+
+## codebuddy / workbuddy
+
+codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 prompt、模型、token 与工具明细）；
+只有当该目录不存在时才回退到 `sessions/ + traces/` 的 trace 解析——后者只有「Agent workflow」外壳，token 恒为 0，读起来像没意义的一堆行。
+
+## claude
+
+`~/.claude/projects/<slug>/<session>.jsonl`，一行一条记录，按 user 消息切轮。
+
+> **一次 API 响应在文件里不止一行。** 较新的转录把一次响应**按内容块拆成多条记录**：`thinking` 一条、
+> 每个 `tool_use` 各一条，每条都带**同一份** `message.id` 与**同一份** `usage`（实测一份本机会话：
+> 33 个 `message.id`，每个 2–3 条记录）。由此两条规矩：
+>
+> * **计数按 `message.id` 去重**（一个 id = 一次 LLM 调用）—— 逐行加会把调用次数翻两三倍；
+> * **区块按 `message.id` 归并**，不能「见过这个 id 就跳过后面的行」：正文与 `tool_use` 大多**不在首条**上
+>   （15 份样本里 694 个带正文的 id，687 个的正文不在首条；`usage` 则首条就有）。早期只认首条，
+>   症状是详情里「AI 输出」与「工具调用」整块空掉，而 `calls` 照常显示 —— 看着像解析器没接上。
+>
+> 「LLM 调用明细」里的 `calls[i].text`（这次调用说了什么）与 `calls[i].tools`（这次调用调了哪些工具）
+> 就是按这个归并切出来的。`tools` 只留名字，出入参不复制第二份（仍只有 `tools[]` 一份）。
+
+## 内置与自动发现
+
+**内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
+
+**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode`
+在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
+命中即注册（`source:auto`）；对应目录消失时自动摘除，不报错。
+（zcode 的命中条件是 `~/.zcode/cli/db/db.sqlite` 这个库本身，按内容验证三张核心表，不是看目录名。
+trae 同理：`%APPDATA%\Trae CN` 下先找 `ModularData/ai-agent/database.db`（SQLCipher 库，按「不是明文
+SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。）
+
+## codex
+
+> **「用户输入」有两种落点，都要认**（同一条推论：**不能**回退到 `response_item/message` 取用户输入）：
+>
+> | 方言 | 事件 | 正文位置 |
+> |---|---|---|
+> | 老 | `event_msg` + `payload.type = user_message` | `payload.message` |
+> | 新（Codex Desktop 实测） | `event_msg` + `payload.type = item_completed`、`payload.item.type = UserMessage` | `payload.item.content[]` |
+>
+> **不能回退到 `response_item/message`**：注入物（`<environment_context>`、`<permissions instructions>`、
+> `<app-context>` 等）同样是 `role: "user"`，与真人输入在字段上区分不出来 —— 拿它兜底会把注入物当成用户原话。
+> `toText()` 两种形态都认（`message` 直接是串或内容块数组；`item` 走 `content[]` 那一支），解析侧只需认准事件。
+>
+> **同版本号也可能是不同方言**：实测同事 Mac 与本机同为 `cli_version 0.153.4`，Mac 那份整篇没有
+> `user_message`、本机那份有 —— 所以**按版本号分支是错的**，两种方言必须并存。认老不认新时的症状很具迷惑性：
+> 轮次、token、耗时、AI 输出**全都正常**，只有「用户输入」一栏是空的（页面渲成「（空）」）。
+>
+> **同一轮的 `item_completed` 里还夹着 `AgentMessage`**（助手正文），解析时不能顺手当成用户输入 ——
+> 判据是 `payload.item.type`，不是 `payload.type`。
+
+## kimi
+
+> **kimi 认三个变体，全部归一到同一个 `kimi` 入口**：
+> 1. Kimi Code CLI —— `~/.kimi-code/sessions/<slug>/<会话 id>/agents/main/wire.jsonl`
+> 2. Kimi CLI —— `~/.kimi/sessions/<hash>/<会话 id>/wire.jsonl`（少一层 `agents/main`）
+> 3. **Kimi 桌面版（daimon）** —— 它**内嵌了一份 kimi-code**，会话落在自己挑的数据根下：
+>    `<shareDir>/…/runtime/kimi-code/home/sessions/…`，结构与 1 完全同源，解析器一行没改。
+>    `shareDir` 记在桌面版自己的 `daimon-storage.json` 里（`{"shareDir":"E:\\KimiData\\daimon-share"}`，
+>    用户可以在设置里挪到别的盘），所以路径是**读出来的、不是写死的**。
+>
+> 判据是 `wire.jsonl` 的**文件头**（首行 `{"type":"metadata","protocol_version":…}`）加上目录结构 ——
+> 不能靠读「前 N 行找某个事件名」：`wire.jsonl` 第 2 行是整份 system prompt（实测单行 20KB），
+> 任何固定大小的头部窗口都会被它挤爆。
+>
+> **一个 agent 可以有多份日志根**（kimi 就是：CLI 一份、桌面版一份，可能分在两个盘），
+> 配置里用 `sessionsExtra` 承载额外的同格式根 —— 见主 README「数据与配置」和 `rootsOf()` 的注释。
+>
+> 桌面版会话的「项目」是它自己的任务工作区（`<shareDir>/kimi/tasks/<日期>/<id>`），
+> 不是你的代码仓库 —— 那是 Work 模式一个任务一个工作区的设计，日志里只有这个路径。
+>
+> ⚠️ 桌面版的数据根目录里有**明文 API key 与 accessToken**（`config.toml`、`kimi-code-key.json`、
+> `daimon/config.json`）。本服务只读 `sessions/`，不碰那几个文件 —— 但你截图/打包/外传那个目录前请留意。
+
+## R19 / R20 统一条目字段（2026-09-17）
+
+所有解析器 emit 的列表条目现在都可带：
+
+- `finished`：源格式确认该轮已经收尾；老 index 没有该字段时由前端按兼容规则处理。
+- `aborted`：源格式明确记录用户中断/取消。它与 `status:'error'` 独立；dsh 为保持既有验收口径，非 completed 结局仍可能同时是 error。
+- `toolNames`：工具名到次数的去重 map，例如 `{ "Bash": 12, "Read": 5 }`。详情仍保留完整工具调用；cursor 因源日志没有工具明细不提供摘要。
+
+列表卡片只展示前 5 个工具名，超出显示 `+M 更多`。R19/R20 改变了 claude、buddyjsonl、codex、kimi、codearts 的落盘 turns 口径，对应 `PARSER_REV` 已 bump；dsh、zcode、gemini、cursor 是签名全量重读，不依赖 rev。
+
+## 环境诊断
+
+> 想知道**哪个 agent 的目录在、但格式没认出来**，用 `GET /api/diagnose`（页面侧栏「环境诊断」）：
+> 它逐个列出每个候选 agent 的每个候选路径、探到的 kind、以及没认出来时该目录里长什么样。
+
+## 手动添加
+
+侧栏 Agent 标题右侧 `+`，填名字（留空路径自动探测）或直接指定 `sessions` / `projects` / `traces` 目录。
