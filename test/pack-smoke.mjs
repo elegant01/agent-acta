@@ -1,7 +1,8 @@
-// 发版冒烟：把 dist/ 里最新的 tgz 解到临时目录跑起来，逐个接口 + 静态资源探一遍。
-//
-//   node pack-smoke.mjs                    # 自动挑 dist/ 里最新（mtime）的那个 tgz
-//   node pack-smoke.mjs --tgz dist/agent-log-viewer-1.4.0.tgz
+// 发版冒烟：把 ../dist 里最新的 tgz 解到临时目录跑起来，逐个接口 + 静态资源探一遍。
+//   （../dist = 仓库外的同级目录，就是下面 DIST 解析出来的那个 test/../../dist —— 与 .gitignore
+//     「pack 的落点是仓库外的 ../dist」一致。在仓库里打包本脚本看不到。）
+//   node pack-smoke.mjs                    # 自动挑 ../dist 里最新（mtime）的那个 tgz
+//   node pack-smoke.mjs --tgz ../dist/agent-log-viewer-1.4.0.tgz
 //   node pack-smoke.mjs --port 14599
 //
 // 验的是**打包本身**：「包里东西齐不齐」。少一个 vendor 文件、少一个 api 路由、内联脚本被压坏，
@@ -25,7 +26,7 @@ const PORT = Number(arg('port') || 14599);
 // 默认挑最新的那个包：发版时没人愿意记版本号，记错了还会验到上一版（比不验更糟）
 function newestTgz() {
   const list = fs.readdirSync(DIST).filter(f => f.endsWith('.tgz')).map(f => ({ f, m: fs.statSync(path.join(DIST, f)).mtimeMs }));
-  if (!list.length) throw new Error('dist/ 里没有 .tgz，先跑 npm pack --pack-destination dist');
+  if (!list.length) throw new Error(DIST + ' 里没有 .tgz，先跑 npm pack --pack-destination ../dist');
   list.sort((a, b) => b.m - a.m);
   return path.join(DIST, list[0].f);
 }

@@ -480,8 +480,9 @@ agentacta --stop && node <本目录>/agent-acta-server.mjs --ensure && curl http
   `build` 指纹不同，于是「新接口 404、新字段 undefined」一起冒出来）。要重启就统一走源码：
   `node <源码目录>/agent-acta-server.mjs --ensure`；或先 `agentacta --stop`，再用同一条源码命令起来。
 - 想让全局装成软链、改完即时生效：`npm i -g <源码目录>`（等价 `npm link`，不留副本）；
-  发版给别人则用 `npm pack --pack-destination dist` + `npm i -g ./dist/<新包>.tgz`
-  （相对路径**必须带 `./`**，否则 npm 把它当 git 地址去 ssh 拉）。
+  发版给别人则用 `npm pack --pack-destination ../dist` + `npm i -g ./../dist/<新包>.tgz`
+  （落点固定在**仓库外**的同级 `../dist` —— `test/pack-smoke.mjs` 找的就是那里，`.gitignore` 也把
+  仓库内的 `dist/` 挡了；别在仓库里打包。装的时候那个路径**必须带 `./`**，否则 npm 把它当 git 地址去 ssh 拉）。
 
 **「按会话浏览」里有的会话没有时间轴**
 正常，不是解析漏了 —— 但**原因不是「这些 agent 的日志里没有时间戳」**（早先这么写过，是错的）：
