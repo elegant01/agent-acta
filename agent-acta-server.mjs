@@ -119,6 +119,9 @@ const INDEX_DIR = path.join(DATA_DIR, 'index');
 // --stop 的兜底线索；判活仍以端口为准。按端口分文件：换 AGENT_LOG_PORT 起第二个实例时不会互相覆盖
 const PID_FILE = path.join(DATA_DIR, 'server-' + PORT + '.pid');
 const PAGE_FILE = path.join(ROOT, 'agent-acta-page.html');
+// 桌面小卡片页（/widget）：与主页同一进程伺候、同一套指纹注入，但**不引共享片段**——
+// 卡片不做项目筛选，用不上 projKey；依赖越少，这张小页挂掉的面越小。
+const WIDGET_FILE = path.join(ROOT, 'agent-acta-widget.html');
 const VENDOR_DIR = path.join(ROOT, 'vendor');
 
 // 本进程跑的到底是哪一版代码 —— 用命令来辨认（版本号 + 服务脚本内容指纹）。
@@ -1759,19 +1762,20 @@ function dailyAgg(agentFilter, projectFilter, range, from, to) {
 function modelAgg(agentFilter, projectFilter, range, from, to) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
   const map = new Map();
-  let noModel = 0, noModelTotal = 0, multi = 0;
+  let noModel = 0, noModelTotal = 0, noModelCredits = 0, multi = 0;
   for (const e of list) {
     const ms = e.models || [];
-    if (!ms.length) { noModel++; noModelTotal += e.total || 0; continue; }   // 本机实测这些条目 total 恒为 0；但不假设，如实累出来
+    if (!ms.length) { noModel++; noModelTotal += e.total || 0; noModelCredits += e.credits || 0; continue; }   // 本机实测这些条目 total 恒为 0；但不假设，如实累出来
     if (ms.length > 1) multi++;
     const name = String(ms[0]);
     const k = name.toLowerCase();
     let o = map.get(k);
-    if (!o) { o = { key: k, count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0, nameCounts: {}, agents: {} }; map.set(k, o); }
+    if (!o) { o = { key: k, count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0, credits: 0, nameCounts: {}, agents: {} }; map.set(k, o); }
     o.count++;
     o.nameCounts[name] = (o.nameCounts[name] || 0) + 1;
     o.tin += e.tin || 0; o.tout += e.tout || 0; o.tcache += e.tcache || 0;
     o.dur += e.dur || 0; o.calls += e.calls || 0; o.tools += e.tools || 0;
+    o.credits += e.credits || 0;   // qoder 的 token 恒 0、真实用量在 credits（见 parsers/claude.mjs），不进 total、单独成列
     o.agents[e.agent] = (o.agents[e.agent] || 0) + 1;
   }
   const models = [...map.values()];
@@ -1788,9 +1792,10 @@ function modelAgg(agentFilter, projectFilter, range, from, to) {
   models.sort((a, b) => (b.total - a.total) || (b.count - a.count) || a.label.localeCompare(b.label));
   const totals = models.reduce((a, o) => ({
     count: a.count + o.count, tin: a.tin + o.tin, tout: a.tout + o.tout, tcache: a.tcache + o.tcache,
-    dur: a.dur + o.dur, calls: a.calls + o.calls, tools: a.tools + o.tools,
-  }), { count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0 });
+    dur: a.dur + o.dur, calls: a.calls + o.calls, tools: a.tools + o.tools, credits: a.credits + o.credits,
+  }), { count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0, credits: 0 });
   totals.total = totals.tin + totals.tout + totals.tcache;
+  totals.credits += noModelCredits;   // credits 与 count 同一口径：Σ(各模型) + noModel = 全部
   // totals 覆盖**整个筛选集**（把没有模型记录的条目也算进 count），这样它与 /api/daily 的 totals 永远相等 ——
   // 同一屏里两个「合计条目数」差着一千多，看着就是错账。那部分 token 恒为 0，只是条目数要算上。
   // 于是口径是：Σ(各模型.count) + noModel == totals.count。
@@ -2434,6 +2439,18 @@ const server = http.createServer((req, res) => {
       res.setHeader('Cache-Control', 'no-store'); // 本地服务，重取一次的开销可以忽略；缓存带来的错配代价大得多
       res.end(html);
     } catch { res.statusCode = 500; res.end('page file missing: ' + PAGE_FILE); }
+    return;
+  }
+  if (u.pathname === '/widget') {
+    try {
+      // 桌面小卡片：与 '/' 同一套指纹注入与 no-store（理由见 '/' 路由注释）。
+      // 卡片常驻桌面、几天不刷新是常态，指纹比对（hello.build ≠ 页面 meta → 自动 reload）对它更重要。
+      const html = fs.readFileSync(WIDGET_FILE, 'utf8')
+        .split('__AGENT_LOG_BUILD__').join(BUILD);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(html);
+    } catch { res.statusCode = 500; res.end('widget file missing: ' + WIDGET_FILE); }
     return;
   }
   if (u.pathname.startsWith('/vendor/')) {

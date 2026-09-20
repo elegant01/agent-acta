@@ -1,6 +1,6 @@
 {
   "name": "agent-acta",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "本地 AI agent 请求日志面板：聚合 atomcode / codebuddy / workbuddy / claude / codex / codearts / gemini / cursor / kimi / dsh 等本地日志，看每轮耗时、token、缓存、上下文与工具调用",
   "bin": {
@@ -9,6 +9,7 @@
   "files": [
     "agent-acta-server.mjs",
     "agent-acta-page.html",
+    "agent-acta-widget.html",
     "parsers/",
     "vendor/",
     "tools/",

@@ -243,6 +243,10 @@ powershell -ExecutionPolicy Bypass -File tools/grab-trae-key.ps1
 
 ```
 GET  /                     页面
+GET  /widget               桌面小卡片页：今日/累计 token 汇总 + 最新卡片流（SSE 实时刷新）。
+                           桌面挂件用法：msedge --app=http://127.0.0.1:14570/widget
+                           再用 PowerToys Always On Top（Win+Ctrl+T）置顶即成桌面卡片。
+                           注意：卡片开着 = 有 SSE 连接，空闲自停不会触发（这正是挂件想要的行为）
 GET  /vendor/<file>        静态资源（本地化，无 CDN）；品牌图标在 /vendor/svg/ 下，支持一层以上子目录
 GET  /api/ping             存活探测
 GET  /api/agents           列出 agent 配置
@@ -266,7 +270,7 @@ GET  /api/daily            按自然日聚合 {label, from, to, daysCapped, days
                            total 一律现算 = tin+tout+tcache（保证四个数自洽）；
                            totals.maxDur 是「这些天里最长的那一轮」，不是求和
 GET  /api/models           按模型聚合 {models[{key,label,names[],count,tin,tout,tcache,total,dur,
-                           calls,tools,agents{}}], totals{}, noModel, noModelTotal, multi}
+                           calls,tools,credits,agents{}}], totals{}, noModel, noModelTotal, multi}
                            参数与 /api/daily 完全一致（同样可叠加、同样不吃 limit），排序按合计 token 降序。
                            key = 模型名小写（归一只有小写这一步），label = 组内最多的写法，names = 全部写法；
                            Σ(models.count) + noModel == totals.count，Σ(models.total) == totals.total，
