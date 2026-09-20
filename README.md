@@ -12,10 +12,10 @@
 mkdir -p ../dist                      # ⚠️ 必须先建：npm pack --pack-destination 不会自动建目录，
                                          #    缺了它报的是 ENOENT: open ...tgz，看不出是目录不存在
 npm pack --pack-destination ../dist   # → dist/agent-acta-<版本>.tgz（约 0.68MB）
-node ../test/pack-smoke.mjs           # 冒烟：解包→隔离环境跑起来→逐个接口与 vendor 资源探一遍
+node test/pack-smoke.mjs               # 冒烟：解包→隔离环境跑起来→逐个接口与 vendor 资源探一遍
 # 想连口径一起验（冒烟只看「包里有没有」）：解包后把 R6_SRC 指过去
 #   tar -xzf ../dist/agent-acta-<版本>.tgz -C /tmp/al && \
-#   R6_SRC=/tmp/al/package/agent-acta-server.mjs node ../test/r6-verify.mjs
+#   R6_SRC=/tmp/al/package/agent-acta-server.mjs node test/r6-verify.mjs
 
 # 接收方（只要有 node，不需要 git、不需要网络、不需要源码目录）
 npm i -g agent-acta-<版本>.tgz    # 装完多一个命令 agentacta

@@ -3,10 +3,11 @@
 //   expandMeta      —— .meta 轮次 → 条目（scanAtomcodeDir 与分片首扫共用）
 //   scanAtomcodeDir —— 一个 hash 会话目录：*.jsonl 逐行增量（轮时间戳/预览）+ *.meta 全量
 //   atomcodeDirs    —— hash 会话目录列表
-//   datalogCalls / datalogDir —— 逐次 LLM 调用明细（详情 on-demand，主文件 entryContent 调）
+//   atomcodeEntryContent —— 单轮详情（重读 .jsonl 取正文/工具；逐次调用来自 datalog）
+//   datalogCalls / datalogDir —— 逐次 LLM 调用明细（数据源，atomcodeEntryContent 内部调用）
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, files, addEntry, modelList, markKind, listDirCached, isDir, toolNameCounts } from './shared.mjs';
+import { HOME, files, addEntry, modelList, markKind, listDirCached, isDir, trunc } from './shared.mjs';
 
 export function sumModel(ts, key) { return (ts.model_usage || []).reduce((a, m) => a + (m.tokens?.[key] || 0), 0); }
 
@@ -260,5 +261,42 @@ export function atomcodeDirs(root) {
   if (!hashes) return [];
   const out = [];
   for (const hash of hashes) { const d = path.join(root, hash); if (isDir(d)) out.push(d); }
+  return out;
+}
+
+// 详情：重读 sessions 的 .jsonl 按 turn_id 过滤取正文/工具，逐次调用明细来自 datalog（见上）。
+// entry 是扫描侧产出的条目（models / calls）——只作兜底用，从参数传入，避免这里反向去查全局表。
+export function atomcodeEntryContent(src, full, entry) {
+  const fstate = files.get(src.file);
+  const version = fstate ? fstate.m + ':' + (fstate.off || 0) : null;
+  let out = null;
+  const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (j.turn_id !== src.turn) continue;
+    if (!out) out = { user: '', assistant: '', tools: [] };
+    if (j.user && !out.user) out.user = String(j.user);
+    // 一轮多 round：assistant 逐行累加（原为覆盖，中间输出会丢）
+    if (j.assistant) out.assistant = out.assistant ? out.assistant + '\n\n---\n\n' + j.assistant : String(j.assistant);
+    for (const tl of j.tools || []) {
+      const fi = {}, fo = {};
+      out.tools.push({ name: tl.name, input: trunc(tl.args, full, fi), inputTrunc: !!fi.t, output: trunc(tl.result, full, fo), outputTrunc: !!fo.t, error: !!tl.is_error });
+    }
+  }
+  if (!out) out = { user: '', assistant: '', tools: [] };
+  // 逐次 LLM 调用明细来自 datalog（sessions 里没有这个粒度），没有就空数组 → 页面那块不渲染。
+  // 注意：sessions 的 .jsonl 可能是 0 字节（实测有这种会话），此时上面循环啥也没读到，
+  // 但 datalog 照旧能给明细，所以 calls 必须挂在「读不到正文」这个分支之外。
+  out.calls = datalogCalls(src, (entry?.models || [])[0]);
+  // 卡片上写着「N 次 LLM」却一条明细都拿不出来时，得说清为什么——不然看着像坏了。
+  // 两种情况分开写：开关/目录压根没开（用户能去开），和这一轮恰好没落盘（只能等）。
+  if (!out.calls.length) {
+    const rc = entry?.calls || 0;
+    if (rc > 0) out.callsNote = datalogDir()
+      ? `这一轮没有 datalog 记录（${rc} 次调用只剩轮级汇总）`
+      : 'datalog 未开启（默认关闭），拿不到逐次明细';
+  }
+  out.v = version;
   return out;
 }

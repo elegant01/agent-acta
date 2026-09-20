@@ -1,6 +1,6 @@
 // ---------------- buddy jsonl（codebuddy / workbuddy：<base>/projects/<slug>/<sessionId>.jsonl） ----------------
-// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanBuddy 与口径函数
-// （buddyUserText / buddyCall / buddyPreview —— 详情 entryContent 与扫描必须同一口径）。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanBuddy / buddyEntryContent
+// 与口径函数（buddyUserText / buddyCall / buddyPreview —— 详情与扫描共用同一套）。
 //
 // 与 claude 同族的逐行 jsonl，但记录类型不同：
 //   {"type":"message","role":"user"|"assistant"} 开轮/正文
@@ -15,7 +15,7 @@
 //      且 usage.input_tokens 含缓存命中，要减去 cache_read_input_tokens 才与 claude 口径一致。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, markKind, listDirCached, isDir } from './shared.mjs';
+import { files, entries, addEntry, markKind, listDirCached, isDir, trunc } from './shared.mjs';
 
 export const BUDDY_SKIP_RE = /^(<command-name>|<local-command|<system-reminder|<cb_summary>)/;
 
@@ -162,4 +162,100 @@ export function scanBuddy(agent, root, onlyFile) { // onlyFile 见 scanClaude �
       } catch {}
     }
   }
+}
+
+// 详情：重读 jsonl 按 src.turn 过滤。开轮判定与用量去重都走扫描侧同一套函数
+// （buddyUserText / buddyCall，同一条 messageId 只算一次），两边口径对齐。
+export function buddyEntryContent(src, full) {
+  const fstate = files.get(src.file);
+  const version = fstate ? fstate.m + ':' + (fstate.off || 0) : null;
+  const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+  let turnIdx = -1, prevTs = 0;
+  const out = { user: '', assistant: '', tools: [], calls: [], v: version };
+  const texts = [];
+  const byMid = new Set();   // 同一次 LLM 调用的多条记录只算一次用量
+  const byCallId = new Map(); // function_call_result 按 callId 精确回填（并行调用不错位）
+  // 正文和用量常常**不在同一条记录上**：纯工具调用那几次的用量挂在 function_call 那条，
+  // 正文挂在 message/assistant 那条，两边靠 providerData.messageId 关联。
+  // 实测 20 份会话：313 个带正文的 mid，只有 102 个的正文与用量同条。
+  // 所以整篇读完再按 mid 回填，别在读到正文的那一刻就往上挂（那时还不知道它属于哪次调用）。
+  const callByMid = new Map();  // mid -> 这一行明细
+  const textByMid = new Map();  // mid -> 这次调用自己产出的正文
+  const toolsByMid = new Map(); // mid -> 这次调用发起了哪些工具（同一次响应并行调几个就有几条记录）
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (j.type === 'message' && j.role === 'user') {
+      const t0 = buddyUserText(j.content);
+      if (!t0) continue; // 与 scanBuddy 同口径跳过注入/命令消息
+      turnIdx++;
+      if (turnIdx > src.turn) break;
+      if (turnIdx === src.turn) { out.user = t0; prevTs = j.timestamp || 0; }
+      continue;
+    }
+    if (turnIdx !== src.turn) continue;
+    const ts = j.timestamp || 0;
+    if (j.type === 'message' && j.role === 'assistant') {
+      // 与 scanBuddy 同一口径：只在「带用量的记录」上按 messageId 去重计一次
+      const c = buddyCall(j);
+      if (c.usage && !(c.mid && byMid.has(c.mid))) {
+        if (c.mid) byMid.add(c.mid);
+        const call = { model: c.model, tin: c.usage.tin, tout: c.usage.tout, tcache: c.usage.tcache, dur: ts && prevTs ? Math.max(0, ts - prevTs) : 0 };
+        out.calls.push(call);
+        if (c.mid) callByMid.set(c.mid, call);
+      }
+      for (const b of (Array.isArray(j.content) ? j.content : [])) {
+        if (!b || b.type !== 'output_text' || !b.text) continue;
+        const seg = String(b.text);
+        texts.push(seg);
+        // 正文记在当前记录自己的 mid 上（与上面记调用用的是同一个 messageId）
+        if (c.mid) textByMid.set(c.mid, textByMid.has(c.mid) ? textByMid.get(c.mid) + '\n' + seg : seg);
+      }
+    } else if (j.type === 'function_call') {
+      const c = buddyCall(j);
+      if (c.usage && !(c.mid && byMid.has(c.mid))) {
+        if (c.mid) byMid.add(c.mid);
+        const call = { model: c.model, tin: c.usage.tin, tout: c.usage.tout, tcache: c.usage.tcache, dur: ts && prevTs ? Math.max(0, ts - prevTs) : 0 };
+        out.calls.push(call);
+        if (c.mid) callByMid.set(c.mid, call);
+      }
+      const fi = {};
+      const tool = {
+        name: j.name || '?', tid: j.callId || null, ts,
+        input: trunc(j.arguments ?? '', full, fi), inputTrunc: !!fi.t,   // 过 toText（trunc 内），别在这里 String() 掉对象
+        output: '', error: null,
+      };
+      out.tools.push(tool);
+      if (tool.tid) byCallId.set(tool.tid, tool);
+      if (c.mid) {
+        const arr = toolsByMid.get(c.mid);
+        if (arr) arr.push(tool.name); else toolsByMid.set(c.mid, [tool.name]);
+      }
+    } else if (j.type === 'function_call_result') {
+      // callId 精确配对；无 id 时退回第一个空 output（旧格式）
+      const t = (j.callId && byCallId.get(j.callId)) || out.tools.find(x => !x.output);
+      if (t) {
+        const o = j.output;
+        const fo = {};
+        t.output = trunc(o, full, fo);   // 同 claude：内容块/对象的拆解统一交给 toText()
+        t.outputTrunc = !!fo.t;
+        if (j.status && j.status !== 'completed') t.error = j.status;
+        if (ts && t.ts) t.dur = Math.max(0, ts - t.ts); // 工具自身耗时：调用 → 结果
+      }
+    } else {
+      continue;
+    }
+    if (ts) prevTs = ts;
+  }
+  for (const [mid, call] of callByMid) {
+    const seg = textByMid.get(mid);
+    if (seg) {
+      const ft = {};
+      call.text = trunc(seg, full, ft); call.textTrunc = !!ft.t;
+    }
+    const tl = toolsByMid.get(mid);
+    if (tl && tl.length) call.tools = tl;
+  }
+  out.assistant = texts.join('\n');
+  return out;
 }

@@ -1,10 +1,10 @@
 // ---------------- claude 解析器（~/.claude/projects/<slug>/*.jsonl） ----------------
-// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanClaude + claudeUserText /
-// claudeIsToolResultOnly / claudeIsCommandText（详情 entryContent 与扫描必须同一口径）。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanClaude / claudeEntryContent +
+// claudeUserText / claudeIsToolResultOnly / claudeIsCommandText（详情与扫描共用同一套口径函数）。
 // 逐行增量解析 transcript：user 文本消息开新 turn，assistant 累加 usage/tools
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir } from './shared.mjs';
+import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir, trunc } from './shared.mjs';
 
 export function claudeUserText(content) {
   if (typeof content === 'string') return content;
@@ -184,4 +184,107 @@ export function scanClaude(agent, root, onlyFile) {
       } catch {}
     }
   }
+}
+
+// 详情：重读转录按 src.turn 过滤。开轮判定与扫描侧走同一套谓词（claudeUserText /
+// claudeIsToolResultOnly / claudeIsCommandText），不会一边跳过命令消息、另一边把它算成一轮。
+export function claudeEntryContent(src, full) {
+  const fstate = files.get(src.file);
+  const version = fstate ? fstate.m + ':' + (fstate.off || 0) : null;
+  const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+  let turnIdx = -1, prevTs = 0;
+  const out = { user: '', assistant: '', tools: [], calls: [], v: version };
+  // 一次 API 响应（一个 message.id）在转录里**不是一个记录**：更常见的是一种区块一条记录，
+  // 每条都带同一份 usage。实测一份本机会话：33 个 mid 里，[thinking] 一条、每个 [tool_use]
+  // 各一条，于是「正文/工具块不在首条上」是常态而不是例外（15 份样本里 694 个带正文的 mid，
+  // 687 个的正文不在首条上）。
+  //   → 所以按 mid **归并**：调用只计一次（取首条，它带 usage 与耗时基准），区块全部收下。
+  // 旧写法是「见过这个 mid 就 continue」，等于只认首条：症状是详情里「AI 输出」与
+  // 「工具调用」整块空掉（calls 却照常显示，因为调用正是在首条上记的），看着像解析器没接上。
+  const callByMid = new Map();   // mid -> 这一行明细（同时用于把正文回填到对应调用）
+  const textByMid = new Map();   // mid -> 这次调用自己产出的正文
+  const toolIds = new Set();     // tool_use 的 id：同一块被写进多条记录时不去重就是重复的工具行
+  const texts = [];
+  let anon = 0;                  // 没有 message.id 的记录：各算各的，别互相吞
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (j.type === 'user') {
+      const content = j.message?.content;
+      // 工具结果按 tool_use_id 精确回填到对应工具（并行调用时不再错位；无 id 时退回第一个空 output）
+      if (claudeIsToolResultOnly(content)) {
+        if (turnIdx === src.turn) {
+          if (j.timestamp) prevTs = Date.parse(j.timestamp) || prevTs;
+          for (const b of content) {
+            const t = (b.tool_use_id && out.tools.find(x => x.tid === b.tool_use_id)) || out.tools.find(x => !x.output);
+            if (t) {
+              const c = b.content;
+              const fo = {};
+              t.output = trunc(c, full, fo);   // 内容块的拆解统一交给 toText()，这里不再各写一份
+              t.outputTrunc = !!fo.t;
+              if (b.is_error) t.error = 'error';
+            }
+          }
+        }
+        continue;
+      }
+      const text0 = claudeUserText(content);
+      if (!text0) continue;
+      if (claudeIsCommandText(text0)) continue; // 与 scanClaude 同口径跳过命令消息
+      turnIdx++;
+      if (turnIdx === src.turn) { out.user = text0; prevTs = j.timestamp ? Date.parse(j.timestamp) : 0; }
+      continue;
+    }
+    if (j.type === 'assistant' && turnIdx === src.turn) {
+      const ts = j.timestamp ? Date.parse(j.timestamp) : 0;
+      const mid = j.message?.id || ('#' + (anon++));
+      // 每次 LLM 调用只记一次：usage 与耗时基准取首条（较新的记录里 usage 各条相同，
+      // 耗时仍是「首条时间 − 上一事件」，不能随第 N 条记录往后挪）
+      let call = callByMid.get(mid);
+      if (!call) {
+        const u = j.message?.usage || {};
+        call = {
+          model: j.message?.model || '',
+          tin: u.input_tokens || 0, tout: u.output_tokens || 0,
+          tcache: (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+          dur: ts && prevTs ? Math.max(0, ts - prevTs) : 0,
+        };
+        callByMid.set(mid, call);
+        out.calls.push(call);
+        if (ts) prevTs = ts;
+      }
+      const blocks = j.message?.content;
+      if (!Array.isArray(blocks)) continue;
+      for (const b of blocks) {
+        if (!b) continue;
+        if (b.type === 'text' && b.text) {
+          texts.push(b.text);
+          // 这次调用自己说了什么（而不是整轮拼起来的那坨）——「LLM 调用明细」展开就看这段
+          const seg = String(b.text);
+          textByMid.set(mid, textByMid.has(mid) ? textByMid.get(mid) + '\n' + seg : seg);
+        } else if (b.type === 'tool_use') {
+          if (b.id && toolIds.has(b.id)) continue;   // 同一块被重复写进多条记录
+          if (b.id) toolIds.add(b.id);
+          // 这次调用发起了哪些工具。没有工具的那几次不建空数组 ——
+          // 否则每条明细都多一个 "tools":[] 白占带宽。
+          const tname = b.name || '?';
+          if (call.tools) call.tools.push(tname);
+          else call.tools = [tname];
+          const fi = {};
+          out.tools.push({ name: b.name || '?', tid: b.id || null, input: trunc(JSON.stringify(b.input ?? ''), full, fi), inputTrunc: !!fi.t, output: '', error: null });
+        }
+      }
+    }
+    if (turnIdx > src.turn) break;
+  }
+  // 正文回填放在循环外：同一次响应的正文可能落在**任意一条**记录上（687/694 不在首条），
+  // 边读边挂的话，只有「正文恰好与 usage 同条」的那 1% 能挂上。
+  for (const [mid, call] of callByMid) {
+    const seg = textByMid.get(mid);
+    if (!seg) continue;
+    const ft = {};
+    call.text = trunc(seg, full, ft); call.textTrunc = !!ft.t;
+  }
+  out.assistant = texts.join('\n');
+  return out;
 }

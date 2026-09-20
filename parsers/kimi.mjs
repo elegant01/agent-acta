@@ -1,6 +1,6 @@
 // ---------------- kimi 解析器（~/.kimi-code 与 ~/.kimi 两个变体，wire.jsonl 事件流） ----------------
 // 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanKimiFile / scanKimi /
-// stripKimiMeta（详情 entryContent 与扫描必须同一口径）。
+// kimiEntryContent / stripKimiMeta（详情与扫描共用同一套口径函数）。
 //
 // 目录摆法（isKimiWire / kimiWireIn / kimiWires）在主文件的 discovery.mjs——嗅探与扫描共用，
 // 这里只 import kimiWires。
@@ -17,7 +17,7 @@
 // 增量：文件按 off 续读（OFF_KINDS 已含 kimi），turn 按 idx 重发（进行中的轮原地更新）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, windowOf, markKind, toText } from './shared.mjs';
+import { files, entries, addEntry, modelName, windowOf, markKind, toText, trunc } from './shared.mjs';
 import { kimiWires } from './discovery.mjs';
 
 export function kimiIdBase(fp) { return 'k#' + fp.replace(/[\\/:]/g, '~') + '#'; }
@@ -187,4 +187,68 @@ export function scanKimi(agent, root) {
     scanKimiFile(agent, wire, cwdByDir.get(path.normalize(sessDir)) || '',
       path.basename(sessDir), path.basename(path.dirname(sessDir)));
   }
+}
+
+// 详情：重读 wire.jsonl 按 src.turn 过滤。开轮（turn.prompt 计数）与扫描同一口径，
+// 用户输入同过 stripKimiMeta —— 桌面版注入的 <meta …/> 在两边都不该出现。
+export function kimiEntryContent(src, full) {
+  const fstate = files.get(src.file);
+  const version = fstate ? fstate.m + ':' + (fstate.off || 0) : null;
+  const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+  let turnIdx = -1;
+  const out = { user: '', assistant: '', tools: [], calls: [], v: version };
+  const texts = new Map();  // uuid -> 正文片段（按出现顺序，见 content.part 那段注释）
+  const byCall = new Map(); // toolCallId -> tool（tool.result 精确回填）
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (j.type === 'turn.prompt') {
+      turnIdx++;
+      if (turnIdx > src.turn) break;
+      // 与扫描同口径：桌面版注入的 <meta …/> 前缀在这里也要剥掉，否则详情里的「用户输入」是那行注入物
+      if (turnIdx === src.turn && !out.user) out.user = stripKimiMeta(toText(j.input));
+      continue;
+    }
+    if (turnIdx !== src.turn) continue;
+    if (j.type === 'usage.record' && j.usage && j.usageScope === 'turn') {
+      const u = j.usage;
+      out.calls.push({ model: j.model || '', tin: (u.inputOther || 0) + (u.input || 0), tout: u.output || 0, tcache: (u.inputCacheRead || 0) + (u.inputCacheCreation || 0), dur: 0 });
+      continue;
+    }
+    if (j.type !== 'context.append_loop_event' || !j.event) continue;
+    const ev = j.event;
+    if (ev.type === 'text') {
+      // 老写法（原样保留）：正文直接挂在 event 上
+      const t0 = toText(ev.text ?? ev.content);
+      // 与下面 content.part 同一套键：texts 是 Map（uuid 去重）。这里原为 texts.push —— 该分支
+      // 一命中就是 TypeError（Map 没有 push），老形状日志的详情会整个读失败
+      if (t0) texts.set(ev.uuid || ('#' + texts.size), t0);
+    } else if (ev.type === 'content.part' && ev.part) {
+      // **实际形状**（CLI protocol 1.3 与桌面版 1.4 实测一致）：正文与思考都包在
+      // `event.part` 里，`part.type` 是 'text' | 'think'。原来只认 `ev.type === 'text'`，
+      // 而 ev.type 永远是 'content.part' —— 那个分支从接入起就没命中过，所以 kimi 的详情
+      // 一直**没有助手正文**（卡片能出数字、能出用户输入，唯独正文那一段是空的）。
+      // 这里只取正文；think 是模型推理过程，与其它 agent 一样不落详情。
+      // 按 uuid 去重：实测两个版本都不重复写，但万一将来改成流式覆盖写，直接 push 会拼出重复正文。
+      if (ev.part.type === 'text') {
+        const t0 = toText(ev.part.text ?? ev.part.content);
+        if (t0) texts.set(ev.uuid || ('#' + texts.size), t0);
+      }
+    } else if (ev.type === 'tool.call') {
+      const fi = {};
+      const t = { name: ev.name || '?', tid: ev.toolCallId || null, input: trunc(ev.args ?? ev.arguments, full, fi), inputTrunc: !!fi.t, output: '', error: null };
+      out.tools.push(t);
+      if (t.tid) byCall.set(t.tid, t);
+    } else if (ev.type === 'tool.result') {
+      const t = (ev.toolCallId && byCall.get(ev.toolCallId)) || out.tools.find(x => !x.output);
+      if (t) {
+        const fo = {};
+        t.output = trunc(ev.result ?? ev.output, full, fo);
+        t.outputTrunc = !!fo.t;
+        t.error = !!(ev.error || ev.result?.is_error);
+      }
+    }
+  }
+  out.assistant = [...texts.values()].join('\n\n---\n\n');
+  return out;
 }

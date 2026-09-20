@@ -1,6 +1,6 @@
 // ---------------- codex 解析器（~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl） ----------------
-// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodex + 口径函数
-// （codexUserText / codexTokenUsage —— 详情 entryContent 与扫描必须同一口径）。
+// 从 agent-acta-server.mjs 拆出（纯搬家，逻辑零改动）。导出 scanCodex / codexEntryContent
+// + 口径函数（codexUserText / codexTokenUsage —— 详情与扫描共用同一套）。
 //
 // 事件流：session_meta(cwd) → event_msg/task_started(开轮, 带 model_context_window)
 //        → response_item/function_call|message(reasoning) → event_msg/token_count(逐次 LLM 用量)
@@ -9,7 +9,7 @@
 // <permissions instructions> 等注入内容，且注入物同样是 role=user，字段上区分不出来。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, markKind, listDirCached, isDir, toText } from './shared.mjs';
+import { files, entries, addEntry, modelName, markKind, listDirCached, isDir, toText, trunc } from './shared.mjs';
 
 export function codexIdBase(fp) { return 'x#' + fp.replace(/[\\/:]/g, '~') + '#'; }
 
@@ -142,4 +142,52 @@ export function scanCodex(agent, root) {
     }
   };
   walk(root, 0);
+}
+
+// 详情：重读 rollout 文件按 src.turn 过滤（日志可能已被轮转/压缩，扫描缓存里没有正文）。
+// 用户输入与 token 取数走扫描侧同一套函数（codexUserText / codexTokenUsage），
+// 开轮也都按 task_started 计数 —— 两边口径对齐，详情不会跟卡片对不上账。
+export function codexEntryContent(src, full) {
+  const fstate = files.get(src.file);
+  const version = fstate ? fstate.m + ':' + (fstate.off || 0) : null; // 与页面轮询比对的版本号
+  const lines = fs.readFileSync(src.file, 'utf8').split('\n');
+  let turnIdx = -1;
+  const out = { user: '', assistant: '', tools: [], calls: [], v: version };
+  const texts = [];
+  const byCall = new Map(); // call_id -> tool（精确配对 input/output）
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    const p = j.payload || {};
+    if (p.type === 'task_started') { turnIdx++; continue; }
+    if (turnIdx !== src.turn) { if (turnIdx > src.turn) break; continue; }
+    // 同扫描侧：认 user_message 与 item_completed 两种方言（codexUserText 里有两者的样本）
+    if (p.type === 'user_message' || p.type === 'item_completed') { if (!out.user) out.user = codexUserText(p); continue; }
+    if (p.type === 'token_count') {
+      const u = codexTokenUsage(j);
+      if (u) out.calls.push({ model: '', tin: u.tin, tout: u.tout, tcache: u.tcache, dur: 0 });
+      continue;
+    }
+    if (p.type === 'task_complete') { if (p.last_agent_message && !texts.length) texts.push(String(p.last_agent_message)); continue; }
+    if (j.type !== 'response_item') continue;
+    if (p.type === 'message' && p.role === 'assistant') {
+      for (const c of p.content || []) if (c && (c.text || c.type === 'output_text')) texts.push(String(c.text || ''));
+    } else if (p.type === 'function_call' || p.type === 'custom_tool_call') {
+      const fi = {};
+      const t = { name: p.name || p.tool_name || '?', tid: p.call_id || null, input: trunc(p.arguments ?? p.input, full, fi), inputTrunc: !!fi.t, output: '', error: null };
+      out.tools.push(t);
+      if (t.tid) byCall.set(t.tid, t);
+    } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+      const t = (p.call_id && byCall.get(p.call_id)) || out.tools.find(x => !x.output);
+      if (t) {
+        const fo = {};
+        // 这里就是同事截图里那两行 `[object Object],[object Object]` 的入口：
+        // 较新版本的 codex 把 output 写成内容块数组，原来 trunc 里的 String() 直接把它串成了那样。
+        t.output = trunc(p.output ?? p.content, full, fo);
+        t.outputTrunc = !!fo.t;
+      }
+    }
+  }
+  out.assistant = texts.join('\n');
+  return out;
 }
