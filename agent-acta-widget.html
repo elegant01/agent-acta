@@ -12,15 +12,37 @@
   --bg:#fff; --card:#fff; --border:#e5e7ee; --border-light:#eef0f4;
   --text:#1f2329; --regular:#3d4454; --secondary:#646a73; --placeholder:#8f959e;
   --primary:#3b74e7; --green:#18a058; --red:#d03050; --orange:#c26a1b; --purple:#7c5cd6;
-  --panel:#f7f8fa;
+  --panel:#f7f8fa; --scroll:rgba(0,0,0,.2);
 }
+/* ===== 悬浮模式（?float=1，Electron 无边框透明窗口）=====
+   深色「毛玻璃」：Win10（19045）拿不到系统的真模糊（DWM 的 acrylic/mica 是 Win11 的东西），
+   所以底是 88% 不透明的深色 —— 看着是玻璃感，实际是诚实的不透明，别在这上面堆 backdrop-filter。
+   圆角和阴影由 #wrap 画：窗口本体 transparent，body 四周留 12px 透明边给阴影落脚。 */
+html.float{--bg:rgba(22,24,31,.88); --card:rgba(255,255,255,.045); --border:rgba(255,255,255,.12);
+  --border-light:rgba(255,255,255,.07); --text:#e9ebf2; --regular:#c6cbd7; --secondary:#9aa1b0;
+  --placeholder:#707685; --primary:#6b96f0; --green:#3abf7a; --red:#e8607c; --orange:#d98e4a;
+  --purple:#9d82e8; --panel:rgba(255,255,255,.05); --scroll:rgba(255,255,255,.25)}
+html.float body{background:transparent;padding:12px}
+html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;
+  box-shadow:0 10px 34px rgba(0,0,0,.5);overflow:hidden}
+/* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动 */
+html.float header{-webkit-app-region:drag;user-select:none}
+html.float header a,html.float header button{-webkit-app-region:no-drag}
+/* 窗控按钮（最小化/关闭）：只在悬浮模式存在，悬停顶栏才显形 */
+.winbtn{display:none}
+html.float .winbtn{display:inline}
+html.float header .winbtn{opacity:0;transition:opacity .2s}
+html.float header:hover .winbtn{opacity:1}
+
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:var(--bg);color:var(--regular);font:13px/1.55 "PingFang SC",Arial,"Microsoft YaHei",sans-serif;
-  -webkit-font-smoothing:antialiased;overflow:hidden;display:flex;flex-direction:column}
+  -webkit-font-smoothing:antialiased;overflow:hidden}
+/* #wrap 是唯一的高度容器：普通模式它就是整张页面；悬浮模式它是那张圆角卡片 */
+#wrap{height:100%;display:flex;flex-direction:column}
 /* 与主页同一条滚动条纪律：标准属性 + 悬停显形（为什么不用 ::-webkit-scrollbar 做显隐，见主页 CSS 那段实测注释） */
 *{scrollbar-width:thin;scrollbar-color:transparent transparent;transition:scrollbar-color .25s ease}
-*:hover{scrollbar-color:rgba(0,0,0,.2) transparent}
+*:hover{scrollbar-color:var(--scroll) transparent}
 
 /* ===== 顶栏 ===== */
 header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border-light);flex:none}
@@ -30,7 +52,7 @@ header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1p
 .title{font-weight:700;color:var(--text);font-size:13px}
 header .sp{flex:1}
 header a,header button{border:none;background:none;color:var(--placeholder);cursor:pointer;font-size:12px;
-  padding:2px 6px;border-radius:5px;text-decoration:none;font-family:inherit}
+  padding:2px 6px;border-radius:5px;text-decoration:none;font-family:inherit;line-height:1.4}
 header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 
 /* ===== 用量汇总 ===== */
@@ -66,6 +88,7 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 </style>
 </head>
 <body>
+<div id="wrap">
 <div id="stale">服务已换新版本，正在刷新…</div>
 <header>
   <span class="dot" id="dot" title="未连接"></span>
@@ -73,6 +96,8 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
   <span class="sp"></span>
   <button id="rescan" title="立刻重扫一遍日志目录">重扫</button>
   <a href="/" target="_blank" title="在浏览器里打开完整面板">面板 ↗</a>
+  <button class="winbtn" id="wmin" title="最小化">—</button>
+  <button class="winbtn" id="wclose" title="关闭">✕</button>
 </header>
 <div id="stats">
   <div class="stat-row">
@@ -88,10 +113,14 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
   <div id="credits"></div>
 </div>
 <div id="feed"><div id="empty">等待数据…</div></div>
+</div>
 
 <script>
 'use strict';
 const PAGE_BUILD = document.querySelector('meta[name=agent-log-build]').content;
+// 悬浮模式：Electron 壳带 ?float=1 进来，切深色玻璃皮；窗控按钮走 preload 暴露的 floatApi
+const FLOAT = new URLSearchParams(location.search).has('float');
+if (FLOAT) document.documentElement.classList.add('float');
 const $ = id => document.getElementById(id);
 const feed = $('feed');
 
@@ -204,6 +233,9 @@ function connect() {
 }
 
 $('rescan').onclick = () => { fetch('/api/snapshot?scan=1&limit=1').catch(() => {}); };
+// 悬浮模式的窗控：preload 注入了 floatApi；浏览器里这两个按钮根本不渲染（.winbtn 只在 float 下显示）
+$('wclose').onclick = () => { if (window.floatApi) window.floatApi.close(); };
+$('wmin').onclick = () => { if (window.floatApi) window.floatApi.minimize(); };
 
 fetchFeed(); fetchStats(); connect();
 </script>
