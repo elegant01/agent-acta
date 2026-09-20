@@ -47,6 +47,7 @@ import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/o
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
+import { scanGeneric, genericEntryContent, validateGenericRules, genericRulesHash } from './parsers/generic.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          opencodeDbFile, opencodeDbVerify,
@@ -226,6 +227,15 @@ function saveConfig() {
     // traedb 的解密密钥（64 位十六进制）。属于**用户意图**：库换个新版本/新机器时用户唯一要带过来的东西。
     // 只在有值时落盘（别的 agent 配置里不该凭空多一行）；agentsList() 不返回它 —— 接口不必外泄密钥。
     if (c.traeKey) agents[n].traeKey = c.traeKey;
+    // R18 generic-jsonl：声明式规则、目录摆法与口径版本属于**用户意图**，随 config 落盘。
+    // rulesHash 不是用户写的 —— 是 loadConfig 校验时算好挂上来的，这里照原样带回去，
+    // 下次启动拿它判断「rules 改了没」（改了就 bump rulesRev → 旧 index 状态整份失效重扫）。
+    if (c.kind === 'generic-jsonl') {
+      if (c.rules) agents[n].rules = c.rules;
+      if (c.sniff) agents[n].sniff = c.sniff;
+      agents[n].rulesRev = c.rulesRev || 1;
+      if (c.rulesHash) agents[n].rulesHash = c.rulesHash;
+    }
   }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -390,7 +400,41 @@ function loadConfig() {
   const migratedCopilot = migrateCopilotKindAndPath();
   // dsh 同理：手工加的那条要把 kind 从 atomcode 纠正过来（见 migrateDshKind）
   // trae 系同理：tracecode/tracework 的老配置改接 SQLCipher 库（见 migrateTraeKind）
-  if (migrateDshKind() || migrateTraeKind() || migrated || migratedCopilot) saveConfig();
+  // R18：generic-jsonl 的规则校验 + 口径版本管理（loadIndex 之前必须做完 —— 恢复 index 要拿
+  // rulesRev/rulesHash 逐文件比对；这里必须在首次 loadIndex 前把 rulesHash 算好挂到 conf 上）
+  const genericChanged = validateGenericConfigs();
+  if (migrateDshKind() || migrateTraeKind() || migrated || migratedCopilot || genericChanged) saveConfig();
+}
+
+// R18：generic-jsonl 声明式规则的集中校验与版本管理。每个 kind=generic-jsonl 的 agent：
+//   1) rules 过 validateGenericRules —— 校验失败回落 enabled:false，错误明细挂在 rulesErrors 上
+//      （诊断页据此说出**具体哪条 rule 坏了**，不静默扫出 0 条；修好规则后错误清除，
+//      enabled 仍要用户手动恢复 —— 避免「改对一个字段就让停用的 agent 自己上线」的意外）；
+//   2) rulesHash 变了（= 落盘 turns 口径变了）自动 bump rulesRev。不靠人记 bump：
+//      index 恢复按 rr/rh 逐文件比对，版本对不上整份丢弃重扫，不会出现「半新半旧」。
+function validateGenericConfigs() {
+  let changed = false;
+  for (const [name, c] of agentConfs) {
+    if (c.kind !== 'generic-jsonl') continue;
+    const errs = validateGenericRules(c.rules);
+    const hash = genericRulesHash(c.rules || {});
+    if (!c.rulesRev) c.rulesRev = 1;                       // 首次声明
+    else if (c.rulesHash && c.rulesHash !== hash) c.rulesRev++;  // rules 变了
+    if (c.rulesHash !== hash) changed = true;
+    c.rulesHash = hash;
+    if (errs.length) {
+      if (c.enabled !== false) {
+        console.error('[config] generic-jsonl 规则校验失败，回落禁用：' + name + ' —— ' +
+          errs.map(e => e.rule + '：' + e.msg).join('；'));
+      }
+      c.enabled = false;
+      c.rulesErrors = errs;
+    } else if (c.rulesErrors && c.rulesErrors.length) {
+      delete c.rulesErrors;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 // ---------------- 环境诊断（/api/diagnose） ----------------
@@ -440,6 +484,7 @@ function diagnose() {
       kind: conf?.kind || null, sessions: conf?.sessions || null, traces: conf?.traces || null,
       source: conf?.source || null, missing: !!(conf && conf.missing), entries: cnt[name] || 0,
       ownedBy: conf ? (dirTaken(conf, name) || null) : null, candidates: cands,
+      ruleErrors: conf?.rulesErrors || null,   // R18 generic-jsonl：坏规则明细（诊断页要能说出哪条 rule 坏了）
     };
     const hit = cands.find(c => c.kind && !c.probe);   // 探路路径不算「认出来了」，见 PROBE_ONLY_BASES
     if (!conf) {
@@ -469,7 +514,13 @@ function diagnose() {
         }
       }
     } else if (!row.enabled) {
-      row.state = 'disabled'; row.stateText = '已禁用'; row.note = '在页面上被手动关掉了，不参与扫描';
+      row.state = 'disabled'; row.stateText = '已禁用';
+      // generic-jsonl 的「被禁用」多半不是手关的：rules 校验失败在 loadConfig 阶段回落 enabled:false。
+      // 不把坏的是哪条说清楚，用户面对一片空白只会以为路径写错了 —— 这里把 rule 名和原因逐条列出。
+      row.note = (row.ruleErrors && row.ruleErrors.length)
+        ? '声明式规则校验失败，已回落禁用（修好 config 里的 rules 后再手动启用）：' +
+          row.ruleErrors.map(e => e.rule + ' —— ' + e.msg).join('；')
+        : '在页面上被手动关掉了，不参与扫描';
     } else if (row.missing) {
       row.state = 'missing'; row.stateText = '目录消失'; row.note = '配置里的目录（' + (row.sessions || row.traces) + '）现在不存在';
     } else if (!row.entries) {
@@ -721,9 +772,17 @@ function loadIndex() {
   const restore = (arr, rev) => {
     for (const [p, f] of arr || []) {
       if (!OFF_KINDS.has(f.kind)) continue;
-      // 解析器改过口径的 kind：老 rev 的 state 直接丢弃（让它重扫），否则恢复出来的是旧口径条目
-      const need = PARSER_REV[f.kind];
-      if (need != null && rev !== need) continue;
+      // 解析器改过口径的 kind：老 rev 的 state 直接丢弃（让它重扫），否则恢复出来的是旧口径条目。
+      // 例外：generic-jsonl（R18）不按 kind 级 rev 走 —— 同一 kind 下每个 agent 的 rules 各不相同，
+      // 口径版本（rulesRev/rulesHash）随 config 按 agent 落盘，这里逐文件比对，对不上整份丢弃重扫。
+      if (f.kind === 'generic-jsonl') {
+        const gc = agentConfs.get(f.agent);
+        if (!gc || gc.kind !== 'generic-jsonl') continue;
+        if (f.rr !== gc.rulesRev || f.rh !== gc.rulesHash) continue;
+      } else {
+        const need = PARSER_REV[f.kind];
+        if (need != null && rev !== need) continue;
+      }
       // 恢复前校验 mtime/size 与磁盘一致，不一致丢弃让其重扫
       let st; try { st = fs.statSync(p); } catch { continue; }
       if (st.mtimeMs !== f.m || st.size !== f.s) continue;
@@ -811,6 +870,7 @@ function scanBranch(conf) {
     case 'trace': return { kind: 'trace', list: conf.traces };
     case 'codearts': return { kind: 'codearts', list: conf.sessions };
     case 'claude': return { kind: 'claude', list: conf.sessions };
+    case 'generic-jsonl': return { kind: 'generic-jsonl', list: conf.sessions };
     case 'buddyjsonl': return { kind: 'buddyjsonl', list: conf.sessions };
     case 'codex': return { kind: 'codex', list: conf.sessions };
     case 'gemini': return { kind: 'gemini', list: conf.sessions };
@@ -869,6 +929,8 @@ function scanOneAgent(agent, conf, onlyFile) {
     if (b.kind === 'trace') scanTraces(agent, b.list);
     else if (b.kind === 'codearts') scanCodearts(agent, b.list, onlyFile);
     else if (b.kind === 'claude') scanClaude(agent, b.list, onlyFile);
+    // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，rules/sniff 全在 conf 上
+    else if (b.kind === 'generic-jsonl') scanGeneric(agent, conf, b.list, onlyFile);
     else if (b.kind === 'buddyjsonl') scanBuddy(agent, b.list, onlyFile);
     else if (b.kind === 'codex') scanCodex(agent, b.list);
     else if (b.kind === 'gemini') scanGemini(agent, b.list);
@@ -1171,6 +1233,18 @@ function entryContent(id, full) {
         call.text = trunc(seg, full, ft); call.textTrunc = !!ft.t;
       }
       out.assistant = texts.join('\n');
+      return out;
+    }
+    // R18 generic-jsonl：声明式详情 —— 用同一套 rules 重读转录重建正文（工具输出回填不做，
+    // 见 parsers/generic.mjs 的能力声明）。
+    if (src.kind === 'generic-jsonl') {
+      const e0 = entries.get(id);
+      const conf = e0 ? agentConfs.get(e0.agent) : null;
+      if (!conf || conf.kind !== 'generic-jsonl' || !conf.rules) {
+        return { user: '', assistant: '', tools: [], calls: [], v: version, note: '该 agent 的声明式规则当前不可用（见环境诊断）' };
+      }
+      const out = genericEntryContent(src.file, src.turn, full, conf);
+      out.v = version;
       return out;
     }
     if (src.kind === 'buddyjsonl') {
