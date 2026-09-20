@@ -25,9 +25,10 @@ html.float{--bg:rgba(22,24,31,.88); --card:rgba(255,255,255,.045); --border:rgba
 html.float body{background:transparent;padding:12px}
 html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;
   box-shadow:0 10px 34px rgba(0,0,0,.5);overflow:hidden}
-/* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动 */
+/* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动。
+   ⚠️ drag 区在 Windows 上是系统级命中测试，落在里面的元素收不到 click —— 所以小球也要 no-drag。 */
 html.float header{-webkit-app-region:drag;user-select:none}
-html.float header a,html.float header button{-webkit-app-region:no-drag}
+html.float header a,html.float header button,html.float header .dot{-webkit-app-region:no-drag}
 /* 窗控按钮（最小化/关闭）：只在悬浮模式存在，悬停顶栏才显形 */
 .winbtn{display:none}
 html.float .winbtn{display:inline}
@@ -52,7 +53,9 @@ html.float #wrap:hover .grip{opacity:.45}
 html.float .grip:hover{opacity:.9 !important}
 
 /* ===== 水球模式（html.float.ball）：收成一颗球，只显示今日 token =====
-   球体即是拖区（整球可拖，-webkit-app-region:drag）；两个小按钮悬停才显形。
+   ⚠️ 球**不用** -webkit-app-region:drag —— 那东西在 Windows 上是系统级命中测试（HTCAPTION），
+   鼠标事件到不了页面，click 会被整个吞掉（2026-09-20 实测：CDP 合成事件能点、真鼠标不行）。
+   拖动走 pointer 事件 + floatApi.dragBegin/dragBy（IPC 让壳挪窗口），点击与拖动按 4px 阈值分家。
    液面高度由 JS 写 --fill（0~100）：今日 token ÷ 近 30 天里最猛的一天，封顶 100。 */
 #ball{display:none}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
@@ -60,16 +63,15 @@ html.float.ball body{padding:8px}
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
 html.float.ball #ball{display:block;position:relative;width:116px;height:116px;border-radius:50%;
   background:rgba(22,24,31,.9);border:2px solid var(--green);cursor:pointer;overflow:hidden;
-  box-shadow:0 8px 24px rgba(0,0,0,.5);-webkit-app-region:drag;user-select:none;transition:border-color .3s}
+  box-shadow:0 8px 24px rgba(0,0,0,.5);user-select:none;transition:border-color .3s;touch-action:none}
 html.float.ball #ball.off{border-color:var(--red)}
 #ball .water{position:absolute;left:0;right:0;bottom:0;height:calc(var(--fill,25)*1%);
   background:linear-gradient(180deg,#4a86ee,#2c5cc0);transition:height .8s ease}
-/* 波浪 = 一块与球底同色的椭圆片横跨液面、来回摇摆，把液面顶边刻成浪。
-   top 取自身高度的一半（-14px），不管 --fill 多少都正好骑在液面上（之前旋转方片方案
-   的 200% 是相对水高算的，fill 小时整个飞出球外 —— 椭圆片没有这个毛病） */
-#ball .water::before{content:'';position:absolute;left:-25%;top:-14px;width:150%;height:28px;
-  background:rgba(22,24,31,.9);border-radius:45%;animation:sway 3.5s ease-in-out infinite alternate}
-@keyframes sway{from{transform:translateX(-5%) rotate(-4deg)}to{transform:translateX(5%) rotate(4deg)}}
+/* 浪 = 水面顶边一条浅色泡沫椭圆，来回摇摆。浅色（不是球底色）所以水位再低水也看得见 ——
+   之前那版用球底色椭圆「刻」浪，水位低于椭圆半高时整条水被盖没（fill 8% 实测消失）。 */
+#ball .water::before{content:'';position:absolute;left:-25%;top:-7px;width:150%;height:14px;
+  background:rgba(255,255,255,.30);border-radius:50%;animation:sway 3.2s ease-in-out infinite alternate}
+@keyframes sway{from{transform:translateX(-4%) rotate(-4deg)}to{transform:translateX(4%) rotate(4deg)}}
 #ball .ball-num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
 #ball .ball-num b{color:#fff;font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.7)}
 #ball .ball-num span{color:rgba(255,255,255,.75);font-size:10px;text-shadow:0 1px 2px rgba(0,0,0,.7)}
@@ -330,9 +332,31 @@ if (FLOAT && window.floatApi) {
   dot.title = '收成水球';
   dot.onclick = enterBall;
   $('wmin').onclick = enterBall;   // 「缩小」= 收球，不做真最小化（skipTaskbar 的窗口最小化后叫不回来）
-  $('ball').onclick = () => { mode = 'card'; applyMode(); window.floatApi.setMode('card'); };
   $('bopen').onclick = e => { e.stopPropagation(); window.open('/', '_blank'); };
   $('bclose').onclick = e => { e.stopPropagation(); window.floatApi.close(); };
+
+  // 球的拖动 + 点击：整球不设系统拖区（那样 click 会被吞），自己按 4px 阈值分家 ——
+  // 按住移动超阈值 = 拖（IPC 报增量，壳挪窗口）；原地松开 = 点击（回卡片模式）。
+  const ball = $('ball');
+  ball.addEventListener('pointerdown', e => {
+    if (e.target.closest('.ball-btn')) return;   // 落在小按钮上不归球管
+    e.preventDefault();
+    const sx = e.screenX, sy = e.screenY;
+    let moved = false;
+    window.floatApi.dragBegin();
+    const move = ev => {
+      const dx = ev.screenX - sx, dy = ev.screenY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      moved = true;
+      window.floatApi.dragBy(dx, dy);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      if (!moved) { mode = 'card'; applyMode(); window.floatApi.setMode('card'); }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
 }
 
 fetchFeed(); fetchStats(); connect();
