@@ -6,7 +6,7 @@
 //   type: tool info {...}                                                       → 工具调用事件
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, toolNameCounts, markKind, listDirCached } from './shared.mjs';
+import { files, entries, addEntry, toolNameCounts, markKind, listDirCached, readCompleteLines } from './shared.mjs';
 
 const CA_TS = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d{3}/;
 const CA_TOKENS = /"input":(\d+),"output":(\d+),"reasoning":(\d+),"cache":\{"write":(\d+),"read":(\d+)\}/;
@@ -47,15 +47,10 @@ export function scanCodearts(agent, root, onlyFile) { // onlyFile 见 scanClaude
     const data = prev?.data || { turns: [], emitted: 0 };
     if (s <= off) { files.set(key, { agent, kind: 'codearts', m, s, off, data }); markKind('codearts'); continue; }
     try {
-      const fd = fs.openSync(fp, 'r');
-      const buf = Buffer.alloc(s - off);
-      fs.readSync(fd, buf, 0, s - off, off);
-      fs.closeSync(fd);
-      const text = buf.toString('utf8');
-      const lastNl = text.lastIndexOf('\n');
-      if (lastNl < 0) { files.set(key, { agent, kind: 'codearts', m, s, off, data }); markKind('codearts'); continue; }
-      const newOff = off + lastNl + 1;
-      for (const line of text.slice(0, lastNl).split('\n')) {
+      const rd = readCompleteLines(fp, off, s);
+      if (!rd) { files.set(key, { agent, kind: 'codearts', m, s, off, data }); markKind('codearts'); continue; }
+      const newOff = rd.newOff;
+      for (const line of rd.lines) {
         const tsm = line.match(CA_TS);
         const ts = tsm ? Date.parse(tsm[1].replace(' ', 'T')) : 0; // 日志是本地时间
         const cur = data.turns[data.turns.length - 1];

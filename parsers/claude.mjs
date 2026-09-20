@@ -4,7 +4,7 @@
 // 逐行增量解析 transcript：user 文本消息开新 turn，assistant 累加 usage/tools
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir, trunc } from './shared.mjs';
+import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir, trunc, readCompleteLines } from './shared.mjs';
 
 export function claudeUserText(content) {
   if (typeof content === 'string') return content;
@@ -92,16 +92,10 @@ export function scanClaude(agent, root, onlyFile) {
       const data = prev?.data || { cwd: '', turns: [], emitted: 0 };
       if (s <= off) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; }
       try {
-        const fd = fs.openSync(fp, 'r');
-        const buf = Buffer.alloc(s - off);
-        fs.readSync(fd, buf, 0, s - off, off);
-        fs.closeSync(fd);
-        const text = buf.toString('utf8');
-        const lastNl = text.lastIndexOf('\n');
-        if (lastNl < 0) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; } // 尚无完整行
-        const chunk = text.slice(0, lastNl);
-        const newOff = off + lastNl + 1;
-        for (const line of chunk.split('\n')) {
+        const rd = readCompleteLines(fp, off, s);
+        if (!rd) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; } // 尚无完整行
+        const newOff = rd.newOff;
+        for (const line of rd.lines) {
           if (!line.trim()) continue;
           let j; try { j = JSON.parse(line); } catch { continue; }
           if (j.cwd && !data.cwd) data.cwd = j.cwd;

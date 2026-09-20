@@ -7,7 +7,7 @@
 //   没有 AI 输出正文；而这张库里什么都有 —— 逐轮的 prompt/completion/cache 精确用量（
 //   server_history_info.extra_info 的 exact_* 字段）、每次工具调用的入参与返回（chat_message_task
 //   的 plan_item JSON）、每轮的用户输入与最终回答、项目路径、会话标题。差异不是「多一点少一点」，
-//   是「整张卡片从空的变成满的」。密钥说明见 README「Trae 的 SQLCipher 库」一节。
+//   是「整张卡片从空的变成满的」。密钥说明见 REFERENCE.md「Trae 的 SQLCipher 库」一节。
 //
 // SQLCipher 解密（纯 JS，零依赖；参数取自 sqlcipher.c 与实测爆破）：
 //   · 页面 4096 字节；page1 头 16 字节是 salt（明文，不参与加密），其余页从 0 起

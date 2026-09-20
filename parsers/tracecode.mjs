@@ -4,7 +4,7 @@
 //
 // 定位（R23 起）：**回退源**。TraeCode/TraeWork 的完整会话数据在
 // ModularData/ai-agent/database.db（SQLCipher 加密库）——该库现在由 parsers/traedb.mjs 读取
-// （密钥配置项 traeKey，见 README「Trae 的 SQLCipher 库」）；主文件 scanTraeAgent 在库读不出来时
+// （密钥配置项 traeKey，见 REFERENCE.md「Trae 的 SQLCipher 库」）；主文件 scanTraeAgent 在库读不出来时
 // （没配密钥 / 密钥不对 / 库正在被写）自动回退到本文件。所以这里的原则是**保留骨架能力**：
 // 事件、工具名、状态都有，token 与 AI 正文没有（见下面「口径限制」），不必也不该去猜。
 // 这台机器上库一直读得出来时，这份解析器就不会被调用（两边同时上线=每轮两张重复卡片，
@@ -36,7 +36,7 @@
 //     renderer.log 没有 LLM 调用级别的独立 token_count 事件，无法精确计数多次调用）
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, addEntry, markKind, listDirCached, isDir } from './shared.mjs';
+import { files, addEntry, markKind, listDirCached, isDir, readCompleteLines } from './shared.mjs';
 
 // 行首时间戳：2026-09-17T15:47:57.011+08:00
 const TRAE_TS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\s+\[info\]\s+\[ai-chat\/v2\]\s+\[(\w+)\]\s+(.*)$/;
@@ -150,15 +150,10 @@ function scanTraeRendererFile(agent, kind, fp, onlyFile) {
   // turns: [turnEntry]；bySidSeq: sessionId -> 下一个 seq（用于给新 metadata 分配序号）
   if (s <= off) { files.set(key, { agent, kind, m, s, off, data }); markKind(kind); return true; }
   try {
-    const fd = fs.openSync(fp, 'r');
-    const buf = Buffer.alloc(s - off);
-    fs.readSync(fd, buf, 0, s - off, off);
-    fs.closeSync(fd);
-    const text = buf.toString('utf8');
-    const lastNl = text.lastIndexOf('\n');
-    if (lastNl < 0) { files.set(key, { agent, kind, m, s, off, data }); markKind(kind); return true; }
-    const newOff = off + lastNl + 1;
-    for (const line of text.slice(0, lastNl).split('\n')) {
+    const rd = readCompleteLines(fp, off, s);
+    if (!rd) { files.set(key, { agent, kind, m, s, off, data }); markKind(kind); return true; }
+    const newOff = rd.newOff;
+    for (const line of rd.lines) {
       const ev = parseLine(line);
       if (!ev || !ev.json) continue;
       const sid = ev.json.sessionId || ev.json.session_id;

@@ -38,7 +38,7 @@ const PORT = 14592;
 // —— 口径指纹的金标准 ——
 // sha 变了 = 落盘 turns 的内容变了 = 口径变了 = 必须 bump PARSER_REV 并更新这里。
 const GOLDEN = {
-  codex: { rev: 1, sha: 'a5b4baa6abaf' },
+  codex: { rev: 3, sha: 'a5b4baa6abaf' },
 };
 
 const work = path.join(os.tmpdir(), 'al-parserrev-' + Date.now());

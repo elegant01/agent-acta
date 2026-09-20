@@ -58,10 +58,17 @@ export const sorted = { cache: null };
 // tracecode / tracework 走 codearts 那种「文本日志 + off 增量读」：renderer.log 在会话进行中持续追加，
 // 用 mtime+size 签名跳过没变的文件、用 off 续读新增行，故进 OFF_KINDS（data.sessions[] 持久化）。
 export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', 'codex', 'kimi', 'copilot', 'tracecode', 'tracework',
+  // doubao（豆包 Work 智能体）：trajectory.jsonl 是逐行追加的 OpenAI 风格消息流，逐行 off 续读
+  // 语义与 claude 完全一致，故进 OFF_KINDS；assignment.md 时间戳随 data 一起落盘。
+  'doubao',
   // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，逐行 off 续读语义与 claude 完全一致。
-  // ⚠️ 它**不进**下面的 PARSER_REV 表：它的「落盘 turns 口径」版本不按 kind 走、按 **agent 走**
-  //（同一个 kind 下每个 agent 的 rules 可以各不相同），版本号 rulesRev / 指纹 rulesHash 随 config
-  // 一起落盘，由主文件在 loadIndex 恢复时逐文件比对（见 agent-acta-server.mjs loadIndex restore）。
+  // 它的「**rules** 口径」版本不按 kind 走、按 **agent 走**（同一 kind 下每个 agent 的 rules 可以
+  // 各不相同），版本号 rulesRev / 指纹 rulesHash 随 config 一起落盘，由主文件在 loadIndex 恢复时
+  // 逐文件比对（见 agent-acta-server.mjs loadIndex restore）。
+  // 但 kind 级编号仍然要有，两者管的是不同的东西：rulesRev 管「这个 agent 的 rules 变了」，
+  // PARSER_REV['generic-jsonl'] 管「**所有** generic agent 共用的解析器代码变了」——
+  // 比如 readCompleteLines 那个字节偏移 bug，它跟 rules 一个字都没关系，rulesHash 不会变，
+  // 只靠逐文件比对就永远作废不了那份被污染的 index。
   'generic-jsonl']);
 
 // 解析器修订号：某个 kind 的「落盘 turns 内容」口径变了就 +1（否则老 index 恢复出来的条目还是旧口径，
@@ -88,7 +95,19 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             老 index 的轮没有这些字段，不 bump 的话 qoder 卡片会全显 0。
 // claude:6 —— 用户中断开卡标 aborted："[Request interrupted by user]" 不再混在真实请求里当 ok，
 //             落盘 turns 每轮多了 aborted 字段，老 index 没有，bump 让 claude 系（claude/qoder/qoder-cn）重扫。
-export const PARSER_REV = { buddyjsonl: 3, claude: 6, kimi: 3, codex: 2, copilot: 1, codearts: 1, tracecode: 2, tracework: 2 };
+// doubao:1 —— 首次接入（R26）。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 model/usage 字段）
+//             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来。
+// 2026-09-20 增量读字节偏移修复（除 copilot 外全部 kind +1，另补 jsonl / generic-jsonl 两个此前没编号的）——
+//             增量读的 off 是**字节**偏移，旧写法却拿解码后字符串的 `lastIndexOf('\n')` 当字节用：
+//             一个 CJK 字符 3 字节 1 字符，于是 newOff 每轮偏小一段，同一段行被反复解析，
+//             data.turns 攒出幽灵轮次并**随 index 永久落盘**（doubao 实测 9 行用户消息解析成 12 轮，
+//             页面表现为「详情用户输入为空 / 串到别轮」）。改成 shared 的 readCompleteLines 后，
+//             盘上那份带幽灵的 index 必须整体作废重扫 —— 不 bump 就永远错下去，且不会自愈。
+//             copilot 不在其列：它本来就是按字节算的（consumed = Buffer.byteLength），口径没变。
+// buddyjsonl:5 —— 开轮按用户消息 id 去重：源会把同一条用户消息重写一次（jsonl 只追加 → 两行同 id，
+//             第二行把同一段话包进 <user_query>），不去重就一张卡变两张（本机 149 份会话实测 7 对）。
+//             另：data 多了 uids 字段（已见用户消息 id），落盘内容变了，同样必须 bump。
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 7, 'generic-jsonl': 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。
@@ -261,6 +280,22 @@ export function trunc(s, full, flag) {
   if (full || s.length <= 800) return s;
   flag.t = true;
   return s.slice(0, 800);
+}
+
+// ---------------- 增量读「从 off 起的完整行」（所有按 off 续读的解析器共用） ----------------
+// off 是**字节**偏移，找行尾就必须用字节下标：一个汉字占 3 字节但只有 1 个字符，
+// 先 buf.toString('utf8') 再拿字符串 lastIndexOf('\n') 的结果当字节用，off 会每轮倒退一段，
+// 同一段行被反复解析 —— doubao 实测 9 行用户消息攒出 12 个 turn（页面因此出现幽灵卡片 + 详情串轮）。
+// 返回 null = 这一段里还没有完整行（半截尾巴），调用方保持 off 不变、下一轮再读。
+export function readCompleteLines(fp, off, size) {
+  const fd = fs.openSync(fp, 'r');
+  try {
+    const buf = Buffer.alloc(size - off);
+    fs.readSync(fd, buf, 0, size - off, off);
+    const end = buf.lastIndexOf(0x0a);
+    if (end < 0) return null;
+    return { lines: buf.subarray(0, end).toString('utf8').split('\n'), newOff: off + end + 1 };
+  } finally { fs.closeSync(fd); }
 }
 
 // ---------------- 目录列表缓存（dir mtime 不变则复用 names，省去每 3s 全量 readdir） ----------------

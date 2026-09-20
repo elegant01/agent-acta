@@ -39,7 +39,13 @@ const NAME_ALIASES = {
 // 注：`kimi-desktop` / `KimiDesktop` 这两个**不在**这里 —— 它们已经从「猜的路径」升级成
 // 「有明确锚点的真路径」（读它的 daimon-storage.json → shareDir → 内嵌 kimi-code home，见
 // kimiDesktopSessionsRoots）。剩下的三个仍旧只是「论坛里提过的落盘位置」，没有格式样本。
-const PROBE_ONLY_BASES = { kimi: ['kimi-work', 'kimi-webbridge', 'kimi-desktop-updater'] };
+const PROBE_ONLY_BASES = {
+  kimi: ['kimi-work', 'kimi-webbridge', 'kimi-desktop-updater'],
+  // doubao 应用根目录（`%LOCALAPPDATA%\DoubaoWork`）：会话日志真正在它底下的
+  // `User Data\Default\.doubaowork\...`，但不同安装/平台的具体摆法只在本机验证过 Windows 一条，
+  // 归入「只给诊断看」——机器上装了但路径不对时，诊断里能一眼看到候选路径与顶层结构。
+  doubao: ['DoubaoWork', 'Doubao'],
+};
 // 把「若干名字 → 各平台约定目录」展开（candidateBases 与 probeBases 共用）
 //
 // 这里就是「四平台都能用」里**平台相关的那一半**，它按 `process.platform` 分支、不认具体 agent：
@@ -117,6 +123,13 @@ function candidateBases(name) {
   // 既不是 `~/.opencode`，也不是 `%APPDATA%\opencode`。basesFor 只在 POSIX 分支里铺 .local/share，
   // 所以这里给它单补一条（其余平台与 basesFor 的结果重复，Set 去重后无副作用）。
   if (name === 'opencode') out.push(path.join(HOME, '.local', 'share', 'opencode'));
+  // doubao（豆包 Work）的会话根在应用数据目录深处，不走 `~/.doubaowork` 约定：
+  //   Windows 实测 = `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace`
+  // （basesFor 的 `%LOCALAPPDATA%\doubaowork` 小写写法不存在，auto-discovery 靠这条真路径命中；
+  //   上层目录的其它摆法交给 doubaoSessionsRoot 逐层下探，见下。）
+  if (name === 'doubao' && process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    out.push(path.join(process.env.LOCALAPPDATA, 'DoubaoWork', 'User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace'));
+  }
   return [...new Set(out)];
 }
 
@@ -594,6 +607,73 @@ export function traeLogsFromDb(dbPath) {
 }
 
 
+// ---------------- doubao（豆包 Work 智能体，trajectory.jsonl） ----------------
+// 落盘：<workspace>/.sessions/<会话 id>/agents/<agent id>/system/trajectory.jsonl
+//   OpenAI 风格逐行 jsonl（{"role":"user"|"assistant"|"tool",…}），user 开轮、assistant 累加、
+//   tool 行按 tool_call_id 回填。同目录 assignment.md 是每轮 user 消息的 ISO 时间戳源。
+//
+// 判据 = 目录结构 + 内容，读盘量压到最小（嗅探每 3s 走一轮）：
+//   最多看 8 个会话 × 8 个 agent × 每个 trajectory 头 4KB，要求其中至少一条记录的
+//   role 是 user/assistant/tool 之一。`agents/<id>/system/trajectory.jsonl` 这个摆法
+//   加上 role 字段双保险，不会把别的工具的 trajectory.jsonl 误认进来。
+export function hasDoubaoSessions(base) {
+  if (!isDir(base)) return false;
+  let s = 0;
+  try {
+    for (const sid of listDirCached(base) || []) {
+      if (++s > 8) break;
+      const agents = path.join(base, sid, 'agents');
+      if (!isDir(agents)) continue;
+      for (const aid of (listDirCached(agents) || []).slice(0, 8)) {
+        const fp = path.join(agents, aid, 'system', 'trajectory.jsonl');
+        if (!isFile(fp)) continue;
+        try {
+          const st = fs.statSync(fp);
+          if (st.size < 8) continue; // 空文件 / 只有半行：不算
+          const fd = fs.openSync(fp, 'r');
+          try {
+            const buf = Buffer.alloc(Math.min(4096, st.size));
+            const n = fs.readSync(fd, buf, 0, buf.length, 0);
+            const head = buf.toString('utf8', 0, n);
+            for (const line of head.split('\n')) {
+              if (!line.includes('"role"')) continue;
+              try {
+                const j = JSON.parse(line);
+                if (j.role === 'user' || j.role === 'assistant' || j.role === 'tool') return true;
+              } catch {}
+            }
+          } finally { fs.closeSync(fd); }
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// 从用户填的任意一层路径解析出 `.sessions` 根（找不到返回 null）。
+// 处理两层意思：① base 本身就是 .sessions；② base 是它上面任意一层（DoubaoWork 应用根 /
+// User Data / Default / .doubaowork / agent_mode / workspace），沿已知目录名逐层下探。
+// 下探是「名字命中」+「内容验证」双闸：名字猜错不会误认（最后一道是 hasDoubaoSessions 的
+// 内容判据），所以可以放心把非 doubao 的目录也放进来探。
+const DOUBAO_DESCENT = ['User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace'];
+export function doubaoSessionsRoot(base) {
+  if (!isDir(base)) return null;
+  if (path.basename(base) === '.sessions' && hasDoubaoSessions(base)) return base;
+  let cur = base;
+  for (let i = 0; i < 6; i++) {
+    const s = path.join(cur, '.sessions');
+    if (isDir(s) && hasDoubaoSessions(s)) return s;
+    let next = null;
+    for (const d of DOUBAO_DESCENT) {
+      const p = path.join(cur, d);
+      if (isDir(p)) { next = p; break; }
+    }
+    if (!next) return null;
+    cur = next;
+  }
+  return null;
+}
+
 //   buddy 型:  同上目录结构，但记录格式不同（codebuddy / workbuddy）
 //   codearts 型: <base>/User/logs/CodeArts Agent-*.log（sessions 字段存 logs 目录）
 //   gemini 型:  <base>/tmp/<项目slug>/{chats/session-*.json, logs.json}（sessions 字段存 tmp 目录）
@@ -634,6 +714,11 @@ export function sniffBase(base) {
   }
   // Copilot：session-state/*/events.jsonl 必须抢在通用目录兜底之前，否则 ~/.copilot 会被误判为未知目录。
   if (hasCopilotSessions(base)) return { kind: 'copilot', sessions: base, traces: null };
+  // doubao：workspace/.sessions/<会话 id>/agents/<agent id>/system/trajectory.jsonl。
+  // 必须排在 atomcode 兜底（isDir(sessions) 就认）之前——用户手工填的可能就是 .sessions /
+  // workspace / 应用根任意一层，全由 doubaoSessionsRoot 下探解析；内容判据兜底，不会误接。
+  const dbSess = doubaoSessionsRoot(base);
+  if (dbSess) return { kind: 'doubao', sessions: dbSess, traces: null };
   const sessions = path.join(base, 'sessions');
   const traces = path.join(base, 'traces');
   const projects = path.join(base, 'projects');

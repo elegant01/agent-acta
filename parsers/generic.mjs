@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir, toText } from './shared.mjs';
+import { files, entries, addEntry, modelName, modelList, windowOf, markKind, listDirCached, isDir, toText, readCompleteLines } from './shared.mjs';
 
 // ---------------- 路径与表达式的白名单 ----------------
 // 路径段：name | name[]（迭代数组） | name[k=v]（按字段过滤数组元素）。
@@ -369,19 +369,13 @@ export function scanGeneric(agent, conf, root, onlyFile) {
         markKind('generic-jsonl'); continue;
       }
       try {
-        const fd = fs.openSync(fp, 'r');
-        const buf = Buffer.alloc(s - off);
-        fs.readSync(fd, buf, 0, s - off, off);
-        fs.closeSync(fd);
-        const text = buf.toString('utf8');
-        const lastNl = text.lastIndexOf('\n');
-        if (lastNl < 0) {   // 尚无完整行（半行）：只记状态不解析
+        const rd = readCompleteLines(fp, off, s);
+        if (!rd) {   // 尚无完整行（半行）：只记状态不解析
           files.set(key, { agent, kind: 'generic-jsonl', m, s, off, rr: conf.rulesRev, rh: conf.rulesHash, data });
           markKind('generic-jsonl'); continue;
         }
-        const chunk = text.slice(0, lastNl);
-        const newOff = off + lastNl + 1;
-        for (const line of chunk.split('\n')) {
+        const newOff = rd.newOff;
+        for (const line of rd.lines) {
           if (!line.trim()) continue;
           let j; try { j = JSON.parse(line); } catch { continue; }
           processLine(j, compiled, data);

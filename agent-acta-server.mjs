@@ -39,6 +39,7 @@ import { files, entries, srcs, pidCwd, dirty, removedIds, agentNotices, kindDirt
 import { scanAtomcodeDir, atomcodeDirs, atomcodeEntryContent } from './parsers/atomcode.mjs';
 import { scanTraces, resolveCwd, setAgentConfs } from './parsers/trace.mjs';
 import { scanClaude, claudeEntryContent } from './parsers/claude.mjs';
+import { scanDoubao, doubaoEntryContent } from './parsers/doubao.mjs';
 import { scanBuddy, buddyEntryContent } from './parsers/buddy.mjs';
 import { scanCodex, codexEntryContent } from './parsers/codex.mjs';
 import { scanKimi, kimiEntryContent } from './parsers/kimi.mjs';
@@ -178,7 +179,7 @@ const DEFAULT_AGENTS = {
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 // traework 与 trae 都在名单里：装在同一台机器上的两个产品（Trae CN / Trae Work / Trae SOLO）
 // 各自走 NAME_ALIASES 中的不同别名，被 sniffBase 区分成 tracecode 与 tracework 两个 kind。
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode'];
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
 
@@ -547,7 +548,7 @@ function diagnose() {
           : (row.kind === 'traedb' && traeDbErr.get(name))
             ? 'SQLCipher 库认出来了，但读不出来：' + traeDbErr.get(name) +
               '（库里是 Trae 的完整会话记录；没配 traeKey 时只能用 renderer.log 的骨架数据，' +
-              '密钥的获取办法见 README「Trae 的 SQLCipher 库」一节）'
+              '密钥的获取办法见 REFERENCE.md「Trae 的 SQLCipher 库」一节）'
             : (row.kind === 'copilot' && copilotScanErr.get(name))
               ? 'Copilot 目录认出来了，但最近一次读取用量库失败：' + copilotScanErr.get(name) +
                 '（正文仍会从 session-state/*/events.jsonl 解析；用量库恢复后自动补齐）'
@@ -781,15 +782,14 @@ function loadIndex() {
     for (const [p, f] of arr || []) {
       if (!OFF_KINDS.has(f.kind)) continue;
       // 解析器改过口径的 kind：老 rev 的 state 直接丢弃（让它重扫），否则恢复出来的是旧口径条目。
-      // 例外：generic-jsonl（R18）不按 kind 级 rev 走 —— 同一 kind 下每个 agent 的 rules 各不相同，
-      // 口径版本（rulesRev/rulesHash）随 config 按 agent 落盘，这里逐文件比对，对不上整份丢弃重扫。
+      // kind 级编号查的是「共用解析器代码」，对所有 OFF_KINDS 一视同仁，包括 generic-jsonl；
+      // generic-jsonl 另外还要按 agent 比对 rulesRev/rulesHash（rules 口径），两道都不过关才恢复。
+      const need = PARSER_REV[f.kind];
+      if (need != null && rev !== need) continue;
       if (f.kind === 'generic-jsonl') {
         const gc = agentConfs.get(f.agent);
         if (!gc || gc.kind !== 'generic-jsonl') continue;
         if (f.rr !== gc.rulesRev || f.rh !== gc.rulesHash) continue;
-      } else {
-        const need = PARSER_REV[f.kind];
-        if (need != null && rev !== need) continue;
       }
       // 恢复前校验 mtime/size 与磁盘一致，不一致丢弃让其重扫
       let st; try { st = fs.statSync(p); } catch { continue; }
@@ -878,6 +878,8 @@ function scanBranch(conf) {
     case 'trace': return { kind: 'trace', list: conf.traces };
     case 'codearts': return { kind: 'codearts', list: conf.sessions };
     case 'claude': return { kind: 'claude', list: conf.sessions };
+    // doubao（豆包 Work 智能体）：list = .sessions 根，解析器内部枚举 <会话>/agents/<agent>/system/trajectory.jsonl
+    case 'doubao': return { kind: 'doubao', list: conf.sessions };
     case 'generic-jsonl': return { kind: 'generic-jsonl', list: conf.sessions };
     case 'buddyjsonl': return { kind: 'buddyjsonl', list: conf.sessions };
     case 'codex': return { kind: 'codex', list: conf.sessions };
@@ -937,6 +939,8 @@ function scanOneAgent(agent, conf, onlyFile) {
     if (b.kind === 'trace') scanTraces(agent, b.list);
     else if (b.kind === 'codearts') scanCodearts(agent, b.list, onlyFile);
     else if (b.kind === 'claude') scanClaude(agent, b.list, onlyFile);
+    // doubao（豆包 Work 智能体）：trajectory.jsonl 逐行 off 增量，轮时间与 assignment.md 对齐
+    else if (b.kind === 'doubao') scanDoubao(agent, b.list, onlyFile);
     // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，rules/sniff 全在 conf 上
     else if (b.kind === 'generic-jsonl') scanGeneric(agent, conf, b.list, onlyFile);
     else if (b.kind === 'buddyjsonl') scanBuddy(agent, b.list, onlyFile);
@@ -1115,6 +1119,8 @@ function entryContent(id, full) {
   try {
     if (src.kind === 'atomcode') return atomcodeEntryContent(src, full, entries.get(id));
     if (src.kind === 'claude') return claudeEntryContent(src, full);
+    // doubao（豆包 Work 智能体）：重读 trajectory.jsonl 按 src.turn 过滤，工具按 tool_call_id 回填
+    if (src.kind === 'doubao') return doubaoEntryContent(src, full);
     // R18 generic-jsonl：声明式详情 —— 用同一套 rules 重读转录重建正文（工具输出回填不做，
     // 见 parsers/generic.mjs 的能力声明）。
     if (src.kind === 'generic-jsonl') {
@@ -1772,7 +1778,7 @@ function setCtxWindows(list) {
 
 // ---------------- Trae 密钥抓取（页面「解密」按钮的服务端） ----------------
 // traeKey 是**每台机器一把**的 32 字节随机密钥，只存在于 Trae 宿主进程的内存里（磁盘上没有、
-// 也推不出来，见 README「Trae 的 SQLCipher 库」）。页面按钮 → 这里 spawn tools/grab-trae-key.ps1：
+// 也推不出来，见 REFERENCE.md「Trae 的 SQLCipher 库」）。页面按钮 → 这里 spawn tools/grab-trae-key.ps1：
 // 脚本先普通权限扫一遍，扫不到就自己弹 UAC 提权重来 —— 提权那一半的 stdout 父进程拿不到，
 // 所以双方约定用「结果文件」这种最土也最可靠的方式带回 {ok, key?, error?, message?}。
 //   完成信号 = 子进程退出（脚本在提权接管后会等结果文件出现才退，见 ps1 里那段注释）+
@@ -1795,7 +1801,7 @@ const CAPTURE_ERRS = {
   'elevation-canceled': '管理员授权被拒绝（UAC 弹窗）。Trae 的宿主进程带反调试，读它的内存必须过一次 UAC —— 重试并在弹窗上点「是」。',
   'scan-error': '抓取脚本出错',
   'timeout': '抓取超时（脚本没在预期时间内写回结果）。请重试；若 Trae 刚启动，先在 Trae 里发一条消息。',
-  'script-exit': '抓取脚本退出且没有写回结果（提权弹窗被关掉，或被安全软件/PowerShell 执行策略拦住）。重试一次并在 UAC 弹窗上点「是」；若反复出现，可照 README 的手动命令自查。',
+  'script-exit': '抓取脚本退出且没有写回结果（提权弹窗被关掉，或被安全软件/PowerShell 执行策略拦住）。重试一次并在 UAC 弹窗上点「是」；若反复出现，可照 REFERENCE.md 的手动命令自查。',
 };
 function captureErrText(code, detail) {
   // 未知错误码也保留原文：新脚本版本加了码但服务端还没认识时，宁可难看也别吞掉线索

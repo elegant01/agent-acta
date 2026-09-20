@@ -13,9 +13,12 @@
 //   2) token 用量挂在「每次 LLM 调用」的记录上，既可能在 message:assistant 也可能在 function_call，
 //      按 providerData.messageId 去重累加（实测累加值 == turn-metrics.tokenDelta，可互相校验）；
 //      且 usage.input_tokens 含缓存命中，要减去 cache_read_input_tokens 才与 claude 口径一致。
+//   3) 同一条用户消息会被源重写一次（jsonl 只追加 → 两行、`id` 相同，第二行把同一段话包进
+//      <user_query>），两边时间戳与抽取正文一致 —— 开轮按 `id` 去重（扫描/详情同一判据），
+//      否则一张卡变两张（本机 149 份会话实测 7 对）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, markKind, listDirCached, isDir, trunc } from './shared.mjs';
+import { files, entries, addEntry, markKind, listDirCached, isDir, trunc, readCompleteLines } from './shared.mjs';
 
 export const BUDDY_SKIP_RE = /^(<command-name>|<local-command|<system-reminder|<cb_summary>)/;
 
@@ -100,18 +103,13 @@ export function scanBuddy(agent, root, onlyFile) { // onlyFile 见 scanClaude �
         continue;
       }
       const off = prev?.off || 0;
-      const data = prev?.data || { cwd: '', title: '', sessionId: '', turns: [], emitted: 0 };
+      const data = prev?.data || { cwd: '', title: '', sessionId: '', turns: [], emitted: 0, uids: [] };
       if (s <= off) { files.set(key, { agent, kind: 'buddyjsonl', m, s, off, data }); markKind('buddyjsonl'); continue; }
       try {
-        const fd = fs.openSync(fp, 'r');
-        const buf = Buffer.alloc(s - off);
-        fs.readSync(fd, buf, 0, s - off, off);
-        fs.closeSync(fd);
-        const text = buf.toString('utf8');
-        const lastNl = text.lastIndexOf('\n');
-        if (lastNl < 0) { files.set(key, { agent, kind: 'buddyjsonl', m, s, off, data }); markKind('buddyjsonl'); continue; } // 尚无完整行
-        const newOff = off + lastNl + 1;
-        for (const line of text.slice(0, lastNl).split('\n')) {
+        const rd = readCompleteLines(fp, off, s);
+        if (!rd) { files.set(key, { agent, kind: 'buddyjsonl', m, s, off, data }); markKind('buddyjsonl'); continue; } // 尚无完整行
+        const newOff = rd.newOff;
+        for (const line of rd.lines) {
           if (!line.trim()) continue;
           let j; try { j = JSON.parse(line); } catch { continue; }
           if (j.cwd && !data.cwd) data.cwd = j.cwd;
@@ -120,6 +118,14 @@ export function scanBuddy(agent, root, onlyFile) { // onlyFile 见 scanClaude �
           if (j.type === 'message' && j.role === 'user') {
             const t0 = buddyUserText(j.content);
             if (!t0) continue;
+            // 同一条用户消息会被源**原地重写**一次（jsonl 只追加，故落盘两行、`id` 相同）：
+            // 先一行裸文本、紧跟一行把同一段话包进 <user_query>（实测 149 份会话共 7 对，
+            // 两边的时间戳与抽取后的正文完全一致）。不去重就一张卡变两张。
+            const umsg = j.id || null;
+            if (umsg) {
+              if (data.uids.includes(umsg)) continue;
+              data.uids.push(umsg);
+            }
             const ts = j.timestamp || 0;
             if (data.turns.length) data.turns[data.turns.length - 1].finished = true;
             data.turns.push({
@@ -182,12 +188,17 @@ export function buddyEntryContent(src, full) {
   const callByMid = new Map();  // mid -> 这一行明细
   const textByMid = new Map();  // mid -> 这次调用自己产出的正文
   const toolsByMid = new Map(); // mid -> 这次调用发起了哪些工具（同一次响应并行调几个就有几条记录）
+  const seenUser = new Set();   // 同 id 的用户消息是源自己重写的第二条，扫描侧不开轮，这里也不能数
   for (const line of lines) {
     if (!line.trim()) continue;
     let j; try { j = JSON.parse(line); } catch { continue; }
     if (j.type === 'message' && j.role === 'user') {
       const t0 = buddyUserText(j.content);
       if (!t0) continue; // 与 scanBuddy 同口径跳过注入/命令消息
+      if (j.id) {
+        if (seenUser.has(j.id)) continue;
+        seenUser.add(j.id);
+      }
       turnIdx++;
       if (turnIdx > src.turn) break;
       if (turnIdx === src.turn) { out.user = t0; prevTs = j.timestamp || 0; }

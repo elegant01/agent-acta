@@ -17,7 +17,7 @@
 // 增量：文件按 off 续读（OFF_KINDS 已含 kimi），turn 按 idx 重发（进行中的轮原地更新）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, windowOf, markKind, toText, trunc } from './shared.mjs';
+import { files, entries, addEntry, modelName, windowOf, markKind, toText, trunc, readCompleteLines } from './shared.mjs';
 import { kimiWires } from './discovery.mjs';
 
 export function kimiIdBase(fp) { return 'k#' + fp.replace(/[\\/:]/g, '~') + '#'; }
@@ -102,15 +102,10 @@ export function scanKimiFile(agent, fp, cwd, sessName, slug) {
   if (!data.sessName && sessName) data.sessName = sessName;
   if (s <= off) { files.set(key, { agent, kind: 'kimi', m, s, off, data }); markKind('kimi'); return true; }
   try {
-    const fd = fs.openSync(fp, 'r');
-    const buf = Buffer.alloc(s - off);
-    fs.readSync(fd, buf, 0, s - off, off);
-    fs.closeSync(fd);
-    const text = buf.toString('utf8');
-    const lastNl = text.lastIndexOf('\n');
-    if (lastNl < 0) { files.set(key, { agent, kind: 'kimi', m, s, off, data }); markKind('kimi'); return true; }
-    const newOff = off + lastNl + 1;
-    for (const line of text.slice(0, lastNl).split('\n')) {
+    const rd = readCompleteLines(fp, off, s);
+    if (!rd) { files.set(key, { agent, kind: 'kimi', m, s, off, data }); markKind('kimi'); return true; }
+    const newOff = rd.newOff;
+    for (const line of rd.lines) {
       if (!line.trim()) continue;
       let j; try { j = JSON.parse(line); } catch { continue; }
       const ts = typeof j.time === 'number' ? j.time : 0;

@@ -1497,7 +1497,7 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
         <el-input v-model="addForm.name" placeholder="如 claude、trae、cursor…" @keyup.enter="submitAdd"></el-input>
         <div class="form-tip">留空路径时按平台自动探测：~/.名称（全平台）、%APPDATA%（Win）、Application Support（mac）、~/.config（Linux/HarmonyOS）</div>
         <div class="form-tip">已知 agent（claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode）服务启动时会自动发现，无需手动添加。</div>
-        <div class="form-tip">hermes / openclaw / qwen / doubao / hunyuan / grok 目前<b>只有图标、没有解析器</b>：不会被自动发现，手动添加也会因识别不到日志结构而失败（R16 遗留）。</div>
+        <div class="form-tip">hermes / openclaw / qwen / hunyuan / grok 目前<b>只有图标、没有解析器</b>：不会被自动发现，手动添加也会因识别不到日志结构而失败（R16 遗留）。</div>
       </el-form-item>
       <el-form-item label="日志路径（可选）">
         <el-input v-model="addForm.path" placeholder="手动指定根目录，或 sessions / projects 目录" @keyup.enter="submitAdd"></el-input>
@@ -1604,7 +1604,8 @@ const PALETTE = ['#3b74e7', '#18a058', '#7c5cd6', '#c26a1b', '#c2185b', '#0e9aa7
 const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', openclaw: 'openclaw-color.svg', qoder: 'qoder-color.svg', 'qoder-cn': 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg', gemini: 'gemini-color.svg', kimi: 'kimi.svg', 'zcode': 'zai.svg', 'dsh': 'deepseek-harness-whale.svg', hermes: 'hermesagent.svg', qwen: 'qwen-color.svg', doubao: 'doubao-color.svg', hunyuan: 'hunyuan-color.svg', grok: 'grok.svg', copilot: 'copilot.svg', windsurf: 'windsurf.svg' };
 // R16 遗留子项：只有图标、后端零检测的名字 —— 不会自动发现、没有解析器。
 // 用户在「添加 agent」里敲这些名字时会误以为能自动识别，必须明示（口径与需求书 R16 一致）。
-const ICON_ONLY_AGENTS = new Set(['hermes', 'openclaw', 'qwen', 'doubao', 'hunyuan', 'grok']);
+// doubao 已有解析器（R26），从「仅图标」名单里移除（图标仍在 AGENT_ICONS，正常显示）
+const ICON_ONLY_AGENTS = new Set(['hermes', 'openclaw', 'qwen', 'hunyuan', 'grok']);
 const MODEL_ICONS = [
   ['claude', 'claude-color.svg'],
   ['chatglm', 'chatglm-color.svg'], ['glm', 'zai.svg'], ['zhipu', 'zhipu-color.svg'], ['zai', 'zai.svg'],

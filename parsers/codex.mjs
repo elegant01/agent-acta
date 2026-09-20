@@ -9,7 +9,7 @@
 // <permissions instructions> 等注入内容，且注入物同样是 role=user，字段上区分不出来。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, entries, addEntry, modelName, markKind, listDirCached, isDir, toText, trunc } from './shared.mjs';
+import { files, entries, addEntry, modelName, markKind, listDirCached, isDir, toText, trunc, readCompleteLines } from './shared.mjs';
 
 export function codexIdBase(fp) { return 'x#' + fp.replace(/[\\/:]/g, '~') + '#'; }
 
@@ -63,15 +63,10 @@ export function scanCodexFile(agent, fp, names) {
   const data = prev?.data || { cwd: '', sessionId: '', turns: [], emitted: 0 };
   if (s <= off) { files.set(key, { agent, kind: 'codex', m, s, off, data }); markKind('codex'); return true; }
   try {
-    const fd = fs.openSync(fp, 'r');
-    const buf = Buffer.alloc(s - off);
-    fs.readSync(fd, buf, 0, s - off, off);
-    fs.closeSync(fd);
-    const text = buf.toString('utf8');
-    const lastNl = text.lastIndexOf('\n');
-    if (lastNl < 0) { files.set(key, { agent, kind: 'codex', m, s, off, data }); markKind('codex'); return true; }
-    const newOff = off + lastNl + 1;
-    for (const line of text.slice(0, lastNl).split('\n')) {
+    const rd = readCompleteLines(fp, off, s);
+    if (!rd) { files.set(key, { agent, kind: 'codex', m, s, off, data }); markKind('codex'); return true; }
+    const newOff = rd.newOff;
+    for (const line of rd.lines) {
       if (!line.trim()) continue;
       let j; try { j = JSON.parse(line); } catch { continue; }
       const p = j.payload || {};

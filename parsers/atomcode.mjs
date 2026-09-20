@@ -7,7 +7,7 @@
 //   datalogCalls / datalogDir —— 逐次 LLM 调用明细（数据源，atomcodeEntryContent 内部调用）
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, files, addEntry, modelList, markKind, listDirCached, isDir, trunc } from './shared.mjs';
+import { HOME, files, addEntry, modelList, markKind, listDirCached, isDir, trunc, readCompleteLines } from './shared.mjs';
 
 export function sumModel(ts, key) { return (ts.model_usage || []).reduce((a, m) => a + (m.tokens?.[key] || 0), 0); }
 
@@ -196,16 +196,11 @@ export function scanAtomcodeDir(agent, names, dir) {
     let data = prev?.data || { turnTs: {}, preview: {}, toolNames: {} };
     if (s <= off) continue;
     try {
-      const fd = fs.openSync(fp, 'r');
-      const buf = Buffer.alloc(s - off);
-      fs.readSync(fd, buf, 0, s - off, off);
-      fs.closeSync(fd);
-      const text = buf.toString('utf8');
       // 只推进到最后一个完整行，避免半截行被吞（旧版 off=size+shift 每次追加丢一条）
-      const lastNl = text.lastIndexOf('\n');
-      if (lastNl < 0) { files.set(key, { agent, kind: 'jsonl', m, s, off, data }); continue; }
-      const newOff = off + lastNl + 1;
-      for (const line of text.slice(0, lastNl).split('\n')) {
+      const rd = readCompleteLines(fp, off, s);
+      if (!rd) { files.set(key, { agent, kind: 'jsonl', m, s, off, data }); continue; }
+      const newOff = rd.newOff;
+      for (const line of rd.lines) {
         const tm = line.match(/"turn_id":(\d+)/), tsm = line.match(/"ts":(\d+)/);
         if (!tm || !tsm) continue;
         const tid = tm[1];

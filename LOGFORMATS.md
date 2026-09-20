@@ -1,7 +1,7 @@
 # AgentLog —— 支持的日志格式与解析边界
 
-本文件收录各 agent 日志格式的字段口径、解析边界与踩坑记录（拆自主 README 的「支持的日志格式」章节）。
-主 README 保留速查与使用说明。
+本文件收录各 agent 日志格式的字段口径、解析边界与踩坑记录（拆自 REFERENCE.md 的「支持的日志格式」章节）。
+速查与使用说明见 README.md，完整口径与排障见 REFERENCE.md。
 
 ## 格式总览
 
@@ -16,6 +16,7 @@
 | cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ✅ 新版取 `<timestamp>`；老版退回转录文件的 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
+| doubao（豆包 Work 智能体） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl` | OpenAI 风格逐行消息（`{role: user/assistant/tool, content, tool_calls}`） | 轮（role=user 开轮，其后 assistant/tool 归本轮） | ⚠️ 转录无时间戳，取同目录 `assignment.md` 的「## [时间] 需求」按**规范化文本**对齐（匹配不到 → 0，页面显示「—」） | ❌ 转录不落盘 token/模型（恒 0、模型留空，详情 callsNote 说明）；工具出入参按 `tool_call_id` 回填 |
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
@@ -146,7 +147,7 @@
 > 项目路径、会话标题。差异不是「多一点少一点」，是「整张卡片从空的变成满的」。
 >
 > **密钥与回退**：库密钥是 raw-key 模式的 32 字节（64 位十六进制），配置在 agent 的 `traeKey` 字段
-> （抓取办法见 README「Trae 的 SQLCipher 库」一节）。**没配 / 配错 / 库正在被重写** → 自动回退
+> （抓取办法见 REFERENCE.md「Trae 的 SQLCipher 库」一节）。**没配 / 配错 / 库正在被重写** → 自动回退
 > renderer.log 骨架解析（同一个 agent 名下接着用，不另起 agent、不换 kind 名），诊断页写明回退原因；
 > 库能读时反过来清掉日志侧的旧条目 —— 两套源**永不同时在线**（同时在线就是每轮两张重复卡片）。
 > 老配置（kind 还是 tracecode/tracework）在库里就认到 database.db 时自动迁移成 traedb。
@@ -188,9 +189,9 @@
 > result.dur = 该次工具耗时）→ end 收轮。与其他 agent 同 schema（call/result 的 `i` 指 tools[] 下标）。
 >
 > **密钥轮换**：Trae 自己开库就是用这把钥匙 —— 运行中的进程内存里能找到 `PRAGMA key = "x'…'"`
-> 字符串（随包抓取工具 `tools/grab-trae-key.ps1`：提权扫一次内存，原理见 README「Trae 的 SQLCipher 库」）。
+> 字符串（随包抓取工具 `tools/grab-trae-key.ps1`：提权扫一次内存，原理见 REFERENCE.md「Trae 的 SQLCipher 库」）。
 > Trae 大版本升级 / 库重建后密钥可能换，症状是诊断页
-> 从「已接入」变成「已回退 tracecode 日志解析：密钥不对」，按 README 的步骤重抓一次即可。
+> 从「已接入」变成「已回退 tracecode 日志解析：密钥不对」，按 REFERENCE.md 的步骤重抓一次即可。
 
 ## dsh（DeepSeek Harness）
 
@@ -211,6 +212,47 @@
 > **dsh 的「N 次 LLM」怎么数的**：一次**已结算**的模型调用算一次，包括没拿到回复的那些
 > （`assistant/attempt`：报错 / 被中断）。不这么算的话，一轮全是失败时卡片会显示「0 次调用 + token 全 0」，
 > 看着像解析器没接上，而实际上确实调了、只是都失败了 —— 那种轮的状态是 error，详情里会带上源头的报错原文。
+
+## doubao（豆包 Work 智能体）
+
+> **落盘位置**（Windows 实测）：`%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl`。
+> 自动发现走的就是这条**真路径**（`~/.doubaowork` 小写约定在 Windows 上不存在，`basesFor` 铺出来的那几条都落空，
+> 靠 `candidateBases('doubao')` 单独补的这条命中）；手工填路径时，`DoubaoWork 应用根 / User Data / Default / .doubaowork /
+> agent_mode / workspace / .sessions` 任意一层都能沿已知目录名下探认出来（见 `doubaoSessionsRoot`）。
+> 探路路径（`%LOCALAPPDATA%\DoubaoWork` 应用根等，未全平台验证）只进诊断，不参与自动发现。
+>
+> **格式**：OpenAI 风格逐行消息流，一行 = 一条消息，`user` 开新轮，其后的 `assistant` / `tool` 都归这一轮，
+> 下一条 `user` 收轮：
+> `{"role":"user","content":"…"}` / `{"role":"assistant","content":"…","tool_calls":[…]}`
+> / `{"role":"tool","content":"…","tool_call_id":"…"}`。
+> calls = assistant 行数（每条 = 一次 LLM 响应）；tools = tool_calls 总数（含去重后的 toolNames，R20）；
+> 详情里工具出入参按 `tool_call_id` 精确回填。**空 user 消息不开轮**——扫描侧与详情侧共用这一条判据，
+> 两边数出来的轮序号必须一致，否则详情会串轮（`doubaoEntryContent` 与 `scanDoubao` 各写一份判据就是这次的前案）。
+>
+> **增量**：`off` 是**字节**偏移，找「最后一个完整行」必须在 Buffer 上找 `0x0a`（`shared.readCompleteLines`），
+> 不能先 `toString('utf8')` 再拿字符串的 `lastIndexOf('\n')` 当字节用——一个汉字 3 字节 1 字符，
+> 那样每轮少走 (字节数 − 字符数)，少走的那段里的整行会被下一轮重复解析，`data.turns` 攒出幽灵轮次并随 index 永久落盘。
+> 2026-09-20 本机实测：源 9 行用户消息解析成 12/13 轮，页面 25 张卡片里 8 张点开用户输入是空的。
+>
+> **转录里没有的字段（源头不落盘，解析器不编造）**：
+> - **时间戳**：每轮真实时间在同目录 `assignment.md` 的「## [ISO时间] 需求」记录里。两文件同源追加、
+>   轮数天然一致，但正文写法可能不同（skill 链接在 assignment 里是 `skill://`、在 trajectory 里是 `<本地路径>`），
+>   所以按**规范化文本**（剥 markdown 链接 → 折叠空白）匹配对齐；匹配不到、或没有 assignment.md → time=0，
+>   页面显示「—」。dur = 下一轮时间 − 本轮时间。
+> - **模型 / token / usage**：恒 0、模型留空，详情里用 callsNote 说明（与 cursor 的 callsNote 同一种诚实）。
+>   2026-09-20 全盘深挖（trajectory / assignment / Tea 埋点库 / chat IndexedDB 的 WAL 明文与压缩块）确认源头确实不落盘：
+>   - **token / usage 零命中**：任何本地库里都没有 token / prompt_tokens / usage 字段；
+>   - **模型无名字符串**：唯一模型相关数据在
+>     `%LOCALAPPDATA%\DoubaoWork\User Data\Default\IndexedDB\chrome_doubaowork-chat_0.indexeddb.leveldb`——
+>     会话列表 `conversation-list-data-project-v3` 的 `extra.model_item_key` 只有数字 key（实测 `"9"`），
+>     消息存储对象里的 `moa_model_name` 是**配置对象**（含 model_config / model_extra_params /
+>     connector_info_list / total_window_size=256000 等），**没有模型名字符串**；
+>     UI 上的「豆包」是 bot 名称（bot_id 7338286299411103781），不是模型名。
+>     模型名与 token 统计只在服务端，本地拿不到——解析器显示 0 / 留空是忠实源头，不是解析缺字段。
+>
+> **project / session**：doubao 没有项目概念，project 取 `.sessions` 的上级 workspace 目录
+> （真实容器；非空，避免空串混进项目筛选下拉）；session = `<会话 id>/<agent id>`
+> （一个会话目录里每个 agent 各有一条 trajectory，各占一行会话）。
 
 ## cursor
 
@@ -302,12 +344,13 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
 
-**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode`
+**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao`
 在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
 命中即注册（`source:auto`）；对应目录消失时自动摘除，不报错。
 （zcode 的命中条件是 `~/.zcode/cli/db/db.sqlite` 这个库本身，按内容验证三张核心表，不是看目录名。
 trae 同理：`%APPDATA%\Trae CN` 下先找 `ModularData/ai-agent/database.db`（SQLCipher 库，按「不是明文
-SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。）
+SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。
+doubao 的命中条件见上面 doubao 一节：Windows 上走 `%LOCALAPPDATA%\DoubaoWork\…` 真路径，判据 = `agents/<id>/system/trajectory.jsonl` 的目录结构 + 首行 `role` 字段双保险。）
 
 ## codex
 
@@ -344,7 +387,7 @@ SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log 
 > 任何固定大小的头部窗口都会被它挤爆。
 >
 > **一个 agent 可以有多份日志根**（kimi 就是：CLI 一份、桌面版一份，可能分在两个盘），
-> 配置里用 `sessionsExtra` 承载额外的同格式根 —— 见主 README「数据与配置」和 `rootsOf()` 的注释。
+> 配置里用 `sessionsExtra` 承载额外的同格式根 —— 见 README.md「数据与配置」与 REFERENCE.md 详解和 `rootsOf()` 的注释。
 >
 > 桌面版会话的「项目」是它自己的任务工作区（`<shareDir>/kimi/tasks/<日期>/<id>`），
 > 不是你的代码仓库 —— 那是 Work 模式一个任务一个工作区的设计，日志里只有这个路径。
