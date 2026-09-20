@@ -22,9 +22,12 @@ html.float{--bg:rgba(22,24,31,.88); --card:rgba(255,255,255,.045); --border:rgba
   --border-light:rgba(255,255,255,.07); --text:#e9ebf2; --regular:#c6cbd7; --secondary:#9aa1b0;
   --placeholder:#707685; --primary:#6b96f0; --green:#3abf7a; --red:#e8607c; --orange:#d98e4a;
   --purple:#9d82e8; --panel:rgba(255,255,255,.05); --scroll:rgba(255,255,255,.25)}
+/* ⚠️ 透明窗留边 = 阴影的落脚处，也是「点了没反应」的死区。留白必须罩得住阴影：
+   blur/2 + 下移量 ≤ 留白，超出去的部分会被窗口边**切平成直边**，看着就是卡片/球外面
+   糊了一圈方影子（旧版卡片 0 10px 34px 要 27px、只给了 8px，四方全被切）。 */
 html.float body{background:transparent;padding:12px}
 html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;
-  box-shadow:0 10px 34px rgba(0,0,0,.5);overflow:hidden}
+  box-shadow:0 4px 16px rgba(0,0,0,.5);overflow:hidden}
 /* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动。
    ⚠️ drag 区在 Windows 上是系统级命中测试，落在里面的元素收不到 click —— 所以小球也要 no-drag。 */
 html.float header{-webkit-app-region:drag;user-select:none}
@@ -34,8 +37,8 @@ html.float header a,html.float header button,html.float header .dot{-webkit-app-
 html.float .winbtn{display:inline}
 html.float header .winbtn{opacity:0;transition:opacity .2s}
 html.float header:hover .winbtn{opacity:1}
-/* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降；body 阴影边从 12 收到 8（透明死区小一点） */
-html.float body{padding:8px}
+/* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降。留白保持 12px 不动 —— 它同时是阴影的
+   落脚处（见上面那条），收到 8px 会把卡片的阴影切平。 */
 html.float header{padding:6px 8px}
 html.float #stats{padding:6px 8px}
 html.float .stat-big{font-size:15px}
@@ -59,22 +62,63 @@ html.float .grip:hover{opacity:.9 !important}
    液面高度由 JS 写 --fill（0~100）：今日 token ÷ 近 30 天里最猛的一天，封顶 100。 */
 #ball{display:none}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
-html.float.ball body{padding:12px}  /* 透明边留给球的 CSS 圆形阴影（壳已关 DWM 方影，hasShadow:false） */
+/* 球的留白同卡片：12px（html.float body 那条已经给了，这里不另设）—— 阴影罩得住才不会被切平 */
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
+/* 球体底色：左上受光 → 右下入暗的球面渐变。水面盖在它上面，所以球体的「暗角」另画在 ::after 里。 */
 html.float.ball #ball{display:block;position:relative;width:116px;height:116px;border-radius:50%;
-  background:rgba(22,24,31,.9);border:2px solid var(--green);cursor:pointer;overflow:hidden;
-  box-shadow:0 8px 24px rgba(0,0,0,.5);user-select:none;transition:border-color .3s;touch-action:none}
-html.float.ball #ball.off{border-color:var(--red)}
-#ball .water{position:absolute;left:0;right:0;bottom:0;height:calc(var(--fill,25)*1%);
-  background:linear-gradient(180deg,#4a86ee,#2c5cc0);transition:height .8s ease}
-/* 浪 = 水面顶边一条浅色泡沫椭圆，来回摇摆。浅色（不是球底色）所以水位再低水也看得见 ——
-   之前那版用球底色椭圆「刻」浪，水位低于椭圆半高时整条水被盖没（fill 8% 实测消失）。 */
-#ball .water::before{content:'';position:absolute;left:-25%;top:-7px;width:150%;height:14px;
-  background:rgba(255,255,255,.30);border-radius:50%;animation:sway 3.2s ease-in-out infinite alternate}
-@keyframes sway{from{transform:translateX(-4%) rotate(-4deg)}to{transform:translateX(4%) rotate(4deg)}}
-#ball .ball-num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
-#ball .ball-num b{color:#fff;font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.7)}
-#ball .ball-num span{color:rgba(255,255,255,.75);font-size:10px;text-shadow:0 1px 2px rgba(0,0,0,.7)}
+  cursor:pointer;overflow:hidden;user-select:none;transition:border-color .3s;touch-action:none;
+  border:1px solid rgba(255,255,255,.22);
+  background:radial-gradient(circle at 33% 21%, #5f6e88 0%, #37425b 34%, #1b212f 68%, #0d1119 100%)}
+/* 一整张「玻璃面」盖在球上（连水面一起盖）：左上一点硬高光 + 顶部一团柔光 + 沿内缘的
+   亮边（让球有厚度）+ 底部暗角（球是圆的，水面也得跟着弯下去）。
+   ⚠️ 球上一切「投影/发光」都不许用 box-shadow —— #ball 同时带 transition + 波浪动画时
+   Chromium 走合成快路径，box-shadow 忽略 border-radius 画成方的（2026-09-20 白底实测锁定）。
+   高光、暗角、反光全部用渐变画，外阴影归 #wrap::before。 */
+html.float.ball #ball::after{content:'';position:absolute;inset:0;border-radius:50%;pointer-events:none;z-index:4;
+  background:
+    radial-gradient(circle at 27% 16%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.5) 2.5%, rgba(255,255,255,0) 9%),
+    radial-gradient(ellipse 70% 40% at 32% 8%, rgba(255,255,255,.4), rgba(255,255,255,0) 70%),
+    /* 玻璃内壁的亮弧：左上强、右下弱 —— 球的「厚度」全指望这一圈 */
+    radial-gradient(circle at 30% 22%, rgba(255,255,255,0) 91%, rgba(255,255,255,.5) 98%, rgba(255,255,255,.06) 100%),
+    /* 底部暗角：让水面也跟着球面弯下去 */
+    radial-gradient(ellipse 98% 56% at 50% 116%, rgba(0,0,0,.62), rgba(0,0,0,0) 66%)}
+/* ⚠️ 球的圆阴影不画在 #ball 上（原因同上），挪给 #wrap::before 圆形假影 ——
+   它不带动画/过渡，阴影老老实实跟着圆走。参数卡在 12px 留白内（见 body padding 那条）。 */
+html.float.ball #wrap::before{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:116px;height:116px;border-radius:50%;
+  box-shadow:0 3px 14px rgba(0,0,0,.45), 0 1px 3px rgba(0,0,0,.3)}
+html.float.ball #ball.off{border-color:rgba(232,96,124,.85)}
+/* 水体本身左右各探出 12px、往下再探 14px：
+   · 探出的部分在球外被 border-radius/overflow 裁掉，水面两端才不会出现缺角；
+   · 探下去是为了倾斜（slosh）时底角不露空 —— 高度里那个 +14px 就是补这一截。
+   水面用「上下半径不等」的圆角做成一条**弧**：椭圆宽 140、高 2×18，横向到球缘还抬着 8px，
+   一眼看得出是液体。（旧版是 15px 高、150% 宽的椭圆，曲率太小，画出来就是一条直线。） */
+#ball .water{position:absolute;left:-12px;right:-12px;bottom:-14px;
+  height:calc(var(--fill,25)*1% + 14px);
+  border-top-left-radius:50% 18px;border-top-right-radius:50% 18px;
+  /* 水是**深**蓝的：更早那版水面那段是浅蓝（#8ecbff），白字压上去直接糊掉。
+     浅色的活交给水面那条高光线，水体压暗，白字才一直读得出来。 */
+  background:linear-gradient(180deg,#4f95ee 0%,#2c68d4 26%,#1c4cb4 66%,#123a8e 100%);
+  transition:height .8s ease;
+  animation:slosh 5.6s ease-in-out infinite alternate}
+/* 水面高光：跟水体的圆角用同一组参数，贴着弧走 */
+#ball .water::before{content:'';position:absolute;left:0;right:0;top:0;height:20px;
+  border-top-left-radius:50% 18px;border-top-right-radius:50% 18px;
+  background:linear-gradient(180deg,rgba(226,244,255,.92) 0%,rgba(150,205,255,.42) 40%,rgba(120,190,255,0) 100%)}
+/* 浪：水面高光上再叠一条更慢、更淡的，两条错开就有起伏感 */
+#ball .water::after{content:'';position:absolute;left:6%;right:6%;top:-1px;height:9px;border-radius:50%;
+  background:radial-gradient(ellipse 50% 130% at 50% 50%, rgba(255,255,255,.45), rgba(255,255,255,0) 72%);
+  animation:sway2 4.7s ease-in-out infinite alternate}
+@keyframes slosh{from{transform:rotate(-2.2deg)}to{transform:rotate(2.2deg)}}
+@keyframes sway2{from{transform:translateX(-16%) scaleY(1)}to{transform:translateX(16%) scaleY(.6)}}
+/* 字后面的暗晕：水位随 fill 在球心上下漂，光靠投影不够 —— 一层柔和的暗底把字从
+   深色球面和亮水面上都托起来。z-index 卡在水面之上、文字之下。 */
+html.float.ball #ball::before{content:'';position:absolute;inset:0;border-radius:50%;z-index:1;pointer-events:none;
+  background:radial-gradient(ellipse 74% 36% at 50% 45%, rgba(0,0,0,.42), rgba(0,0,0,0) 74%)}
+/* 数字整块往上提一点：水线大概在球心，不提的话副标题正好压在水面上糊成一团 */
+#ball .ball-num{position:absolute;inset:0 0 14% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
+#ball .ball-num b{color:#fff;font-size:20px;font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums;text-shadow:0 1px 5px rgba(0,0,0,.75)}
+#ball .ball-num span{color:rgba(255,255,255,.8);font-size:10px;margin-top:3px;letter-spacing:.4px;text-shadow:0 1px 4px rgba(0,0,0,.8)}
 #ball .ball-btn{position:absolute;top:8px;z-index:3;border:none;background:none;cursor:pointer;
   color:rgba(255,255,255,.85);font-size:12px;line-height:1;padding:2px;opacity:0;transition:opacity .2s;
   text-shadow:0 1px 2px rgba(0,0,0,.8);-webkit-app-region:no-drag}
