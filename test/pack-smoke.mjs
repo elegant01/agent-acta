@@ -1,0 +1,156 @@
+// 发版冒烟：把 dist/ 里最新的 tgz 解到临时目录跑起来，逐个接口 + 静态资源探一遍。
+//
+//   node pack-smoke.mjs                    # 自动挑 dist/ 里最新（mtime）的那个 tgz
+//   node pack-smoke.mjs --tgz dist/agent-log-viewer-1.4.0.tgz
+//   node pack-smoke.mjs --port 14599
+//
+// 验的是**打包本身**：「包里东西齐不齐」。少一个 vendor 文件、少一个 api 路由、内联脚本被压坏，
+// 这些都只有装出来才会暴露——`node --check` 查的是源码目录，跟包里那几份不是一回事。
+//
+// 环境是**隔离**的：临时 USERPROFILE（配置/索引全落在里面，真实索引一个字节不动）+ 一个 junction
+// 把隔离 profile 的 `~/.claude/projects` 指向真实目录，所以能扫到真数据、但只读。
+// 结束时会调 /api/shutdown 优雅退出并删掉临时目录（失败时保留，方便进去看 server.log）。
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { spawn, execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const arg = k => { const i = process.argv.indexOf('--' + k); return i > -1 ? process.argv[i + 1] : null; };
+const ROOT = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const DIST = path.join(ROOT, '..', '..', 'dist');
+const PORT = Number(arg('port') || 14599);
+
+// 默认挑最新的那个包：发版时没人愿意记版本号，记错了还会验到上一版（比不验更糟）
+function newestTgz() {
+  const list = fs.readdirSync(DIST).filter(f => f.endsWith('.tgz')).map(f => ({ f, m: fs.statSync(path.join(DIST, f)).mtimeMs }));
+  if (!list.length) throw new Error('dist/ 里没有 .tgz，先跑 npm pack --pack-destination dist');
+  list.sort((a, b) => b.m - a.m);
+  return path.join(DIST, list[0].f);
+}
+const TGZ = arg('tgz') ? path.resolve(arg('tgz')) : newestTgz();
+
+const work = path.join(os.tmpdir(), 'al-smoke-' + Date.now());
+const profile = path.join(work, 'profile');
+const pkgDir = path.join(work, 'unpacked');
+fs.mkdirSync(profile, { recursive: true });
+fs.mkdirSync(pkgDir, { recursive: true });
+
+// 两个 Windows 坑叠在一起，所以这么写：
+//   1) **GNU / MSYS 的 tar** 不认 `F:/...`，会把 `F:` 当成**远程主机名**（报 "Cannot connect to F"）→ 要 `--force-local`；
+//      **但 Windows 自带的 bsdtar 不认这个参数**（`Option --force-local is not supported`），它本来也不需要。
+//      2026-09-16 打 1.8.0 时就是栽在这：本机 PATH 上只有 `C:\Windows\System32\tar.exe`（bsdtar 3.5.2），
+//      脚本直接抛错、一条断言都没跑到 —— 所以按 `tar --version` 认口味，两边都不用手改。
+//   2) 用 `-C C:\...` 时，反斜杠会被 MSYS 当转义吃掉（`4399` → `#99`）→ 那就解到 cwd 里，别用 `-C`。
+const tarFlavor = (() => { try { return /bsdtar/i.test(execFileSync('tar', ['--version'], { encoding: 'utf8' })) ? 'bsd' : 'gnu'; } catch { return 'gnu'; } })();
+execFileSync('tar', [...(tarFlavor === 'gnu' ? ['--force-local'] : []), '-xzf', TGZ.replace(/\\/g, '/')], { cwd: pkgDir, stdio: 'inherit' });
+const entry = path.join(pkgDir, 'package', 'agent-acta-server.mjs');
+if (!fs.existsSync(entry)) throw new Error('解出来没有 agent-acta-server.mjs');
+console.log('包：' + path.basename(TGZ) + '（' + (fs.statSync(TGZ).size / 1024).toFixed(0) + ' KB）');
+
+const realClaude = path.join(os.homedir(), '.claude', 'projects');
+fs.mkdirSync(path.join(profile, '.claude'), { recursive: true });
+fs.symlinkSync(realClaude, path.join(profile, '.claude', 'projects'), 'junction');
+
+const env = {
+  ...process.env, AGENT_LOG_PORT: String(PORT),
+  USERPROFILE: profile, APPDATA: path.join(profile, 'AppData/Roaming'), LOCALAPPDATA: path.join(profile, 'AppData/Local'),
+};
+const log = fs.openSync(path.join(work, 'server.log'), 'w');
+const child = spawn(process.execPath, [entry], { env, detached: true, stdio: ['ignore', log, log], windowsHide: true });
+child.unref();
+
+const base = 'http://127.0.0.1:' + PORT;
+// head = 响应头拼成的一行，给「页面必须 no-store」这类断言用（fetch 的 Headers 不好直接断言）
+const get = async p => {
+  const r = await fetch(base + p, { signal: AbortSignal.timeout(20000) });
+  const head = [...r.headers].map(([k, v]) => k + ': ' + v).join('\n');
+  return { status: r.status, body: await r.text(), head };
+};
+let fail = 0;
+const ok = (name, cond, extra = '') => { if (!cond) fail++; console.log((cond ? '  ✓ ' : '  ✗ ') + name + (extra ? '  ' + extra : '')); };
+
+try {
+  for (let i = 0; i < 30; i++) { try { if ((await get('/api/ping')).body === 'ok') break; } catch {} await sleep(500); }
+  ok('/api/ping', (await get('/api/ping')).body === 'ok');
+
+  const page = await get('/');
+  ok('页面 HTML', page.status === 200 && page.body.includes('id="app"'), page.body.length + ' 字节');
+  const scripts = [...page.body.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+  let syn = true;
+  for (const m of scripts) { try { new vm.Script(m[1]); } catch (e) { syn = false; console.log('    内联脚本语法错: ' + e.message); } }
+  ok('页面内联脚本可编译', syn, scripts.length + ' 段');
+
+  // 页面引用的每个 vendor 文件都必须真的在包里（经典漏文件）
+  const refs = [...page.body.matchAll(/(?:src|href)="(\/vendor\/[^"]+)"/g)].map(m => m[1]);
+  const missing = [];
+  for (const u of refs) { const r = await get(u); if (r.status !== 200) missing.push(u); }
+  ok('页面引用的 vendor 资源', missing.length === 0, refs.length + ' 个' + (missing.length ? ' 缺: ' + missing.join(',') : ''));
+
+  // 品牌图标：上面的正则只认 src=/href= 属性，而图标 URL 是 JS 拼的（'/vendor/svg/' + AGENT_ICONS[x]），
+  // 一个属性都匹配不到 —— 少文件、或前缀目录写错，这里全静默（<img> 加载失败只是空白，不报错）。
+  // 所以把页面里出现的 .svg 字面量全捞出来，按图标目录逐个探一遍。
+  const iconNames = [...new Set([...page.body.matchAll(/'([A-Za-z0-9_.-]+\.svg)'/g)].map(m => m[1]))];
+  const iconMissing = [];
+  for (const n of iconNames) { const r = await get('/vendor/svg/' + n); if (r.status !== 200) iconMissing.push(n); }
+  ok('页面用到的品牌图标', iconMissing.length === 0, iconNames.length + ' 个' + (iconMissing.length ? ' 缺: ' + iconMissing.join(',') : ''));
+
+  // 等首扫把真数据灌进来（冷启动全量扫要几秒，早于它断言会读到 0）
+  let snap = { total: 0, entries: [] };
+  for (let i = 0; i < 40; i++) { snap = JSON.parse((await get('/api/snapshot?limit=30')).body); if (snap.total > 0) break; await sleep(500); }
+  ok('/api/snapshot', Array.isArray(snap.entries) && snap.total > 0, 'total=' + snap.total + ' 取回 ' + snap.entries.length);
+  const daily = JSON.parse((await get('/api/daily?range=today')).body);
+  ok('/api/daily', daily.ok === true && Array.isArray(daily.days), '今天 ' + (daily.days[0] || {}).count + ' 条');
+  const models = JSON.parse((await get('/api/models?range=all')).body);
+  ok('/api/models', models.ok === true && models.totals.count > 0, '模型 ' + models.models.length + ' 个 / 有模型 ' + (models.totals.count - models.noModel) + ' 条');
+  const diag = JSON.parse((await get('/api/diagnose')).body);
+  ok('/api/diagnose', diag.ok === true && Array.isArray(diag.agents), diag.agents.length + ' 项');
+  // 上下文窗口表：新接口最容易「源码里有、包里忘了带」—— 但它就是服务脚本本身，漏不掉；
+  // 真正要盯的是**默认表在不在**（内置默认空了，claude 卡片的进度条就全没了）
+  const ctxw = JSON.parse((await get('/api/ctxwindows')).body);
+  ok('/api/ctxwindows', ctxw.ok === true && Array.isArray(ctxw.windows) && ctxw.windows.some(w => w.builtin),
+    ctxw.windows.length + ' 条（含内置 ' + ctxw.windows.filter(w => w.builtin).length + '）/ 待填 ' + (ctxw.unknown || []).length);
+  // 断言到具体目录名（1.9.0 起是 <profile>/.agent-log）：原来只断言「以隔离 profile 开头」，
+  // 那对新旧两种路径都放行 —— 数据目录搬了家、包却还在写老位置，这条也照过，等于没盯。
+  ok('数据目录已隔离', path.join(profile, '.agent-acta') === path.resolve(String(diag.dataDir)), diag.dataDir);
+
+  // ---- R6 会话视图（2026-09-16 新增）----
+  // 冒烟只管「包里**有没有**」：新路由在不在、新视图的静态文件在不在。
+  // dsh 的数据这里扫不到（隔离环境只 junction 了 ~/.claude/projects），所以不针对 agent 断言，
+  // 只断言形状 —— 真正的 54 项口径验收在 r6-verify.mjs（可用 R6_SRC 指向解包后的副本）。
+  const sess = JSON.parse((await get('/api/sessions?limit=5')).body);
+  ok('/api/sessions', sess.ok === true && Array.isArray(sess.sessions) && sess.sessions.length > 0,
+    sess.count + ' 个会话' + (sess.capped ? '（已截断）' : ''));
+  ok('/api/sessions 每行带 hasTimeline 布尔', sess.sessions.every(s => typeof s.hasTimeline === 'boolean'));
+  const s0 = sess.sessions[0] || {};
+  const one = JSON.parse((await get('/api/session?key=' + encodeURIComponent(s0.key || '') + '&agent=' + encodeURIComponent(s0.agent || '') + '&project=' + encodeURIComponent(s0.projectKey || ''))).body);
+  ok('/api/session 的 agent/project 收窄参数', one.ok === true && one.count > 0, one.count + ' 轮');
+  const sEntry = (one.entries || [])[0];
+  ok('/api/entry 仍可按 id 取', !!sEntry);
+  // 新视图是打包进去的静态文件：漏了这条只有装出来才发现
+  ok('页面含「按会话浏览」视图', page.body.includes('sv-main') && page.body.includes("switchView('sess')"));
+  ok('页面含 R6 的概览条与事件行', page.body.includes('sv-mtrack') && page.body.includes('sessEvRows'));
+
+  // ---- 版本指纹链路（升级后旧进程占端口那一类事故的护栏，见 server 里 BUILD 的注释）----
+  const ver = JSON.parse((await get('/api/version')).body);
+  ok('/api/version', ver.ok === true && /^[0-9a-f]{12}$/.test(ver.build || ''), '版本 ' + ver.version + ' / 指纹 ' + ver.build);
+  // 页面里的 meta 必须**真的被换成了指纹**。只测「接口在」没用：注入漏了页面照样跑，
+  // 只是永远显示「本页没有版本标记」，而那正是我们最需要它准确的那条提示。
+  const metaTag = (page.body.match(/<meta name="agent-log-build" content="([^"]*)">/) || [])[1];
+  ok('页面已注入指纹', metaTag === ver.build, metaTag === '__AGENT_LOG_BUILD__' ? '仍是占位符（没注入）' : String(metaTag));
+  // 占位符在**包里的页面文件**上只能出现一次：服务端是全文替换，多写一处就会被一起换掉，
+  // 比对逻辑永远判「不一致」（第一版就栽在这）。要读磁盘上的文件，不能读发出去的 HTML —— 那边已经被换掉了。
+  const pageFile = fs.readFileSync(path.join(pkgDir, 'package', 'agent-acta-page.html'), 'utf8');
+  const tokCount = (pageFile.match(/__AGENT_LOG_BUILD__/g) || []).length;
+  ok('页面里占位符唯一', tokCount === 1, tokCount + ' 处');
+  ok('页面禁缓存', /cache-control:\s*no-store/i.test(page.head || ''), page.head || '');
+} finally {
+  try { await get('/api/shutdown'); } catch {}
+  await sleep(500);
+  try { process.kill(child.pid); } catch {}
+  if (fail) console.log('  （临时目录保留：' + work + '）');
+  else { await sleep(300); try { fs.rmSync(work, { recursive: true, force: true }); } catch {} }
+}
+console.log(fail ? '\n✗ ' + fail + ' 项失败' : '\n✓ 包能跑、接口与静态资源齐全');
+process.exit(fail ? 1 : 0);

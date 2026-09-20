@@ -8,3 +8,10 @@ _resplit.cjs
 # 页面编辑过程的临时备份（改名前的历史备份仍按老名忽略）
 agent-log-page.html.bak*
 agent-acta-page.html.bak*
+
+# 带日期的随手备份（*.bak-20260919 这种）—— 一次性用的，不跟着版本走
+*.bak-[0-9]*
+
+# 打包产物不进 git（二进制、每发一版永久占一份）：包走 atomgit 的 release 附件，
+# pack 的落点是仓库外的 ../dist，仓库里不该再出现 dist/
+/dist/

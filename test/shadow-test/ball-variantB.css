@@ -1,0 +1,9 @@
+/* 变体 B：不要水，改成贴内壁的一圈进度环（同一个 --fill 驱动的 conic）—— 看看是不是比水球干净 */
+html.float.ball #ball .water{
+  inset:0;height:auto;
+  background:conic-gradient(from -90deg, rgba(140,205,255,.95) calc(var(--fill,25)*1%), rgba(255,255,255,.13) 0);
+  -webkit-mask:radial-gradient(circle, transparent 0 40%, #000 41% 47%, transparent 48%);
+  transition:none}
+html.float.ball #ball .water::before,
+html.float.ball #ball .water::after{display:none}
+html.float.ball #ball .ball-num{inset:0}
