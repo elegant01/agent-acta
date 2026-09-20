@@ -33,6 +33,23 @@ html.float header a,html.float header button{-webkit-app-region:no-drag}
 html.float .winbtn{display:inline}
 html.float header .winbtn{opacity:0;transition:opacity .2s}
 html.float header:hover .winbtn{opacity:1}
+/* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降；body 阴影边从 12 收到 8（透明死区小一点） */
+html.float body{padding:8px}
+html.float header{padding:6px 8px}
+html.float #stats{padding:6px 8px}
+html.float .stat-big{font-size:15px}
+html.float .stat-sub{font-size:10.5px}
+html.float #feed{padding:5px 6px 16px}  /* 底部留位给拖拽柄 */
+html.float .card{padding:5px 7px;margin-bottom:5px}
+html.float .card .r3{gap:6px}
+/* 右下角拖拽柄：无边框透明窗没有系统拉边框，缩放全靠它（悬停卡片才显形） */
+#wrap{position:relative}
+.grip{display:none}
+html.float .grip{display:block;position:absolute;right:4px;bottom:4px;width:13px;height:13px;z-index:5;
+  cursor:nwse-resize;opacity:0;transition:opacity .2s;touch-action:none;
+  border-right:2px solid var(--secondary);border-bottom:2px solid var(--secondary);border-bottom-right-radius:5px}
+html.float #wrap:hover .grip{opacity:.45}
+html.float .grip:hover{opacity:.9 !important}
 
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -113,6 +130,7 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
   <div id="credits"></div>
 </div>
 <div id="feed"><div id="empty">等待数据…</div></div>
+<div class="grip" id="grip" title="拖动调整大小；Ctrl+滚轮缩放内容"></div>
 </div>
 
 <script>
@@ -236,6 +254,29 @@ $('rescan').onclick = () => { fetch('/api/snapshot?scan=1&limit=1').catch(() => 
 // 悬浮模式的窗控：preload 注入了 floatApi；浏览器里这两个按钮根本不渲染（.winbtn 只在 float 下显示）
 $('wclose').onclick = () => { if (window.floatApi) window.floatApi.close(); };
 $('wmin').onclick = () => { if (window.floatApi) window.floatApi.minimize(); };
+
+// 悬浮模式的两个缩放通道：
+//   1) 右下角拖拽柄改窗口大小 —— 无边框透明窗没有系统拉边框，自己从拖动起点算目标尺寸报给壳（壳负责夹紧）
+//   2) Ctrl+滚轮缩放内容（Electron 无边框窗不管这套默认手势，自己拦）
+if (FLOAT && window.floatApi) {
+  const grip = $('grip');
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const sx = e.screenX, sy = e.screenY, sw = window.innerWidth, sh = window.innerHeight;
+    const move = ev => window.floatApi.resize(sw + ev.screenX - sx, sh + ev.screenY - sy);
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    // 合成事件（CDP 验证用）没有活动指针，setPointerCapture 会抛 —— 能捕获就捕获，不行靠 window 监听兜底
+    try { grip.setPointerCapture(e.pointerId); grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up, { once: true }); }
+    catch { /* window 兜底已够 */ }
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  window.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    window.floatApi.zoom(e.deltaY < 0 ? 0.1 : -0.1);
+  }, { passive: false });
+}
 
 fetchFeed(); fetchStats(); connect();
 </script>
