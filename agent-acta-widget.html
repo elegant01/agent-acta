@@ -59,7 +59,7 @@ html.float .grip:hover{opacity:.9 !important}
    液面高度由 JS 写 --fill（0~100）：今日 token ÷ 近 30 天里最猛的一天，封顶 100。 */
 #ball{display:none}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
-html.float.ball body{padding:8px}
+html.float.ball body{padding:12px}  /* 透明边留给球的 CSS 圆形阴影（壳已关 DWM 方影，hasShadow:false） */
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
 html.float.ball #ball{display:block;position:relative;width:116px;height:116px;border-radius:50%;
   background:rgba(22,24,31,.9);border:2px solid var(--green);cursor:pointer;overflow:hidden;
