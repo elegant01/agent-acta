@@ -27,8 +27,10 @@ else app.on('second-instance', () => {
 });
 
 let win = null;
-// 水球模式的窗口尺寸（页面四周含 12px 透明边给 CSS 圆形阴影落脚，球本体 116px）
-const BALL_SIZE = 140;
+// 水球模式的窗口尺寸 = 页面 CSS 的 --bs（球本体直径，现 88px）+ 24（四周各 12px 透明边给 CSS 圆形阴影落脚）。
+// ⚠️ 两处必须一起改：只改页面的 --bs，窗口还是这个数，多出来的一圈透明区照样吞鼠标点击（透明区不穿透），
+//    球看着偏在窗口中间、四周点不动。改这里要 npm pack + 全局重装才生效（跑的是全局那份拷贝，不是源码目录）。
+const BALL_SIZE = 112;
 function create() {
   const wa = screen.getPrimaryDisplay().workArea; // 避开任务栏
   const b = state.bounds;

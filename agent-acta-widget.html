@@ -59,71 +59,78 @@ html.float .grip:hover{opacity:.9 !important}
    ⚠️ 球**不用** -webkit-app-region:drag —— 那东西在 Windows 上是系统级命中测试（HTCAPTION），
    鼠标事件到不了页面，click 会被整个吞掉（2026-09-20 实测：CDP 合成事件能点、真鼠标不行）。
    拖动走 pointer 事件 + floatApi.dragBegin/dragBy（IPC 让壳挪窗口），点击与拖动按 4px 阈值分家。
-   液面高度由 JS 写 --fill（0~100）：今日 token ÷ 近 30 天里最猛的一天，封顶 100。 */
+   液面高度由 JS 写 --fill（0~100）：今日 token ÷ 1 亿（常量 FULL_TOKENS，见 fetchStats），封顶 100。 */
+/* 球的大小只有这一个旋钮：--bs = 球本体直径。下面每条球体几何都写成 calc(var(--bs) * N / 116)，
+   N 是 116px 那版实测调出来的数值，改 --bs 就整球等比缩放（水面弧度、字号、按钮位置一起跟）。
+   ⚠️ 必须与壳同步：widget/main.js 的 BALL_SIZE = --bs + 24（body 四周各 12px 透明留白）。
+   只对页面不改壳：球会缩小但窗口不变，多出来的一圈透明区照旧吞鼠标点击（透明区不穿透），
+   看着像「球周围一圈点不动的死区」—— 所以 --bs 一动，壳那边要 npm pack + 全局重装才生效。 */
+html.float.ball{--bs:88px}
 #ball{display:none}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
 /* 球的留白同卡片：12px（html.float body 那条已经给了，这里不另设）—— 阴影罩得住才不会被切平 */
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
-/* 球体底色：左上受光 → 右下入暗的球面渐变。水面盖在它上面，所以球体的「暗角」另画在 ::after 里。 */
-html.float.ball #ball{display:block;position:relative;width:116px;height:116px;border-radius:50%;
+/* 扁平：一块纯色，不画球面受光（旧版是 radial-gradient 从左上 #5f6e88 打到右下 #0d1119 的球面）。
+   border 留 1px 但透明 —— 不为好看，只为 #ball 的内容盒尺寸不变（水面那些百分比按它算），
+   同时断连态的 .off 红圈还照旧能显形。 */
+html.float.ball #ball{display:block;position:relative;width:var(--bs);height:var(--bs);border-radius:50%;
   cursor:pointer;overflow:hidden;user-select:none;transition:border-color .3s;touch-action:none;
-  border:1px solid rgba(255,255,255,.22);
-  background:radial-gradient(circle at 33% 21%, #5f6e88 0%, #37425b 34%, #1b212f 68%, #0d1119 100%)}
-/* 一整张「玻璃面」盖在球上（连水面一起盖）：左上一点硬高光 + 顶部一团柔光 + 沿内缘的
-   亮边（让球有厚度）+ 底部暗角（球是圆的，水面也得跟着弯下去）。
-   ⚠️ 球上一切「投影/发光」都不许用 box-shadow —— #ball 同时带 transition + 波浪动画时
-   Chromium 走合成快路径，box-shadow 忽略 border-radius 画成方的（2026-09-20 白底实测锁定）。
-   高光、暗角、反光全部用渐变画，外阴影归 #wrap::before。 */
-html.float.ball #ball::after{content:'';position:absolute;inset:0;border-radius:50%;pointer-events:none;z-index:4;
-  background:
-    radial-gradient(circle at 27% 16%, rgba(255,255,255,.95) 0%, rgba(255,255,255,.5) 2.5%, rgba(255,255,255,0) 9%),
-    radial-gradient(ellipse 70% 40% at 32% 8%, rgba(255,255,255,.4), rgba(255,255,255,0) 70%),
-    /* 玻璃内壁的亮弧：左上强、右下弱 —— 球的「厚度」全指望这一圈 */
-    radial-gradient(circle at 30% 22%, rgba(255,255,255,0) 91%, rgba(255,255,255,.5) 98%, rgba(255,255,255,.06) 100%),
-    /* 底部暗角：让水面也跟着球面弯下去 */
-    radial-gradient(ellipse 98% 56% at 50% 116%, rgba(0,0,0,.62), rgba(0,0,0,0) 66%)}
-/* ⚠️ 球的圆阴影不画在 #ball 上（原因同上），挪给 #wrap::before 圆形假影 ——
-   它不带动画/过渡，阴影老老实实跟着圆走。参数卡在 12px 留白内（见 body padding 那条）。 */
+  border:1px solid transparent;background:#2b3242}
+/* ⚠️ 球的圆阴影不画在 #ball 上 —— 它同时带 transition + 波浪动画时 Chromium 走合成快路径，
+   box-shadow 会忽略 border-radius 画成方的（2026-09-20 白底实测锁定，改「亮面」之前也别忘了这条）。
+   所以阴影挪给 #wrap::before 这个圆形假影：它不带动画/过渡，阴影老老实实跟着圆走。
+   参数卡在 12px 留白内（见 body padding 那条）；跟着球缩放后 88px 版最外一圈
+   = 3×88/116 + 14×88/116/2 ≈ 8.3px，仍 < 12px，不会被切平。 */
 html.float.ball #wrap::before{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
-  width:116px;height:116px;border-radius:50%;
-  box-shadow:0 3px 14px rgba(0,0,0,.45), 0 1px 3px rgba(0,0,0,.3)}
+  width:var(--bs);height:var(--bs);border-radius:50%;
+  box-shadow:0 calc(var(--bs) * 3 / 116) calc(var(--bs) * 14 / 116) rgba(0,0,0,.45),
+             0 calc(var(--bs) * 1 / 116) calc(var(--bs) * 3 / 116) rgba(0,0,0,.3)}
 html.float.ball #ball.off{border-color:rgba(232,96,124,.85)}
-/* 水体本身左右各探出 12px、往下再探 14px：
+/* 水体本身左右各探出 12px、往下再探 14px（下面写作 116px 版的 N，随 --bs 缩放）：
    · 探出的部分在球外被 border-radius/overflow 裁掉，水面两端才不会出现缺角；
    · 探下去是为了倾斜（slosh）时底角不露空 —— 高度里那个 +14px 就是补这一截。
-   水面用「上下半径不等」的圆角做成一条**弧**：椭圆宽 140、高 2×18，横向到球缘还抬着 8px，
+   水面用「上下半径不等」的圆角做成一条**弧**：横向探出的椭圆，竖向半径 18px，
    一眼看得出是液体。（旧版是 15px 高、150% 宽的椭圆，曲率太小，画出来就是一条直线。） */
-#ball .water{position:absolute;left:-12px;right:-12px;bottom:-14px;
-  height:calc(var(--fill,25)*1% + 14px);
-  border-top-left-radius:50% 18px;border-top-right-radius:50% 18px;
-  /* 水是**深**蓝的：更早那版水面那段是浅蓝（#8ecbff），白字压上去直接糊掉。
-     浅色的活交给水面那条高光线，水体压暗，白字才一直读得出来。 */
-  background:linear-gradient(180deg,#4f95ee 0%,#2c68d4 26%,#1c4cb4 66%,#123a8e 100%);
+#ball .water{position:absolute;left:calc(var(--bs) * -12 / 116);right:calc(var(--bs) * -12 / 116);
+  bottom:calc(var(--bs) * -14 / 116);
+  height:calc(var(--fill,25)*1% + var(--bs) * 14 / 116);
+  border-top-left-radius:50% calc(var(--bs) * 18 / 116);border-top-right-radius:50% calc(var(--bs) * 18 / 116);
+  /* 扁平：水就一个纯色，不画高光也不画渐变。取的是旧四段渐变里 #2c68d4 那一档 ——
+     再浅白字压上去就糊（更早那版浅蓝 #8ecbff 踩过），再深就和球底分不开了。 */
+  background:#2c68d4;
   transition:height .8s ease;
   animation:slosh 5.6s ease-in-out infinite alternate}
-/* 水面高光：跟水体的圆角用同一组参数，贴着弧走 */
-#ball .water::before{content:'';position:absolute;left:0;right:0;top:0;height:20px;
-  border-top-left-radius:50% 18px;border-top-right-radius:50% 18px;
-  background:linear-gradient(180deg,rgba(226,244,255,.92) 0%,rgba(150,205,255,.42) 40%,rgba(120,190,255,0) 100%)}
-/* 浪：水面高光上再叠一条更慢、更淡的，两条错开就有起伏感 */
-#ball .water::after{content:'';position:absolute;left:6%;right:6%;top:-1px;height:9px;border-radius:50%;
-  background:radial-gradient(ellipse 50% 130% at 50% 50%, rgba(255,255,255,.45), rgba(255,255,255,0) 72%);
-  animation:sway2 4.7s ease-in-out infinite alternate}
+/* 浪 = 液面边界**持续绕圈**，不是来回倾摆（360 清理球那个动效的原理）。
+   两块直径 2.6×--bs 的大色块，圆心压在平均水线上，四角 border-radius 故意不相等 ——
+   圆转起来看不出在转，但「圆角矩形」转起来它的顶边会一高一低、一宽一窄地扫过去：
+   一块顺时针 17s（浪头 #3b7ae6）、一块逆时针 11s（水体 #2159b0），两条边界各自慢推，
+   交错的相位就让水面看着一直在往前涌。#ball 的圆形 overflow 把它们裁在球内。
+   ⚠️ 颜色必须都是纯色。旧版这条浪是 rgba(255,255,255,.45) 的径向柔光（sway2），那是亮面，别改回去。
+   浪头浅、水体深是有意的：数字压在深色上，白字才一直读得清。 */
+#ball .water::before,#ball .water::after{content:'';position:absolute;left:-80%;
+  width:260%;aspect-ratio:1;pointer-events:none}
+/* top 别再按半径换算：圆角矩形的顶边就是包围盒顶边（那条直线段不受圆角影响），所以 top 直接就是
+   「这条边界离水线多远」。浅色浪头顶边放在水线上（top:0）—— 平边朝上时齐平，转到拐角朝上时整块高出约
+   7px，那一下就是探出水面的浪峰；深色水体的顶边放线下方 10/116（88px 球上约 7.5px），中间那条浅蓝带
+   就是浪头。两块反向转，带的厚薄与倾角一直在变。 */
+#ball .water::before{top:0;border-radius:44% 47% 43% 46%;background:#3b7ae6;animation:wave-a 17s linear infinite}
+#ball .water::after{top:calc(var(--bs) * 10 / 116);border-radius:46% 43% 47% 44%;background:#2159b0;animation:wave-b 11s linear infinite}
 @keyframes slosh{from{transform:rotate(-2.2deg)}to{transform:rotate(2.2deg)}}
-@keyframes sway2{from{transform:translateX(-16%) scaleY(1)}to{transform:translateX(16%) scaleY(.6)}}
-/* 字后面的暗晕：水位随 fill 在球心上下漂，光靠投影不够 —— 一层柔和的暗底把字从
-   深色球面和亮水面上都托起来。z-index 卡在水面之上、文字之下。 */
-html.float.ball #ball::before{content:'';position:absolute;inset:0;border-radius:50%;z-index:1;pointer-events:none;
-  background:radial-gradient(ellipse 74% 36% at 50% 45%, rgba(0,0,0,.42), rgba(0,0,0,0) 74%)}
-/* 数字整块往上提一点：水线大概在球心，不提的话副标题正好压在水面上糊成一团 */
+@keyframes wave-a{to{transform:rotate(360deg)}}
+@keyframes wave-b{to{transform:rotate(-360deg)}}
+/* 数字整块往上提一点：水线大概在球心，不提的话副标题正好压在水面上。
+   （旧版这里还有一层 #ball::before 的椭圆暗晕给字托底、字上再压 text-shadow —— 都是柔光那一路的
+   东西，扁平化后删了：底是纯色，白字靠 #2b3242 / #2c68d4 两块纯色就够读，副标题因此提亮到 .92。） */
 #ball .ball-num{position:absolute;inset:0 0 14% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
-#ball .ball-num b{color:#fff;font-size:20px;font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums;text-shadow:0 1px 5px rgba(0,0,0,.75)}
-#ball .ball-num span{color:rgba(255,255,255,.8);font-size:10px;margin-top:3px;letter-spacing:.4px;text-shadow:0 1px 4px rgba(0,0,0,.8)}
-#ball .ball-btn{position:absolute;top:8px;z-index:3;border:none;background:none;cursor:pointer;
-  color:rgba(255,255,255,.85);font-size:12px;line-height:1;padding:2px;opacity:0;transition:opacity .2s;
-  text-shadow:0 1px 2px rgba(0,0,0,.8);-webkit-app-region:no-drag}
+#ball .ball-num b{color:#fff;font-size:calc(var(--bs) * 20 / 116);font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums}
+/* max() 里的下限是给「球缩到 88px」这一档留的：纯按比例副标题只剩 7.6px、按钮只剩 9px，
+   前者读不清、后者点不准。数值取的是「最小也能看/能点」的那一档，不是审美值。 */
+#ball .ball-num span{color:rgba(255,255,255,.92);font-size:max(9px,calc(var(--bs) * 10 / 116));margin-top:calc(var(--bs) * 3 / 116);letter-spacing:.4px}
+#ball .ball-btn{position:absolute;top:calc(var(--bs) * 8 / 116);z-index:3;border:none;background:none;cursor:pointer;
+  color:rgba(255,255,255,.85);font-size:max(11px,calc(var(--bs) * 12 / 116));line-height:1;padding:2px;opacity:0;transition:opacity .2s;
+  -webkit-app-region:no-drag}
 #ball:hover .ball-btn{opacity:.9}
-#ball .bopen{left:12px} #ball .bclose{right:12px}
+#ball .bopen{left:calc(var(--bs) * 12 / 116)} #ball .bclose{right:calc(var(--bs) * 12 / 116)}
 
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -285,20 +292,21 @@ function paintStats(today, all) {
     if (cr) $('credits').textContent = 'qoder 积分累计 ' + cr.toFixed(2);
   }
 }
+// 水球液面的刻度：固定「1 亿 token = 满球」。
+// 不用「近 30 天最猛的一天」当分母（旧口径）—— 那种相对刻度会让 3000 万也显示成满球，
+// 读不出当天到底是多是少；固定刻度下液面就是当天用量的百分比，一眼可跨天比较。
+const FULL_TOKENS = 1e8;
 async function fetchStats() {
   try {
-    const [t, a, d] = await Promise.all([
+    const [t, a] = await Promise.all([
       fetch('/api/models?range=today').then(r => r.json()),
       fetch('/api/models').then(r => r.json()),
-      fetch('/api/daily?range=30d').then(r => r.json()),   // 水球液面的分母：近 30 天最猛的一天
     ]);
     paintStats(t.ok && t.totals, a.ok && a.totals);
     if (t.ok && t.totals) {
-      const days = (d.ok && d.days) || [];
-      const maxDay = Math.max(0, ...days.map(x => x.total || 0), t.totals.total);
       $('ball-total').textContent = fmt(t.totals.total);
       $('ball-sub').textContent = '今日 ' + t.totals.count + ' 条';
-      $('ball').style.setProperty('--fill', maxDay ? Math.round(100 * t.totals.total / maxDay) : 0);
+      $('ball').style.setProperty('--fill', Math.min(100, Math.round(100 * t.totals.total / FULL_TOKENS)));
     }
   } catch { /* 服务短暂不可用时下轮事件会再拉 */ }
 }
