@@ -1,0 +1,152 @@
+// AgentActa 悬浮卡片壳：一个无边框、透明、置顶的窗口，里面加载 agent-acta 服务的 /widget?float=1。
+// 壳只管窗口形态（悬浮层皮），数据与页面逻辑全在服务端 agent-acta-widget.html —— 升级页面不用动壳。
+// 由 `agentacta --client` 拉起（Electron 运行时首次使用时下载到 数据目录/widget-runtime/，不进包）。
+const { app, BrowserWindow, ipcMain, screen, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const PORT = Number(process.env.AGENT_LOG_PORT || 14570);
+const URL_WIDGET = `http://127.0.0.1:${PORT}/widget?float=1`;
+const URL_PANEL = `http://127.0.0.1:${PORT}/`;
+
+// 状态落在数据目录而不是包目录：全局安装的包目录不该被运行时写（只读部署/权限都说得通），
+// 且升级包时状态天然留住。写坏了删掉这个文件，壳用默认值重来。
+const DATA_DIR = process.env.AGENT_ACTA_DATA_DIR || path.join(os.homedir(), '.agent-acta');
+const STATE_FILE = path.join(DATA_DIR, 'widget-state.json');
+function loadState() {
+  try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { return {}; }
+}
+const state = loadState();
+
+// 单实例：重复 `agentacta --client` / 双击快捷方式 = 聚焦已有窗口，不开第二个
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+else app.on('second-instance', () => {
+  for (const w of [win, panel]) if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+});
+
+let win = null;
+// 水球模式的窗口尺寸（页面四周含 12px 透明边给 CSS 圆形阴影落脚，球本体 116px）
+const BALL_SIZE = 140;
+function create() {
+  const wa = screen.getPrimaryDisplay().workArea; // 避开任务栏
+  const b = state.bounds;
+  // 默认 414×260（正好两条卡片的高度，用户 2026-09-20 自己调出来的比例），落主屏右下角
+  const defW = 414, defH = 260;
+  const startBall = state.mode === 'ball';
+  const cw = (b && b.width) || defW, ch = (b && b.height) || defH;
+  const cx = (b && b.x != null) ? b.x : wa.x + wa.width - cw - 24;
+  const cy = (b && b.y != null) ? b.y : wa.y + wa.height - ch - 24;
+  // 上次是球：窗口直接开成球（锚在记住的卡片位的右下角），并告诉页面渲染球（&mode=ball）
+  win = new BrowserWindow({
+    width: startBall ? BALL_SIZE : cw, height: startBall ? BALL_SIZE : ch,
+    x: startBall ? cx + cw - BALL_SIZE : cx,
+    y: startBall ? cy + ch - BALL_SIZE : cy,
+    minWidth: startBall ? BALL_SIZE : 230, minHeight: startBall ? BALL_SIZE : 160, maxWidth: 640, maxHeight: 1200,
+    frame: false,             // 无边框：标题栏消失，拖动由页面 header 的 app-region 负责
+    transparent: true,        // 透明背景：圆角与阴影由页面 CSS 画
+    hasShadow: false,         // ⚠️ 必须显式关：Win10 的 DWM 给透明窗画阴影按**窗口矩形**画，
+                              //    水球底下会冒出一个正方形影子（2026-09-20 实测）——阴影让 CSS 自己画
+    resizable: true, minimizable: false,  // 透明无边框窗没有系统拉边框，缩放走页面右下角的拖拽柄（float-resize）。
+                                          // 「缩小」= 收成水球（页面的 ○ 按钮），不做真最小化：
+                                          // skipTaskbar 的窗口最小化后没有入口能叫回来（本机踩过，2026-09-20）
+    alwaysOnTop: true,        // 悬浮窗的本体
+    skipTaskbar: true,        // 不占任务栏（托盘也不做 —— 关掉就是关掉）
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver'); // 层级拉高一点，压过普通置顶窗口
+  win.loadURL(URL_WIDGET + (startBall ? '&mode=ball' : ''));
+  if (state.zoom) win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(state.zoom));
+
+  win.on('close', () => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(STATE_FILE, JSON.stringify({
+        bounds: win.getBounds(), zoom: win.webContents.getZoomFactor() || 1,
+        cardBounds: state.cardBounds || null, mode: state.mode || 'card',
+      }, null, 1));
+    } catch { /* 落盘失败下次用默认，不挡关窗 */ }
+  });
+}
+
+// 卡片 ⇄ 水球：窗口尺寸切换由壳做（页面拿不到窗口），位置锚定右下角 —— 用户把它摆在角落，
+// 收放不该让角跑掉。卡片尺寸在切走前记住，切回来时还原。
+ipcMain.on('float-mode', (e, mode) => {
+  if (!win) return;
+  const b = win.getBounds();
+  if (mode === 'ball') {
+    state.cardBounds = { width: b.width, height: b.height };
+    state.mode = 'ball';
+    // 先降最小尺寸再缩窗：setBounds 会被 minWidth/minHeight 夹住（球比卡片下限小），
+    // 顺序反了球会飘在一个大一圈的透明窗里，那圈透明边照样挡下层的点击。
+    win.setMinimumSize(BALL_SIZE, BALL_SIZE);
+    win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
+  } else {
+    const c = state.cardBounds || { width: 414, height: 260 };
+    state.mode = 'card';
+    win.setBounds({ x: b.x + b.width - c.width, y: b.y + b.height - c.height, width: c.width, height: c.height });
+    win.setMinimumSize(230, 160);   // 还原卡片模式的下限
+  }
+});
+
+ipcMain.on('float-close', () => { if (win) win.close(); });
+// 注意：没有 float-minimize。skipTaskbar 的窗口真最小化 = 永远叫不回来；「缩小」就是收球（float-mode）
+// 页面拖拽柄报的是「目标尺寸」（页面从拖动起点自己算好增量），这里只负责夹紧再 setSize
+ipcMain.on('float-resize', (e, w, h) => {
+  if (!win) return;
+  w = Math.max(230, Math.min(640, Math.round(w)));
+  h = Math.max(160, Math.min(1200, Math.round(h)));
+  win.setSize(w, h);
+});
+// 水球拖动：球不设系统拖区（app-region:drag 在 Windows 会吞掉 click），页面按 pointer 增量报过来。
+// 起点位置在 begin 时记一次 —— 直接每帧读 cursor 位置的另一条路要轮询，增量方案没有竞态。
+let dragOrigin = null;
+ipcMain.on('float-drag-begin', () => { if (win) dragOrigin = win.getBounds(); });
+ipcMain.on('float-drag-by', (e, dx, dy) => {
+  if (win && dragOrigin) win.setPosition(dragOrigin.x + Math.round(dx), dragOrigin.y + Math.round(dy));
+});
+
+// Ctrl+滚轮的内容缩放，clamp 在壳里 —— 页面只管报方向。
+// 基准读 webContents 的实际值而不是本地变量：Chromium 会按 origin 自动记忆缩放（Preferences），
+// 重启后实际值可能不是 1，本地变量从 1 起算会跟真实值错开一档。
+ipcMain.on('float-zoom', (e, dir) => {
+  if (!win) return;
+  const cur = win.webContents.getZoomFactor() || 1;
+  const next = Math.max(0.6, Math.min(1.5, Math.round((cur + dir) * 10) / 10));
+  win.webContents.setZoomFactor(next);
+});
+
+// 完整面板：悬浮窗里点「面板 ↗」/球上的 ↗，开成**正经有框大窗**（1280×820 内自适应屏幕），
+// 不是浏览器、也不是 Electron 默认那个 500×400 的憋屈弹窗。单例：再点就是聚焦，不开第二个。
+let panel = null;
+function openPanel() {
+  if (panel && !panel.isDestroyed()) { panel.show(); panel.focus(); return; }
+  const wa = screen.getPrimaryDisplay().workArea;
+  const w = Math.min(1280, wa.width - 80), h = Math.min(820, wa.height - 60);
+  panel = new BrowserWindow({
+    width: w, height: h,
+    x: wa.x + ((wa.width - w) >> 1), y: wa.y + ((wa.height - h) >> 1),
+    autoHideMenuBar: true, title: 'Agent 请求日志', backgroundColor: '#ffffff',
+    webPreferences: { contextIsolation: true, nodeIntegration: false },  // 无 preload：面板页不需要任何壳能力
+  });
+  panel.loadURL(URL_PANEL);
+  panel.on('closed', () => { panel = null; });
+}
+// 页面里的 target=_blank / window.open 一律由壳接管：本服务的链接开成面板窗，外部链接去系统浏览器。
+// 不拦的话 Electron 默认开一个又小又没菜单栏的弹窗（2026-09-20 用户撞上：面板挤得展不开）。
+app.on('web-contents-created', (e, wc) => {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://127.0.0.1:' + PORT) || url.startsWith('http://localhost:' + PORT)) openPanel();
+    else if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+});
+
+app.whenReady().then(create);
+app.on('window-all-closed', () => app.quit());

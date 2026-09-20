@@ -6,6 +6,10 @@
 //   agentacta                    前台常驻（服务本体）
 //   agentacta --ensure           确保服务在跑（已在跑则幂等退出）——agent hook / npm bin 用
 //   agentacta --open             等价 --ensure --open：起服务 + 打开浏览器（隐式进拉起模式）
+//   agentacta --client           起桌面悬浮卡片（无边框置顶小窗：今日/累计 token + 最新卡片流 + 水球模式）。
+//                                首次执行会把 Electron 运行时（~100MB）装到 ~/.agent-acta/widget-runtime/，
+//                                默认走 npmmirror（ELECTRON_MIRROR 可覆盖）；装一次，之后只是启动。
+//                                卡片开着 = 有 SSE 连接 = 服务不会空闲自停。关卡片点悬停露出的 ✕
 //   agentacta --stop             停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
 //   agentacta --where            打印自身安装路径 + 两段可直接抄的 hook 命令
 //   agentacta --version, -v      打印版本号 + 服务脚本指纹（用来判断端口上跑的是不是这一版）
@@ -23,7 +27,7 @@ import net from 'node:net';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { spawn, execSync } from 'node:child_process';
+import { spawn, execSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -66,6 +70,7 @@ const INSTALL_HOOKS = ARGV.includes('--install-hooks');  // 把 hook 写进 atom
 const UNINSTALL_HOOKS = ARGV.includes('--uninstall-hooks');
 const DRY_RUN = ARGV.includes('--dry');                  // 与上面两条搭配：只报要改什么，不落盘
 const STOP = ARGV.includes('--stop');                    // 停掉已在跑的服务（唯一的停止入口）
+const CLIENT = ARGV.includes('--client');                // 起桌面悬浮卡片（Electron 壳，首跑自动装运行时）
 const SHOW_VERSION = ARGV.includes('--version') || ARGV.includes('-v');
 const HELP = ARGV.includes('--help') || ARGV.includes('-h');
 const AGENT_FILTER = (() => {                            // --agent atomcode,claude
@@ -81,7 +86,7 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 // 校验必须早于任何副作用（建数据目录 / 抢端口 / 写 hook），所以放在这里而不是 dispatch 里。
 // 退出码用 2：跟「跑起来了但失败」（1）分开，脚本好分辨是参数写错了还是执行错了。
 const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--install-hooks', '--uninstall-hooks',
-  '--dry', '--agent', '--version', '--help', '-v', '-h'];
+  '--dry', '--agent', '--client', '--version', '--help', '-v', '-h'];
 const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不算「未知参数」，别误报
 {
   const unknown = [];
@@ -2889,6 +2894,52 @@ async function runEnsure() {
   if (OPEN_URL) openBrowser();
 }
 
+// ---------------- --client 桌面悬浮卡片 ----------------
+// 壳的代码随包走（widget/，就一个 main.js + preload.js），但 Electron 那 ~100MB 二进制**不进包** ——
+// 包要保持 0.68MB 零依赖。首次 --client 才把 electron 装进数据目录 widget-runtime/（npm 装，默认走
+// npmmirror —— GitHub releases 国内实测卡死；ELECTRON_MIRROR 环境变量可覆盖）。装一次，之后只是 spawn。
+// 单实例由壳自己保证（requestSingleInstanceLock）：重复 --client 只是聚焦，不会开第二个。
+const CLIENT_DIR = path.join(ROOT, 'widget');
+const CLIENT_RUNTIME = path.join(DATA_DIR, 'widget-runtime');
+function clientElectronExe() {
+  return path.join(CLIENT_RUNTIME, 'node_modules', 'electron', 'dist',
+    process.platform === 'win32' ? 'electron.exe' : 'electron');
+}
+async function runClient() {
+  await runEnsure();   // 悬浮窗是服务的客户端：服务不在先拉起来（幂等，已在跑就直接过）
+  if (!fs.existsSync(path.join(CLIENT_DIR, 'main.js'))) {
+    console.error('[agent-acta] 包里没有 widget/ 壳文件 —— 悬浮卡片需要 2.4.0 以上的包');
+    return 1;
+  }
+  const exe = clientElectronExe();
+  if (!fs.existsSync(exe)) {
+    console.log('[agent-acta] 首次启动悬浮卡片：安装 Electron 运行时（约 100MB，一次性，装到 ' + CLIENT_RUNTIME + '）…');
+    fs.mkdirSync(CLIENT_RUNTIME, { recursive: true });
+    const env = { ...process.env };
+    if (!env.ELECTRON_MIRROR) env.ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/';
+    const r = spawnSync('npm', ['install', '--prefix', CLIENT_RUNTIME, 'electron@44', '--no-audit', '--no-fund'],
+      { stdio: 'inherit', env, shell: process.platform === 'win32' });
+    // npm 装完不一定有二进制：electron 的二进制靠 postinstall（install.js）下载，
+    // 而 npm config ignore-scripts=true 时 postinstall 直接被跳过（本机就是这个配置，2026-09-20 踩过）。
+    // 所以 install.js 单独补跑一遍 —— 已装好则幂等（有 dist 就直接返回）。
+    if (!fs.existsSync(clientElectronExe()) && r.status === 0) {
+      console.log('[agent-acta] npm 跳过了 postinstall，单独补跑 electron 二进制下载…');
+      spawnSync(process.execPath, [path.join(CLIENT_RUNTIME, 'node_modules', 'electron', 'install.js')],
+        { stdio: 'inherit', env, cwd: path.join(CLIENT_RUNTIME, 'node_modules', 'electron') });
+    }
+    if (!fs.existsSync(clientElectronExe())) {
+      console.error('[agent-acta] Electron 运行时安装失败。网络问题可设 ELECTRON_MIRROR 后重试；错误在上方 npm 输出里');
+      return 1;
+    }
+  }
+  spawn(exe, [CLIENT_DIR], {
+    detached: true, stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, AGENT_LOG_PORT: String(PORT), AGENT_ACTA_DATA_DIR: DATA_DIR },
+  }).unref();
+  console.log('[agent-acta] 悬浮卡片已启动（重复执行只是聚焦已有窗口）');
+  return 0;
+}
+
 // ---------------- 数据目录搬迁（旧位置 → ~/.agent-acta，一次性） ----------------
 // 每换一次名/换一次窝，就往 LEGACY_DATA_DIRS 里加一条；下面按「越新越靠前」取第一个有真配置的搬。
 // 判据盯的是「新目录里有没有**真配置**」，不是「新目录在不在」。空的新目录到处都是：用户手工建的、
@@ -3085,6 +3136,9 @@ if (STOP) {
 }
 if (INSTALL_HOOKS || UNINSTALL_HOOKS) {
   process.exit(runHooks(INSTALL_HOOKS));
+}
+if (CLIENT) {
+  process.exit(await runClient());
 }
 if (ENSURE) {
   await runEnsure();

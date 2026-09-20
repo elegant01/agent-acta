@@ -51,6 +51,7 @@ npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），�
 | `agentacta` | 前台常驻（服务本体） |
 | `agentacta --ensure` | 确保在跑的是**本版**服务：同版就幂等退出，是旧版则自动重启（hook 里调的就是它） |
 | `agentacta --open` | 起服务并打开浏览器 |
+| `agentacta --client` | 起桌面悬浮卡片（无边框置顶小窗：今日/累计 token + 最新卡片流，点小球收成水球）。首次执行会把 Electron 运行时（~100MB）装进 `~/.agent-acta/widget-runtime/`（默认走 npmmirror，`ELECTRON_MIRROR` 可覆盖），装一次之后只是启动；重复执行只是聚焦已有窗口。关闭：悬停卡片顶栏/水球右上角露出的 `✕` |
 | `agentacta --stop` | 停掉在跑的服务（先走 `/api/shutdown` 优雅关闭并落盘索引，拿不到响应才按 pid 强杀；没在跑则直接退出） |
 | `agentacta --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
 | `agentacta --uninstall-hooks` | 移除上面写入的 hook |
