@@ -15,3 +15,5 @@ agent-acta-page.html.bak*
 # 打包产物不进 git（二进制、每发一版永久占一份）：包走 atomgit 的 release 附件，
 # pack 的落点是仓库外的 ../dist，仓库里不该再出现 dist/
 /dist/
+# dist 约定之前在仓库根顺手 pack 出来的历史 tgz 也一并挡住
+*.tgz

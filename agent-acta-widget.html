@@ -44,8 +44,12 @@ html.float #stats{padding:6px 8px}
 html.float .stat-big{font-size:15px}
 html.float .stat-sub{font-size:10.5px}
 html.float #feed{padding:5px 6px 16px}  /* 底部留位给拖拽柄 */
-html.float .card{padding:5px 7px;margin-bottom:5px}
-html.float .card .r3{gap:6px}
+/* 卡片布局口径对齐 agent_floating_water_ball_interactive_preview.html：
+   卡内边距 6/8、摘要 11.5px、明细行 10.5px + 6px 列距、统计标签 10.5px */
+html.float .card{padding:6px 8px;margin-bottom:5px}
+html.float .card .pv{font-size:11.5px}
+html.float .card .r3{gap:6px;font-size:10.5px}
+html.float .stat-label{font-size:10.5px}
 /* 右下角拖拽柄：无边框透明窗没有系统拉边框，缩放全靠它（悬停卡片才显形） */
 #wrap{position:relative}
 .grip{display:none}
@@ -70,12 +74,12 @@ html.float.ball{--bs:88px}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
 /* 球的留白同卡片：12px（html.float body 那条已经给了，这里不另设）—— 阴影罩得住才不会被切平 */
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
-/* 扁平：一块纯色，不画球面受光（旧版是 radial-gradient 从左上 #5f6e88 打到右下 #0d1119 的球面）。
-   border 留 1px 但透明 —— 不为好看，只为 #ball 的内容盒尺寸不变（水面那些百分比按它算），
-   同时断连态的 .off 红圈还照旧能显形。 */
+/* 球底与卡片同皮：var(--bg)（float 模式 = 88% 不透明深色），不用实心色 —— 透明度要和卡片一致。
+   不画球面受光（旧版 radial-gradient 那套已弃）。border 留 1px 但透明 —— 不为好看，只为 #ball 的
+   内容盒尺寸不变（水面那些百分比按它算），同时断连态的 .off 红圈还照旧能显形。 */
 html.float.ball #ball{display:block;position:relative;width:var(--bs);height:var(--bs);border-radius:50%;
   cursor:pointer;overflow:hidden;user-select:none;transition:border-color .3s;touch-action:none;
-  border:1px solid transparent;background:#2b3242}
+  border:1px solid transparent;background:var(--bg)}
 /* ⚠️ 球的圆阴影不画在 #ball 上 —— 它同时带 transition + 波浪动画时 Chromium 走合成快路径，
    box-shadow 会忽略 border-radius 画成方的（2026-09-20 白底实测锁定，改「亮面」之前也别忘了这条）。
    所以阴影挪给 #wrap::before 这个圆形假影：它不带动画/过渡，阴影老老实实跟着圆走。
@@ -120,7 +124,7 @@ html.float.ball #ball.off{border-color:rgba(232,96,124,.85)}
 @keyframes wave-b{to{transform:rotate(-360deg)}}
 /* 数字整块往上提一点：水线大概在球心，不提的话副标题正好压在水面上。
    （旧版这里还有一层 #ball::before 的椭圆暗晕给字托底、字上再压 text-shadow —— 都是柔光那一路的
-   东西，扁平化后删了：底是纯色，白字靠 #2b3242 / #2c68d4 两块纯色就够读，副标题因此提亮到 .92。） */
+   东西，扁平化后删了：白字靠球底/水体两块深色就够读（球底已与卡片同皮），副标题因此提亮到 .92。） */
 #ball .ball-num{position:absolute;inset:0 0 14% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
 #ball .ball-num b{color:#fff;font-size:calc(var(--bs) * 20 / 116);font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums}
 /* max() 里的下限是给「球缩到 88px」这一档留的：纯按比例副标题只剩 7.6px、按钮只剩 9px，
@@ -138,9 +142,11 @@ body{background:var(--bg);color:var(--regular);font:13px/1.55 "PingFang SC",Aria
   -webkit-font-smoothing:antialiased;overflow:hidden}
 /* #wrap 是唯一的高度容器：普通模式它就是整张页面；悬浮模式它是那张圆角卡片 */
 #wrap{height:100%;display:flex;flex-direction:column}
-/* 与主页同一条滚动条纪律：标准属性 + 悬停显形（为什么不用 ::-webkit-scrollbar 做显隐，见主页 CSS 那段实测注释） */
-*{scrollbar-width:thin;scrollbar-color:transparent transparent;transition:scrollbar-color .25s ease}
-*:hover{scrollbar-color:var(--scroll) transparent}
+/* 与主页同一条滚动条纪律：标准属性 + 悬停显形（为什么不用 ::-webkit-scrollbar 做显隐，见主页 CSS 那段实测注释）。
+   悬浮卡片例外：窗口窄，显形那条滚动条会占掉右侧一条宽度，日志列表左右不对称 —— 这里彻底藏掉
+   （scrollbar-width:none 连布局宽度一起归零），滚轮/拖拽照常滚，位置感交给卡片内容自己。 */
+html.float *{scrollbar-width:none}
+html.float *::-webkit-scrollbar{width:0;height:0;display:none}
 
 /* ===== 顶栏 ===== */
 header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border-light);flex:none}
@@ -162,8 +168,15 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 .stat-sub{font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
 .stat-sub b{font-weight:600}
 .tin{color:var(--primary)} .tout{color:var(--orange)} .tcache{color:var(--purple)}
-.stat-all .stat-big{font-size:13px;font-weight:700}
-#credits{display:none;font-size:11px;color:var(--secondary)}
+#row-credits{display:none}   /* 积分条件行：paintStats 按「累计有积分」放开，默认收起 */
+/* 「+xxx」增量角标：贴在大数右侧往上飘。走 bottom/opacity 而不是 transform —— 球上那份要靠
+   translateX 居中，keyframes 动 transform 会把它冲掉。 */
+#today-total,#ball-total{position:relative}
+.token-pop{position:absolute;left:100%;bottom:0;margin-left:6px;white-space:nowrap;pointer-events:none;
+  font-size:11px;font-weight:700;color:var(--green);font-variant-numeric:tabular-nums;
+  animation:rise-fade 1.6s ease forwards}
+#ball .token-pop{left:50%;margin-left:0;bottom:-16px;font-size:10px;transform:translateX(-50%)}
+@keyframes rise-fade{from{opacity:1;bottom:0}to{opacity:0;bottom:14px}}
 
 /* ===== 卡片列表 ===== */
 #feed{flex:1;overflow-y:auto;padding:6px 8px 10px}
@@ -177,7 +190,7 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 .agent{font-weight:700;color:var(--text);font-size:12px;flex:none}
 .model{color:var(--secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .card .pv{color:var(--regular);font-size:12px;margin-top:2px;
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .card .r3{display:flex;gap:8px;margin-top:3px;font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
 .card .r3 .dur{margin-left:auto;color:var(--placeholder)}
 .nollm{color:var(--placeholder);font-style:italic}
@@ -197,24 +210,29 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
   <button class="winbtn" id="wmin" title="收成水球">○</button>
   <button class="winbtn" id="wclose" title="关闭">✕</button>
 </header>
+<!-- 「今天」拆两行：大数+条数 / 入出缓（空 label 是 28px 占位，明细对齐大数）。
+     第三行 qoder 积分是条件行：累计有积分才显示 —— 有积分三行、没积分两行；显隐归 paintStats。 -->
 <div id="stats">
   <div class="stat-row">
     <span class="stat-label">今天</span>
-    <span class="stat-big" id="today-total">—</span>
+    <span class="stat-big" id="today-total"><span id="today-num">—</span></span>
     <span class="stat-sub" id="today-sub"></span>
   </div>
-  <div class="stat-row stat-all">
-    <span class="stat-label">累计</span>
-    <span class="stat-big" id="all-total">—</span>
-    <span class="stat-sub" id="all-sub"></span>
+  <div class="stat-row">
+    <span class="stat-label"></span>
+    <span class="stat-sub" id="today-detail"></span>
   </div>
-  <div id="credits"></div>
+  <div class="stat-row" id="row-credits">
+    <span class="stat-label">积分</span>
+    <span class="stat-big" id="credit-val">—</span>
+    <span class="stat-sub" id="credit-sub"></span>
+  </div>
 </div>
 <div id="feed"><div id="empty">等待数据…</div></div>
 <div class="grip" id="grip" title="拖动调整大小；Ctrl+滚轮缩放内容"></div>
 <div id="ball">
   <div class="water"></div>
-  <div class="ball-num"><b id="ball-total">—</b><span id="ball-sub">今日</span></div>
+  <div class="ball-num"><b id="ball-total"><span id="ball-num">—</span></b><span id="ball-sub">今日</span></div>
   <button class="ball-btn bopen" id="bopen" title="打开完整面板">↗</button>
   <button class="ball-btn bclose" id="bclose" title="关闭">✕</button>
 </div>
@@ -237,6 +255,8 @@ function fmt(n) {
   return String(n);
 }
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 千分位精确值：fmt() 的万/亿分档好读但抹尾数 —— 「实际 token 数」用它（统计区 sub 行 + 各处悬停 title）
+const fmtExact = n => Math.round(n || 0).toLocaleString('en-US');
 const two = n => String(n).padStart(2, '0');
 function fmtTime(t) {
   const d = new Date(t), now = new Date();
@@ -250,52 +270,97 @@ const fmtDur = ms => !ms ? '' : ms >= 60000 ? (ms / 60000).toFixed(1) + 'm' : (m
 const CAP = 40;
 const byId = new Map();
 
+// ---- 卡片 DOM 按 id 复用（增量渲染）----
+// 之前一整段 innerHTML 重建：每批 SSE 更新都把 40 张卡连 DOM 一起换掉，.card 的 pop 入场动画
+// 跟着全部重播 —— 列表整片闪烁。现在只有新条目才创建元素（才播入场动画），已有条目原地改字段；
+// 排序用 insertBefore 挪节点，且「已在位」的节点不动（挪动会重启动画，能省则省）。
+const els = new Map();   // id -> .card 元素
+
+function cardHTML(e) {
+  const st = e.status === 'ok' ? 'ok' : e.status === 'error' ? 'error' : e.status === 'aborted' ? 'aborted' : 'other';
+  const model = (e.models && e.models[0]) || '';
+  const pv = e.preview ? esc(e.preview) : '<span class="nollm">（无对话内容）</span>';
+  return '<div class="r1"><span class="sdot ' + st + '"></span>'
+    + '<span class="time">' + fmtTime(e.time) + '</span>'
+    + '<span class="agent">' + esc(e.agent) + '</span>'
+    + '<span class="model">' + esc(model) + '</span></div>'
+    + '<div class="pv">' + pv + '</div>'
+    + '<div class="r3">'
+    + '<span class="tin" title="输入 ' + fmtExact(e.tin) + '">输入 ' + fmt(e.tin) + '</span>'
+    + '<span class="tout" title="输出 ' + fmtExact(e.tout) + '">输出 ' + fmt(e.tout) + '</span>'
+    + (e.tcache ? '<span class="tcache" title="缓存 ' + fmtExact(e.tcache) + '">缓存 ' + fmt(e.tcache) + '</span>' : '')
+    + (e.credits ? '<span>积分 ' + e.credits.toFixed(2) + '</span>' : '')
+    + '<span class="dur">' + fmtDur(e.dur) + '</span>'
+    + '</div>';
+}
+
 function render() {
   const list = [...byId.values()].sort((a, b) => (b.time || 0) - (a.time || 0));
   for (const e of list.slice(CAP)) byId.delete(e.id);
   const show = list.slice(0, CAP);
-  if (!show.length) { feed.innerHTML = '<div id="empty">暂无日志</div>'; return; }
-  let h = '';
-  for (const e of show) {
-    const st = e.status === 'ok' ? 'ok' : e.status === 'error' ? 'error' : e.status === 'aborted' ? 'aborted' : 'other';
-    const model = (e.models && e.models[0]) || '';
-    const pv = e.preview ? esc(e.preview) : '<span class="nollm">（无对话内容）</span>';
-    h += '<div class="card">'
-      + '<div class="r1"><span class="sdot ' + st + '"></span>'
-      + '<span class="time">' + fmtTime(e.time) + '</span>'
-      + '<span class="agent">' + esc(e.agent) + '</span>'
-      + '<span class="model">' + esc(model) + '</span></div>'
-      + '<div class="pv">' + pv + '</div>'
-      + '<div class="r3">'
-      + '<span class="tin">入 ' + fmt(e.tin) + '</span>'
-      + '<span class="tout">出 ' + fmt(e.tout) + '</span>'
-      + (e.tcache ? '<span class="tcache">缓 ' + fmt(e.tcache) + '</span>' : '')
-      + (e.credits ? '<span>积分 ' + e.credits + '</span>' : '')
-      + '<span class="dur">' + fmtDur(e.dur) + '</span>'
-      + '</div></div>';
+  // 先清掉已经不在数据里的元素（被 CAP 挤出 / 服务端 remove）
+  for (const [id, el] of els) if (!byId.has(id)) { el.remove(); els.delete(id); }
+  $('empty').style.display = show.length ? 'none' : '';
+  if (!show.length) { $('empty').textContent = '暂无日志'; return; }
+  // 从老到新逐个「插到 ref 前面」：新条目落到最前；已在正确位置的节点一次都不挪
+  let ref = null;
+  for (let i = show.length - 1; i >= 0; i--) {
+    const e = show[i];
+    let el = els.get(e.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'card';
+      els.set(e.id, el);
+    }
+    const f = cardHTML(e);
+    if (el._f !== f) { el.innerHTML = f; el._f = f; }   // 字段会补全（如进行中→完成），变了才重写
+    // 守卫必须带 parentNode：游离新元素的 nextSibling 是 null，首轮 ref 也是 null，
+    // 只比 nextSibling 会把它误判成「已在位」跳过插入，下一轮还拿游离节点当参照直接抛异常
+    if (el.parentNode !== feed || el.nextSibling !== ref) feed.insertBefore(el, ref);
+    ref = el;
   }
-  feed.innerHTML = h;
 }
 
 // ---- 汇总：今天 + 累计（/api/models 的 totals，口径与主面板「按模型」页完全一致） ----
 function paintStats(today, all) {
+  // 今天拆两行（大数+条数 / 入出缓）；积分行是条件行：累计有积分才出现，没积分整块两行（见 #stats 结构注释）。
+  // 累计 token 仍只进完整面板 —— all 在这里只为 qoder 积分服务。
   if (today) {
-    $('today-total').textContent = fmt(today.total) + ' tok';
-    $('today-sub').innerHTML = '<b>' + today.count + '</b> 条 · <span class="tin">入 ' + fmt(today.tin) + '</span>'
-      + ' <span class="tout">出 ' + fmt(today.tout) + '</span> <span class="tcache">缓 ' + fmt(today.tcache) + '</span>';
+    $('today-num').textContent = fmt(today.total) + ' tokens';
+    // 条数旁边给精确到个位的实际值（大数仍走万/亿分档保一眼可读）；悬停 title 同步一份
+    $('today-sub').innerHTML = '<b>' + today.count + '</b> 条 · ' + fmtExact(today.total);
+    $('today-total').title = '今日实际 ' + fmtExact(today.total) + ' tokens';
+    $('today-detail').innerHTML =
+      '<span class="tin" title="输入 ' + fmtExact(today.tin) + '">输入 ' + fmt(today.tin) + '</span>'
+      + ' · <span class="tout" title="输出 ' + fmtExact(today.tout) + '">输出 ' + fmt(today.tout) + '</span>'
+      + ' · <span class="tcache" title="缓存 ' + fmtExact(today.tcache) + '">缓存 ' + fmt(today.tcache) + '</span>';
   }
   if (all) {
-    $('all-total').textContent = fmt(all.total) + ' tok';
-    $('all-sub').innerHTML = '<b>' + all.count + '</b> 条';
     const cr = (all.credits || 0);
-    $('credits').style.display = cr ? '' : 'none';
-    if (cr) $('credits').textContent = 'qoder 积分累计 ' + cr.toFixed(2);
+    $('row-credits').style.display = cr ? 'flex' : 'none';
+    if (cr) {
+      $('credit-val').textContent = ((today && today.credits) || 0).toFixed(2);
+      $('credit-sub').innerHTML = '累计 ' + cr.toFixed(2);
+    }
   }
 }
 // 水球液面的刻度：固定「1 亿 token = 满球」。
 // 不用「近 30 天最猛的一天」当分母（旧口径）—— 那种相对刻度会让 3000 万也显示成满球，
 // 读不出当天到底是多是少；固定刻度下液面就是当天用量的百分比，一眼可跨天比较。
 const FULL_TOKENS = 1e8;
+// 「+xxx」增量角标：锚元素（#today-total / #ball-total）里浮一个增量、上飘淡出后自删；
+// 每次先清旧的 —— 连续更新时只留最新一个。数字本体走 today-num / ball-num 子节点，
+// textContent 刷新不会把角标抹掉。
+function popDelta(anchor, delta) {
+  if (!(delta > 0)) return;
+  for (const p of anchor.querySelectorAll('.token-pop')) p.remove();
+  const s = document.createElement('span');
+  s.className = 'token-pop';
+  s.textContent = '+' + fmt(delta);
+  anchor.appendChild(s);
+  s.addEventListener('animationend', () => s.remove());
+}
+let lastTotal = null;   // 上一次「今天」total；null = 首帧不报增量（跨天清零走 delta>0 的闸）
 async function fetchStats() {
   try {
     const [t, a] = await Promise.all([
@@ -304,9 +369,16 @@ async function fetchStats() {
     ]);
     paintStats(t.ok && t.totals, a.ok && a.totals);
     if (t.ok && t.totals) {
-      $('ball-total').textContent = fmt(t.totals.total);
+      $('ball-num').textContent = fmt(t.totals.total);
+      $('ball-total').title = '今日实际 ' + fmtExact(t.totals.total) + ' tokens';
       $('ball-sub').textContent = '今日 ' + t.totals.count + ' 条';
       $('ball').style.setProperty('--fill', Math.min(100, Math.round(100 * t.totals.total / FULL_TOKENS)));
+      // 今天 token 涨了 → 大数和球各浮一个「+xxx」；跨天清零（负数）不打扰
+      if (lastTotal != null && t.totals.total > lastTotal) {
+        popDelta($('today-total'), t.totals.total - lastTotal);
+        popDelta($('ball-total'), t.totals.total - lastTotal);
+      }
+      lastTotal = t.totals.total;
     }
   } catch { /* 服务短暂不可用时下轮事件会再拉 */ }
 }
@@ -349,7 +421,7 @@ function connect() {
 $('rescan').onclick = () => { fetch('/api/snapshot?scan=1&limit=1').catch(() => {}); };
 // 悬浮模式的窗控：preload 注入了 floatApi；浏览器里这两个按钮根本不渲染（.winbtn 只在 float 下显示）。
 // 注意没有「最小化」：skipTaskbar 的窗口最小化后没有入口叫回来 —— 「缩小」就是收球（见下面 FLOAT 块）。
-$('wclose').onclick = () => { if (window.floatApi) window.floatApi.close(); };
+$('wclose').onclick = () => { if (window.floatApi) window.floatApi.hide(); };
 
 // 悬浮模式的两个缩放通道：
 //   1) 右下角拖拽柄改窗口大小 —— 无边框透明窗没有系统拉边框，自己从拖动起点算目标尺寸报给壳（壳负责夹紧）
@@ -385,7 +457,7 @@ if (FLOAT && window.floatApi) {
   dot.onclick = enterBall;
   $('wmin').onclick = enterBall;   // 「缩小」= 收球，不做真最小化（skipTaskbar 的窗口最小化后叫不回来）
   $('bopen').onclick = e => { e.stopPropagation(); window.open('/', '_blank'); };
-  $('bclose').onclick = e => { e.stopPropagation(); window.floatApi.close(); };
+  $('bclose').onclick = e => { e.stopPropagation(); window.floatApi.hide(); };
 
   // 球的拖动 + 点击：整球不设系统拖区（那样 click 会被吞），自己按 4px 阈值分家 ——
   // 按住移动超阈值 = 拖（IPC 报增量，壳挪窗口）；原地松开 = 点击（回卡片模式）。

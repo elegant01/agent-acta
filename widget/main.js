@@ -19,11 +19,16 @@ function loadState() {
 }
 const state = loadState();
 
-// 单实例：重复 `agentacta --client` / 双击快捷方式 = 聚焦已有窗口，不开第二个
+// 单实例：重复 `agentacta --client` / 面板「悬浮卡片」按钮 = 聚焦已有窗口，不开第二个。
+// 卡片关掉（✕）只是 hide：壳还在，这里把它 show 回来即可，不重建 —— 用户模型里卡片就是这个进程的
+// 常驻形态，只有 --stop 才让壳退出（2026-09-21）。窗口真销毁过（历史路径）才走 create 兜底。
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else app.on('second-instance', () => {
-  for (const w of [win, panel]) if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+  if (!win || win.isDestroyed()) { create(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+  if (panel && !panel.isDestroyed()) { panel.show(); panel.focus(); }
 });
 
 let win = null;
@@ -34,8 +39,9 @@ const BALL_SIZE = 112;
 function create() {
   const wa = screen.getPrimaryDisplay().workArea; // 避开任务栏
   const b = state.bounds;
-  // 默认 414×260（正好两条卡片的高度，用户 2026-09-20 自己调出来的比例），落主屏右下角
-  const defW = 414, defH = 260;
+  // 默认 324×404：对齐 agent_floating_water_ball_interactive_preview.html 的卡片 300×380
+  //（窗口 = 内容 + 四周各 12px 透明留白，见 BALL_SIZE 的注释），落主屏右下角
+  const defW = 324, defH = 404;
   const startBall = state.mode === 'ball';
   const cw = (b && b.width) || defW, ch = (b && b.height) || defH;
   const cx = (b && b.x != null) ? b.x : wa.x + wa.width - cw - 24;
@@ -82,21 +88,24 @@ function create() {
 ipcMain.on('float-mode', (e, mode) => {
   if (!win) return;
   const b = win.getBounds();
-  if (mode === 'ball') {
-    state.cardBounds = { width: b.width, height: b.height };
-    state.mode = 'ball';
-    // 先降最小尺寸再缩窗：setBounds 会被 minWidth/minHeight 夹住（球比卡片下限小），
-    // 顺序反了球会飘在一个大一圈的透明窗里，那圈透明边照样挡下层的点击。
-    win.setMinimumSize(BALL_SIZE, BALL_SIZE);
-    win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
-  } else {
-    const c = state.cardBounds || { width: 414, height: 260 };
-    state.mode = 'card';
-    win.setBounds({ x: b.x + b.width - c.width, y: b.y + b.height - c.height, width: c.width, height: c.height });
-    win.setMinimumSize(230, 160);   // 还原卡片模式的下限
-  }
+  if (win.isVisible()) {           // 切模式锚定右下角：藏在后台时别动它，show 回来还是原位
+    if (mode === 'ball') {
+      state.cardBounds = { width: b.width, height: b.height };
+      state.mode = 'ball';
+      // 先降最小尺寸再缩窗：setBounds 会被 minWidth/minHeight 夹住（球比卡片下限小），
+      // 顺序反了球会飘在一个大一圈的透明窗里，那圈透明边照样挡下层的点击。
+      win.setMinimumSize(BALL_SIZE, BALL_SIZE);
+      win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
+    } else {
+      const c = state.cardBounds || { width: 324, height: 404 };
+      state.mode = 'card';
+      win.setBounds({ x: b.x + b.width - c.width, y: b.y + b.height - c.height, width: c.width, height: c.height });
+      win.setMinimumSize(230, 160);   // 还原卡片模式的下限
+    }
+  } else if (mode === 'card') win.setMinimumSize(230, 160);
 });
 
+ipcMain.on('float-hide', () => { if (win && !win.isDestroyed()) win.hide(); });  // 关卡片 = 隐藏，不销毁（再开只是 show）
 ipcMain.on('float-close', () => { if (win) win.close(); });
 // 注意：没有 float-minimize。skipTaskbar 的窗口真最小化 = 永远叫不回来；「缩小」就是收球（float-mode）
 // 页面拖拽柄报的是「目标尺寸」（页面从拖动起点自己算好增量），这里只负责夹紧再 setSize
