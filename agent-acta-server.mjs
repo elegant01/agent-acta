@@ -2846,27 +2846,30 @@ function clientRunning() {
     return out.includes(path.join(CLIENT_RUNTIME, ''));
   } catch { return null; }   // 查不动（wmic 被裁/权限）就说不清，不硬判
 }
+// ANSI 球色与卡片顶栏那颗灯同口径：绿=健康、红=没在跑、橙=在跑但有别的问题（版本不一致/问不出）。
+// ● 是几何字符，终端不吃 ANSI 时也至少能看清颜色缺省的球。
+const LAMP = { green: '\x1b[32m●\x1b[0m', orange: '\x1b[33m●\x1b[0m', red: '\x1b[31m●\x1b[0m' };
 async function runStatus() {
   const client = () => { const r = clientRunning(); return r === null ? '未知（查不了进程）' : r ? '开着' : '没起（agentacta --client）'; };
   console.log('[agent-acta] 本地包 : ' + VERSION + ' (' + BUILD + ') @ ' + SELF_PATH);
   if (!(await portOpen(600))) {
-    console.log('[agent-acta] 服务   : 没在跑（端口 ' + PORT + ' 空闲）—— 拉起用 agentacta --ensure');
-    console.log('[agent-acta] 悬浮卡片: ' + client());
+    console.log('[agent-acta] ' + LAMP.red + ' 服务  ：没在跑（端口 ' + PORT + ' 空闲）—— 拉起用 agentacta --ensure');
+    console.log('[agent-acta] 悬浮卡片：' + client());
     return 2;
   }
   const p = await probeVersion();
   if (!p) {
-    console.log('[agent-acta] 服务   : 端口 ' + PORT + ' 被占用但问不出信息（可能正卡在首扫）监听 pid: ' + (listenerPids().join(',') || '未知'));
+    console.log('[agent-acta] ' + LAMP.orange + ' 服务  ：端口 ' + PORT + ' 被占用但问不出信息（可能正卡在首扫）监听 pid: ' + (listenerPids().join(',') || '未知'));
     return 1;
   }
   if (p.old) {
-    console.log('[agent-acta] 服务   : 端口上是个没有 /api/version 的旧版（pid ' + readPidFile() + '）—— agentacta --ensure 换班');
+    console.log('[agent-acta] ' + LAMP.orange + ' 服务  ：端口上是个没有 /api/version 的旧版（pid ' + readPidFile() + '）—— agentacta --ensure 换班');
     return 1;
   }
   const same = p.build === BUILD && p.version === VERSION;
-  console.log('[agent-acta] 服务   : 在跑 ' + p.version + ' (' + p.build + ') pid ' + readPidFile() + '，入口 http://127.0.0.1:' + PORT + '/');
-  console.log('[agent-acta]          ' + (same ? '与本地包一致' : '⚠ 与本地包不同版（本地 ' + VERSION + '/' + BUILD + '）—— 发布后 agentacta --ensure 换班'));
-  console.log('[agent-acta] 悬浮卡片: ' + client());
+  console.log('[agent-acta] ' + (same ? LAMP.green : LAMP.orange) + ' 服务  ：在跑 ' + p.version + ' (' + p.build + ') pid ' + readPidFile() + '，入口 http://127.0.0.1:' + PORT + '/');
+  if (!same) console.log('[agent-acta]          ⚠ 与本地包不同版（本地 ' + VERSION + '/' + BUILD + '）—— 发布后 agentacta --ensure 换班');
+  console.log('[agent-acta] 悬浮卡片：' + client());
   return same ? 0 : 1;
 }
 
