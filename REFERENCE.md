@@ -186,7 +186,7 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
 atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQLCipher 库等）完整说明见 **LOGFORMATS.md**。
 
 - **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）
-- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao`
+- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes`
   在 `~/.<name>`、`%APPDATA%\<name>`、Application Support/<name>、`~/.config/<name>` 等位置自动嗅探，命中即注册（`source:auto`），目录消失自动摘除。
   注意 **zcode 是例外形态**：它的会话不在目录里，而在 SQLite 库 `~/.zcode/cli/db/db.sqlite`（只读）——所以「ZCode 聊了几轮、这里却扫不到」在 1.8.4 起不再发生
   **opencode 也是例外形态**：会话全在 `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，**不需要密钥**），
@@ -197,6 +197,9 @@ atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQL
   **Copilot 也有独立落盘格式**：`~/.copilot/ide/*.lock` 只是 VS Code/MCP 通信锁；真正的会话正文在 `~/.copilot/session-state/<sessionId>/events.jsonl`，同根 `session-store.db` 的 `assistant_usage_events` 补 token、耗时与模型用量。服务会自动识别 `copilot`；用量库暂时不可读时仍保留正文卡片。
   **doubao 也是例外形态**：Windows 上会话不在 `~/.doubaowork`（那条约定不存在），而在 `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl`；
   自动发现走这条真路径，手工填 `DoubaoWork 应用根 / User Data / Default / .doubaowork / agent_mode / workspace` 任意一层都认（沿已知目录名下探 + 首行 role 字段内容判据双保险）；转录里没有时间戳与 token/模型，时间取自同目录 `assignment.md`，见 LOGFORMATS.md 的 doubao 一节。
+  **hermes 也是例外形态**：会话全在 SQLite 库 `state.db`（Win=`%LOCALAPPDATA%\hermes`、mac/Linux=`~/.hermes`，`HERMES_HOME` 指到哪认到哪，只读打开），
+  按页头 + `sessions`/`messages`/`session_model_usage` 三张表验明正身；但它**没有逐轮 token**（DB 只有会话聚合），
+  真实用量从同目录 `logs/agent.log` 的 `API call #N` 行按轮窗口配对 —— 日志滚掉时该轮退回 0 token，口径见 LOGFORMATS.md 的 hermes 一节。
 - **手动添加**：侧栏 Agent 标题右侧 `+`，填名字（留空路径自动探测）或直接指定 `sessions` / `projects` / `traces` 目录
 - 目录在但格式没认出来 → 用 `GET /api/diagnose`（侧栏「环境诊断」）逐条看原因
 

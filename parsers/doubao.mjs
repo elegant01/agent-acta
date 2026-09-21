@@ -9,17 +9,19 @@
 // 源头**没有**这些字段（实测本机两份 trajectory.jsonl）：
 //   · 时间戳 —— 每轮的真实时间在同目录 assignment.md 的「## [ISO时间] 需求」记录里（与 trajectory
 //     同一事件流追加，按规范化文本匹配对齐；匹配不到 / 没有该文件 → time=0，页面显示「—」）；
-//   · 模型 / token / usage —— 转录不落盘，卡片恒 0、模型留空（详情里用 callsNote 说明，不自欺）。
+//   · 模型 / token / usage —— 转录不落盘：逐次 token 恒 0；模型名从 IndexedDB 补
+//     （chat 库的 model_item_key 数字 key + launcher 库 model_list 目录的 key→UTF-16LE 名字）。
 // 工具调用是真实可数的：assistant 行的 tool_calls[] 计数，tool 行按 tool_call_id 回填出入参。
 import fs from 'node:fs';
 import path from 'node:path';
 import { files, entries, addEntry, markKind, listDirCached, isDir, isFile, toText, trunc, readCompleteLines } from './shared.mjs';
 
-// ---------------- 全局 IndexedDB context 提取（context_window_usage / model_item_key） ----------------
-// doubao 客户端的 IndexedDB 存了每轮会话的上下文占用（system_prompt + messages + skills + tools 的 token 数），
+// ---------------- 全局 IndexedDB context 提取（context_window_usage / model_item_key / 模型名目录） ----------------
+// doubao 客户端的 chat IndexedDB 存了每轮会话的上下文占用（system_prompt + messages + skills + tools 的 token 数），
 // 还有 model_item_key（数字 key，如 "9"）和 reasoning_effort（数字 key，如 "5"）。
 // 但 IndexedDB 里嵌在 protobuf 里，JSON key 部分被 tag bytes 破坏，只能用正则 + 数值推断来提。
-// 这个数据是全局的（整个客户端共享一个 chat IndexedDB），所以缓存按 idbDir 的 mtime 刷新。
+// 模型名的对照表在**另一个库**——launcher 的 model_list 目录（key → UTF-16LE name，如 9→自动、4→豆包 2.1 Turbo）。
+// 这些数据是全局的（整个客户端共享 chat / launcher 两个库），缓存键含两个目录，任一目录变化即刷新。
 
 import { homedir } from 'node:os';
 
@@ -29,22 +31,74 @@ function doubaoIdbDir() {
   return fs.existsSync(p) ? p : null;
 }
 
+function doubaoLauncherDir() {
+  const p = path.join(homedir(), 'AppData', 'Local', 'DoubaoWork', 'User Data', 'Default', 'IndexedDB', 'chrome_doubaowork-launcher_0.indexeddb.leveldb');
+  return fs.existsSync(p) ? p : null;
+}
+
 // 按 mtime 缓存
 let _contextCache = { dir: null, mtime: 0, result: null };
 
-function extractDoubaoContext() {
-  const dir = doubaoIdbDir();
-  if (!dir) return null;
-  // 用 LDB + LOG 的最新 mtime 做 dirty 标记
+function latestMtime(dir) {
+  if (!dir) return 0;
   let latest = 0;
   for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith('.ldb') && !f.endsWith('.log')) continue;
     try { latest = Math.max(latest, fs.statSync(path.join(dir, f)).mtimeMs); } catch {}
   }
-  if (_contextCache.dir === dir && _contextCache.mtime === latest) return _contextCache.result;
+  return latest;
+}
+
+// launcher 库的 model_list 目录：`model_item_key"\x01<数字>` 附近跟着 `name` + 0x63 tag + 长度 + UTF-16LE 名字
+// （9→自动、4→豆包 2.1 Turbo、5→豆包 2.1 Pro）。菜单目录（modeSelectConfig）里同名字段是混合编码坏样本，
+// 用「每个码点都得是常用汉字或可打印 ASCII」筛掉；effort 档位名（低/中/高，2 字节）由 len>=4 排除。
+function extractDoubaoModelNames() {
+  const dir = doubaoLauncherDir();
+  const map = new Map();
+  if (!dir) return map;
+  for (const fname of fs.readdirSync(dir)) {
+    if (!fname.endsWith('.ldb') && !fname.endsWith('.log')) continue;
+    let buf; try { buf = fs.readFileSync(path.join(dir, fname)); } catch { continue; }
+    const s = buf.toString('latin1'); // 1 字符 = 1 字节，charCodeAt 即原始字节值
+    let i = 0;
+    while ((i = s.indexOf('model_item_key', i)) !== -1) {
+      i += 14;
+      const kM = /^"\x01(.)$/.exec(s.slice(i, i + 3));
+      if (!kM || !/\d/.test(kM[1]) || map.has(kM[1])) continue;
+      const key = kM[1];
+      const win = s.slice(i, i + 120);
+      let j = 0;
+      while ((j = win.indexOf('name', j)) !== -1) {
+        let p = j + 4;
+        if (win.charCodeAt(p) !== 0x63) p++; // 部分记录 name 与 tag 之间夹一个分隔字节
+        const len = win.charCodeAt(p) === 0x63 ? win.charCodeAt(p + 1) : 0;
+        if (len >= 4 && len <= 48 && len % 2 === 0 && p + 2 + len <= win.length) {
+          let name = '', good = true;
+          for (let k = 0; k < len; k += 2) {
+            const cp = win.charCodeAt(p + 2 + k) | (win.charCodeAt(p + 3 + k) << 8);
+            if (!((cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x20 && cp <= 0x7e))) { good = false; break; }
+            name += String.fromCharCode(cp);
+          }
+          if (good && name.trim()) { map.set(key, name.trim()); break; }
+        }
+        j += 4;
+      }
+    }
+  }
+  return map;
+}
+
+function extractDoubaoContext() {
+  const dir = doubaoIdbDir();
+  const ldir = doubaoLauncherDir();
+  if (!dir) return null;
+  // 用两个库（chat + launcher）LDB/LOG 的最新 mtime 做 dirty 标记
+  const latest = Math.max(latestMtime(dir), latestMtime(ldir));
+  const ck = dir + '|' + (ldir || '');
+  if (_contextCache.dir === ck && _contextCache.mtime === latest) return _contextCache.result;
 
   const t0 = Date.now();
-  const out = { ctxUsed: 0, ctx: 0, modelKey: '', reasoningEffort: '' };
+  const out = { ctxUsed: 0, ctx: 0, modelKey: '', modelName: '', reasoningEffort: '' };
   const windows = new Map();
   const modelKeys = new Set();
   const efforts = new Set();
@@ -55,9 +109,14 @@ function extractDoubaoContext() {
     let buf; try { buf = fs.readFileSync(path.join(dir, fname)); } catch { continue; }
     const text = buf.toString('utf8');
 
+    // 正则必须提到循环外。写在 while 条件里是**死循环**：正则字面量每次求值都是新对象，
+    // lastIndex 恒为 0，于是只要文本里命中过一次，exec 每次都返回同一个匹配、永远不返回 null。
+    // 解析器/页面都靠外层线程，这里转死 = 服务起不来，且是在 import 阶段（见文件末尾 note 的说明）。
     let m;
-    while ((m = /"model_item_key"\s*:\s*"([^"]+)"/g.exec(text)) !== null) modelKeys.add(m[1]);
-    while ((m = /"reasoning_effort"\s*:\s*"([^"]+)"/g.exec(text)) !== null) efforts.add(m[1]);
+    const reModelKey = /"model_item_key"\s*:\s*"([^"]+)"/g;
+    const reEffort = /"reasoning_effort"\s*:\s*"([^"]+)"/g;
+    while ((m = reModelKey.exec(text)) !== null) modelKeys.add(m[1]);
+    while ((m = reEffort.exec(text)) !== null) efforts.add(m[1]);
 
     let idx = 0, safeCount = 0;
     while ((idx = text.indexOf('"system_prompt"', idx)) !== -1) {
@@ -97,7 +156,10 @@ function extractDoubaoContext() {
     }
   }
 
-  if (modelKeys.size) out.modelKey = [...modelKeys][0];
+  if (modelKeys.size) {
+    out.modelKey = [...modelKeys][0];
+    out.modelName = extractDoubaoModelNames().get(out.modelKey) || '';
+  }
   if (efforts.size) out.reasoningEffort = [...efforts][0];
 
   // context 窗口：取平均值（所有会话共享同一个 IndexedDB，可能有多个会话各自的窗口大小）
@@ -115,12 +177,26 @@ function extractDoubaoContext() {
   return out;
 }
 
-export const DOUBAO_NO_USAGE_NOTE =
-  'doubao 转录（trajectory.jsonl）只有 role / content / tool_calls，源头不落盘 token 用量；' +
-  '模型本地只有数字 key（IndexedDB 的 model_item_key=' + (() => { const c = extractDoubaoContext(); return c?.modelKey || '(未提取到)'; })() + '，无模型名字符串），' +
-  '故本卡 token 恒为 0、模型只显示数字 key；' +
-  '上下文占用 = IndexedDB context_window_usage 的平均值（system_prompt + messages + skills + tools / total_window_size）。' +
-  '每轮时间取自同目录 assignment.md 的「## [时间] 需求」记录（按文本匹配对齐），匹配不到的轮为 0。';
+// 注意：这里**必须**是函数，不能是 `export const ... = ...extractDoubaoContext()...`。
+// 以前它是 const + 顶层 IIFE，于是「import 这个模块」= 「同步扫一遍豆包客户端的 IndexedDB」。
+// 而 server 是静态 import 全部 parser 的，所以任何参数（连 --version / --help / --stop 这些
+// 明令零副作用的）都得先等这次扫描；扫描里出任何毛病（2026-09-20 那次是正则死循环，
+// 见上方 reModelKey 处的说明）就是整个 CLI 零输出挂死，而不是「豆包那块不好使」。
+// 谁要这条 note 谁调；每轮详情那条活的 note 在 doubaoEntryContent 里，本来也带这些字段。
+// 模型显示名：launcher 库目录里有 key→名字（9→自动）就用名字；目录没命中才退回数字 key
+function doubaoModelLabel(ctx) {
+  return ctx.modelName || (ctx.modelKey ? 'item_key=' + ctx.modelKey : '');
+}
+
+export function doubaoNoUsageNote() {
+  const c = extractDoubaoContext();
+  return 'doubao 转录（trajectory.jsonl）只有 role / content / tool_calls，源头不落盘 token 用量；' +
+    '模型名 = launcher IndexedDB model_list 目录按 chat 库的 model_item_key=' + (c?.modelKey || '(未提取到)') +
+    ' 映射（' + (c?.modelName || '目录未命中，退回数字 key') + '）；' +
+    '故本卡逐次 token 恒为 0；' +
+    '上下文占用 = IndexedDB context_window_usage 的平均值（system_prompt + messages + skills + tools / total_window_size）。' +
+    '每轮时间取自同目录 assignment.md 的「## [时间] 需求」记录（按文本匹配对齐），匹配不到的轮为 0。';
+}
 
 // ---------------- assignment.md 时间戳源 ----------------
 // 每轮用户需求以「## [ISO时间] 需求」开行、正文跟在其后，直到下一条标题。两文件同源追加，
@@ -181,8 +257,8 @@ function emitDoubaoTurns(agent, fp, data, fromIdx) {
       tin: 0, tout: 0, tcache: 0, total: 0,
       ctx: ctx.ctx || 0, ctxUsed: ctx.ctxUsed || 0,
       rounds: t.calls, tools: t.tools, calls: t.calls, // 一轮 = 一条 user 消息；calls = 其后的 assistant 行数
-      // R21：模型字段放 IndexedDB 的 model_item_key（数字 key），比空字符串有用
-      models: ctx.modelKey ? [`item_key=${ctx.modelKey}`] : [],
+      // R21：模型字段 = launcher 目录映射出的模型名（9→自动），目录没命中退回 item_key=数字
+      models: [doubaoModelLabel(ctx)].filter(Boolean),
       preview: t.preview,
       // R19：转录没有「轮结束」标志，收不了口的最后一轮由页面按最后活动时间兜底（同 claude）
       finished: i < data.turns.length - 1,
@@ -273,7 +349,8 @@ export function doubaoEntryContent(src, full) {
   let turnIdx = -1;
   const noteParts = [
     'doubao 转录（trajectory.jsonl）只有 role / content / tool_calls，源头不落盘 token 用量；',
-    '模型本地只有数字 key（IndexedDB model_item_key=' + (ctx.modelKey || '(未提取到)') + '，reasoning_effort=' + (ctx.reasoningEffort || '?') + '），无模型名字符串；',
+    '模型名 = launcher IndexedDB model_list 目录按 model_item_key=' + (ctx.modelKey || '?') +
+      ' 映射出的「' + (ctx.modelName || '(目录未命中，退回数字 key)') + '」（reasoning_effort=' + (ctx.reasoningEffort || '?') + '）；',
   ];
   if (ctx.ctx) noteParts.push('上下文占用 ≈ ' + (ctx.ctxUsed || 0).toLocaleString() + ' / ' + ctx.ctx.toLocaleString() + ' tokens（来自 IndexedDB context_window_usage 平均值）；');
   noteParts.push('每轮时间取自同目录 assignment.md 的「## [时间] 需求」记录，匹配不到的轮为 0。');
@@ -308,8 +385,8 @@ export function doubaoEntryContent(src, full) {
         });
       }
       // 一次 assistant 行 = 一次 LLM 调用；源里没有 token/usage/逐次模型，只有正文与工具名
-      // R21：模型字段放 IndexedDB 的 model_item_key（比空字符串有用）
-      const call = { model: ctx.modelKey ? `item_key=${ctx.modelKey}` : '', tin: 0, tout: 0, tcache: 0, dur: 0 };
+      // R21：模型字段 = launcher 目录映射的模型名（9→自动），没命中退回 item_key=数字
+      const call = { model: doubaoModelLabel(ctx), tin: 0, tout: 0, tcache: 0, dur: 0 };
       if (text) { const ft = {}; call.text = trunc(text, full, ft); call.textTrunc = !!ft.t; }
       if (names.length) call.tools = names;
       out.calls.push(call);

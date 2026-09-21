@@ -49,6 +49,7 @@ import { scanGemini } from './parsers/gemini.mjs';
 import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_NOTE } from './parsers/cursor.mjs';
 import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
 import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/opencode.mjs';
+import { scanHermes, hermesScanErr, hermesEntryContent } from './parsers/hermes.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
@@ -179,7 +180,7 @@ const DEFAULT_AGENTS = {
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 // traework 与 trae 都在名单里：装在同一台机器上的两个产品（Trae CN / Trae Work / Trae SOLO）
 // 各自走 NAME_ALIASES 中的不同别名，被 sniffBase 区分成 tracecode 与 tracework 两个 kind。
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao'];
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
 
@@ -545,6 +546,9 @@ function diagnose() {
           : (row.kind === 'opencode' && opencodeScanErr.get(name))
             ? 'OpenCode 库认出来了，但最近一次读取失败：' + opencodeScanErr.get(name) +
               '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
+          : (row.kind === 'hermes' && hermesScanErr.get(name))
+            ? 'Hermes 库认出来了，但最近一次读取失败：' + hermesScanErr.get(name) +
+              '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
           : (row.kind === 'traedb' && traeDbErr.get(name))
             ? 'SQLCipher 库认出来了，但读不出来：' + traeDbErr.get(name) +
               '（库里是 Trae 的完整会话记录；没配 traeKey 时只能用 renderer.log 的骨架数据，' +
@@ -630,8 +634,8 @@ function dirTaken(conf, self) {
 
 // 配置里的根是否真的存在（missing 判定）；重组脚本误删后对照备份补回
 function confAvailable(c) {
-  // zcode / traedb / opencode 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
-  if (c.kind === 'zcode' || c.kind === 'traedb' || c.kind === 'opencode') return !!(c.sessions && isFile(c.sessions));
+  // zcode / traedb / opencode / hermes 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
+  if (c.kind === 'zcode' || c.kind === 'traedb' || c.kind === 'opencode' || c.kind === 'hermes') return !!(c.sessions && isFile(c.sessions));
   return rootsOf(c).some(isDir) || (c.traces && isDir(c.traces));
 }
 
@@ -889,6 +893,7 @@ function scanBranch(conf) {
     case 'copilot': return { kind: 'copilot', list: conf.sessions };
     case 'zcode': return { kind: 'zcode', list: conf.sessions }; // list = db.sqlite 文件路径（不是目录）
     case 'opencode': return { kind: 'opencode', list: conf.sessions }; // list = opencode.db 文件路径（不是目录）
+    case 'hermes': return { kind: 'hermes', list: conf.sessions }; // list = state.db 文件路径（不是目录）
     case 'traedb': return { kind: 'traedb', list: conf.sessions }; // list = database.db 文件路径（不是目录）
     // list 只用来判「有没有根可扫」；真正的遍历在 scanOneAgent 里按 rootsOf(conf) 逐个走
     case 'kimi': return { kind: 'kimi', list: rootsOf(conf)[0] || null };
@@ -953,6 +958,8 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'zcode') scanZcode(agent, b.list);
     // OpenCode：会话全在一个明文 SQLite 库里（不需要解密），按 db+wal 签名整库只读重读
     else if (b.kind === 'opencode') scanOpencode(agent, b.list);
+    // hermes（Hermes Agent）：会话全在 state.db（明文 SQLite），逐次用量在旁路 agent.log（见 parsers/hermes.mjs）
+    else if (b.kind === 'hermes') scanHermes(agent, b.list);
     // traedb：库优先 + 读不出来回退 renderer.log（两边的取舍见 scanTraeAgent）
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
     // kimi 可能有多个根（CLI 的 ~/.kimi-code + 桌面版的 runtime/kimi-code/home），逐个扫
@@ -1252,6 +1259,8 @@ function entryContent(id, full) {
     }
     // opencode：同 zcode —— 扫描时已把整轮（用户输入 / 正文 / 工具 / 逐次调用 / 事件流）解析进内存，直接读
     if (src.kind === 'opencode') return opencodeEntryContent(src, full);
+    // hermes：同 opencode（DB 主源 + agent.log 逐次行都在扫描时并进了内存 turns）
+    if (src.kind === 'hermes') return hermesEntryContent(src, full);
     if (src.kind === 'codearts') {
       // 扫描时已把每轮的用户文本与逐次调用存进 files 数据，直接读内存
       const t = files.get(src.file)?.data?.turns?.[src.turn];
@@ -1567,12 +1576,12 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
 // 跨 agent 不保证唯一，只按 session 归并会把不同 agent 的同名会话错误合并。
 // 注意 sessionAgg（/api/session?key=）仍是「只按 session 匹配」的老口径 —— 本次**不动它**，
 // 免得改坏页面上已有的会话时间线弹层。
-// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb / opencode。
+// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb / opencode / hermes。
 // ⚠️ 名单里是 **kind**（条目 srcs 里存的来源 kind），不是 agent 名：两者不总是一回事
 //    （trae 系列 agent 名是 trae/traework，DB 解析 kind 是 traedb；dsh/zcode/opencode 恰好同名）。
 // 页面靠 /api/sessions 的 hasTimeline 决定要不要挂「没有逐事件时间」的告警；把名单收在这里，
 // 是为了让「接一个新 agent」这件事只需要改**一行**，而不是去满仓库找散落的 agent === 'dsh'。
-const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode']);
+const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode', 'hermes']);
 
 function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
@@ -1994,6 +2003,17 @@ const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end('{"ok":true}');
     setTimeout(() => shutdown('收到 /api/shutdown'), 50);
+    return;
+  }
+  if (u.pathname === '/api/client') {
+    // 从网页面板唤出桌面悬浮卡片（等价 agentacta --client）：面板页没有壳进程的入口，
+    // 卡片被 ✕ 关掉后就只能回命令行 —— 这里给页面一个按钮用的口子。
+    // runClient 幂等：服务已在跑直接过；壳单实例，重复只是聚焦/重建卡片（见 widget/main.js 的 second-instance）。
+    if (req.method !== 'POST') { res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}'); return; }
+    if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end('{"ok":true}');
+    runClient().catch(err => console.error('[client] 唤起悬浮卡片失败：' + (err && err.message)));
     return;
   }
   if (u.pathname === '/api/diagnose') {

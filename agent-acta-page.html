@@ -578,6 +578,9 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
   <header class="topbar">
     <div class="brand"><span class="logo">A</span>AgentActa</div>
     <div class="top-right">
+      <!-- 唤出桌面悬浮卡片：卡片被 ✕ 关掉后壳可能还活着（被面板窗吊着），命令行之外给页面一个入口。
+           服务端 POST /api/client → runClient()（幂等）：壳在就聚焦/重建卡片，不在就拉起新壳。 -->
+      <el-button size="small" plain :loading="clientLaunching" title="打开桌面悬浮卡片（右上角常驻的小窗/水球）" @click="launchClient">悬浮卡片</el-button>
       <el-dropdown trigger="click" placement="bottom-end" @command="setIdle">
         <span class="live-tag idle" :class="{idleOn: idleExitMs > 0}" :title="'页面全关且没有新日志持续这么久后，服务自己退出（下次开会话会被 hook 自动拉起）。当前：' + idleText">
           <span class="dot"></span>{{ idleText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
@@ -1496,8 +1499,8 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
       <el-form-item label="Agent 名称">
         <el-input v-model="addForm.name" placeholder="如 claude、trae、cursor…" @keyup.enter="submitAdd"></el-input>
         <div class="form-tip">留空路径时按平台自动探测：~/.名称（全平台）、%APPDATA%（Win）、Application Support（mac）、~/.config（Linux/HarmonyOS）</div>
-        <div class="form-tip">已知 agent（claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode）服务启动时会自动发现，无需手动添加。</div>
-        <div class="form-tip">hermes / openclaw / qwen / hunyuan / grok 目前<b>只有图标、没有解析器</b>：不会被自动发现，手动添加也会因识别不到日志结构而失败（R16 遗留）。</div>
+        <div class="form-tip">已知 agent（claude / codex / cursor / trae / traework / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes）服务启动时会自动发现，无需手动添加。</div>
+        <div class="form-tip">openclaw / qwen / hunyuan / grok 目前<b>只有图标、没有解析器</b>：不会被自动发现，手动添加也会因识别不到日志结构而失败（R16 遗留）。</div>
       </el-form-item>
       <el-form-item label="日志路径（可选）">
         <el-input v-model="addForm.path" placeholder="手动指定根目录，或 sessions / projects 目录" @keyup.enter="submitAdd"></el-input>
@@ -1604,8 +1607,8 @@ const PALETTE = ['#3b74e7', '#18a058', '#7c5cd6', '#c26a1b', '#c2185b', '#0e9aa7
 const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', openclaw: 'openclaw-color.svg', qoder: 'qoder-color.svg', 'qoder-cn': 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg', gemini: 'gemini-color.svg', kimi: 'kimi.svg', 'zcode': 'zai.svg', 'dsh': 'deepseek-harness-whale.svg', hermes: 'hermesagent.svg', qwen: 'qwen-color.svg', doubao: 'doubao-color.svg', hunyuan: 'hunyuan-color.svg', grok: 'grok.svg', copilot: 'copilot.svg', windsurf: 'windsurf.svg' };
 // R16 遗留子项：只有图标、后端零检测的名字 —— 不会自动发现、没有解析器。
 // 用户在「添加 agent」里敲这些名字时会误以为能自动识别，必须明示（口径与需求书 R16 一致）。
-// doubao 已有解析器（R26），从「仅图标」名单里移除（图标仍在 AGENT_ICONS，正常显示）
-const ICON_ONLY_AGENTS = new Set(['hermes', 'openclaw', 'qwen', 'hunyuan', 'grok']);
+// doubao 已有解析器（R26）、hermes 已于 2026-09-21 接入（state.db SQLite + agent.log 辅源），从名单里移除（图标仍在 AGENT_ICONS，正常显示）
+const ICON_ONLY_AGENTS = new Set(['openclaw', 'qwen', 'hunyuan', 'grok']);
 const MODEL_ICONS = [
   ['claude', 'claude-color.svg'],
   ['chatglm', 'chatglm-color.svg'], ['glm', 'zai.svg'], ['zhipu', 'zhipu-color.svg'], ['zai', 'zai.svg'],
@@ -2816,6 +2819,20 @@ const app = createApp({
       } catch (e) { ElMessage.error('设置失败：' + e.message); }
     }
 
+    // 唤出桌面悬浮卡片（顶栏「悬浮卡片」按钮）：POST /api/client 让服务端跑 runClient()，
+    // 等价命令行 agentacta --client。卡片已被 ✕ 关掉时壳靠 second-instance 分支重建（widget/main.js）。
+    const clientLaunching = ref(false);
+    async function launchClient() {
+      if (clientLaunching.value) return;
+      clientLaunching.value = true;
+      try {
+        const j = await getJSON('/api/client', { method: 'POST' });
+        if (j.ok) ElMessage.success('悬浮卡片已唤出（重复点击只是聚焦）');
+        else ElMessage.error(j.error || '唤出失败');
+      } catch (e) { ElMessage.error('唤出失败：' + e.message); }
+      finally { clientLaunching.value = false; }
+    }
+
     // 前端上限：all 超过 MAX_ALL 丢弃最旧（服务端已按时间降序返回）
     function trimAll(list) {
       if (list.length <= MAX_ALL) { capped.value = false; return list; }
@@ -3339,6 +3356,7 @@ const app = createApp({
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
+      clientLaunching, launchClient,
       agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
       // Trae 解密按钮（模板里 v-if / @command / :disabled 直接用了这几个名字）：漏在这儿的话
       // _ctx.isTraeKeyAgent 是 undefined，v-if 一调用就抛 TypeError，整个 app.mount 失败 —— 表现是**整页白屏**，

@@ -21,6 +21,7 @@
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
 | opencode（OpenCode CLI/桌面） | `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，不需要密钥/解密） | `session` / `message`(data JSON) / `part`(data JSON) + `event`·`event_sequence`（事件投影，不作第二数据源） | 轮（role=user 的 message 开轮；其后每条 assistant message = 一次 LLM 调用） | ✅ 消息 `time.created/completed` 差值；工具取 `state.time.{start,end}` | ✅ 每条 assistant message 的 `tokens`（input/output/reasoning/cache）逐次求和；上下文占用 = 最后一次调用的 input+cache |
+| hermes（Hermes Agent） | Win=`%LOCALAPPDATA%\hermes\state.db`，mac/Linux=`~/.hermes/state.db`（`HERMES_HOME` 可整体改写）；**明文** SQLite + WAL | `sessions` / `messages`（OpenAI 风格行）/ `session_model_usage`（按 task 分行，含 title_generation 辅助调用，不作正文源）+ 辅源同目录 `logs/agent.log` | 轮（user 行开轮；只取 `active=1` 且非 `_compressed_summary` 的行） | ✅ 轮起止取消息时间戳差（DB 是秒、出门统一毫秒）；调用耗时取日志 `latency=`，工具 = tool 行 − 调用行 | ⚠️ **逐轮 token 只在 agent.log**（`API call #N` 行，`in` 含 cache）；日志滚掉 → 该轮 0 token、`_usage_anchor` 只兜每会话最后一轮。失败轮 = assistant 行 `finish_reason=NULL`，错误原文也只来自日志 |
 | tracecode / traework | `%APPDATA%\Trae CN\logs\<启动时间戳>\window1\renderer.log`（TraeWork 走 `%APPDATA%\Trae Work\` 或 `%APPDATA%\Trae SOLO\`） | 文本日志（每行一条 `[ai-chat/v2] [Handler] message {json}`） | 轮（每个 `MetadataHandler received metadata` 开一轮，与 claude/codex 同款） | ⚠️ `chat_start_time` 与 `DoneHandler` 行时间戳的差值 | ❌ **renderer.log 不含 token 用量**（`fee_usage` 恒为 null，计费在后端）；calls 固定 1（每轮一次 LLM 调用，无独立 token_count 事件）。**R23 起是回退源**：SQLCipher 库读不出来时才用它（见下方 traedb 一节） |
 | traedb（Trae CN / Trae Work 的 SQLCipher 库） | `<产品根>\ModularData\ai-agent\database.db`（**SQLCipher 4.x 加密**的 SQLite 库；产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`） | `chat_session` / `chat_turn`（一轮一行）/ `chat_message_general`·`chat_message_task`·`chat_message_chat`（正文）/ `server_history_info`（逐次调用）/ `project` / `fts_session_title` | 轮（`chat_turn` 一行 = 一轮） | ✅ 轮起止取 `turn.context` 的 chat 时间；工具逐个取 `plan_item.timing` 的真实耗时 | ✅ `server_history_info` 的 `exact_*` 精确用量（逐次求和）；上下文占用与窗口分母都有（`prompt_max_tokens`）。**需要 `traeKey`**（见下），没配时回退 renderer.log |
 
@@ -137,6 +138,49 @@
 > / `message.updated.1` / `message.part.updated.1`），与 `message` / `part` 表内容重叠；
 > 把它当第二条数据源会重复计调用与工具。它只作为**判据**的一部分（见上）。
 
+## hermes（Hermes Agent）
+
+> **会话集中在一个明文 SQLite 库**：Windows 原生 = `%LOCALAPPDATA%\hermes\state.db`，
+> mac / Linux / WSL2 = `~/.hermes/state.db`（源码 `hermes_constants.py` 核实），
+> `HERMES_HOME` 环境变量可把整个 home 改写 —— 自动发现把该变量也列为候选根。WAL 模式，
+> 判据 = `SQLite format 3` 页头 + `sessions` / `messages` / `session_model_usage` 三张独有表
+> （与 zcode / opencode 的 `session/message/part` 单数命名错开，见 `hermesDbVerify`）。
+>
+> **双源口径（这个格式独有）**：DB 里有正文、工具、会话级 token 聚合，但**没有逐轮/逐次 token**
+> （`messages.token_count` 恒 NULL，`sessions` 只有会话累计）。逐次调用的唯一来源是同目录
+> `logs/agent.log` 的 `API call #N: model=… in=… out=… latency=…s cache=R/A … upstream=…` 行：
+> - `in` **含** cache（= DB 的 input+cache_read 口径），所以 `tin = in − cache`、`tcache = cache`、
+>   逐轮上下文占用 = 轮内最后一次调用的 `in`。
+> - `#N` 跨轮累加、title_generation 这类辅助调用不打这行 —— 所以**按时间戳落在轮窗口内归属**，不看序号。
+>   轮窗口刻意做成互不重叠（宁可少计一次也不双计，双计 = token 虚增更难查）。
+> - `upstream=` 是网关后的真实模型，`sessions.model` 只是预设名（如 `nous/welcome`）。
+> - 日志会滚动：读不到的轮退回「调用数 = assistant 行数、token 0」，`model_config._usage_anchor`
+>   只兜给该会话**最后一轮**的 ctxUsed —— 宁可缺，不给每轮摊假数。
+>
+> **切轮与字段口径**（真库 schema v30 核验）：
+> - user 行开轮；**只取 `active=1` 且 `_compressed_summary=0` 的行** —— compaction 把旧行置
+>   `active=0`、摘要伪装成 user 注入，混进来就是幽灵轮次。空 user 行不开轮。
+> - 失败轮：assistant 行内容是合成的 "Your request was not processed…"、`finish_reason=NULL`，
+>   **DB 里没有任何失败标记**；错误原文只来自 agent.log 的 `API call failed after N retries.` 行，
+>   详情按 callsNote 带出。
+> - `session_model_usage` 按 task 分行（title_generation 是独立辅助调用），sessions 行级聚合不含它 ——
+>   所以逐会话 token 直接读 sessions 行即可，碰 usage 表反而会把标题调用混进来；该表在解析里**不读**，
+>   只作判据。
+> - 工具：assistant 行 `tool_calls`（JSON 串）给出入参，`role='tool'` 行按 `tool_call_id` 回填返回与耗时；
+>   `tool_name` 列只在 tool 行有，中间 assistant 行没有（不可靠，配对只认 id）。
+> - 子会话 = `sessions.parent_session_id` 非空，独立成行带 `⤷ ` 前缀。项目取 `sessions.cwd`，
+>   标题取 `sessions.title`。
+>
+> **两个真库踩过的坑**（fixture 都有断言钉住）：
+> - `messages.timestamp` 是 REAL **epoch 秒** —— 条目/事件/耗时的全站口径是毫秒，出门统一 ×1000，
+>   否则页面按毫秒 from/to 一筛就恒空（症状：侧栏有计数、列表 0 条）。
+> - `agent.log` 是 **CRLF**：JS 的 `.` 不认 `\r`、`$` 也不认行尾 `\r`，按 `\n` 切行会让
+>   `(.*)$` 这种行尾锚定正则整档恒不命中（token 全 0 且无报错）—— 必须 `split(/\r?\n/)`。
+>
+> **增量与只读纪律**同 opencode：签名 = state.db + `-wal` + `logs/agent.log` 三文件的 {mtime,size}，
+> 变了整库重读；`{readOnly:true}`；锁定/损坏时保留上一轮数据、原因写进「环境诊断」（`hermesScanErr`）。
+> 不进 `OFF_KINDS` / `PARSER_REV`。逐事件时间线为 `EVENT_AGENTS` 第五个成员。
+
 ## traedb（Trae CN / Trae Work 的 SQLCipher 会话库）
 
 > **Trae 的完整会话数据不在 renderer.log 里，在 SQLCipher 加密的 SQLite 库里**：
@@ -239,16 +283,17 @@
 >   轮数天然一致，但正文写法可能不同（skill 链接在 assignment 里是 `skill://`、在 trajectory 里是 `<本地路径>`），
 >   所以按**规范化文本**（剥 markdown 链接 → 折叠空白）匹配对齐；匹配不到、或没有 assignment.md → time=0，
 >   页面显示「—」。dur = 下一轮时间 − 本轮时间。
-> - **模型 / token / usage**：恒 0、模型留空，详情里用 callsNote 说明（与 cursor 的 callsNote 同一种诚实）。
->   2026-09-20 全盘深挖（trajectory / assignment / Tea 埋点库 / chat IndexedDB 的 WAL 明文与压缩块）确认源头确实不落盘：
->   - **token / usage 零命中**：任何本地库里都没有 token / prompt_tokens / usage 字段；
->   - **模型无名字符串**：唯一模型相关数据在
->     `%LOCALAPPDATA%\DoubaoWork\User Data\Default\IndexedDB\chrome_doubaowork-chat_0.indexeddb.leveldb`——
->     会话列表 `conversation-list-data-project-v3` 的 `extra.model_item_key` 只有数字 key（实测 `"9"`），
->     消息存储对象里的 `moa_model_name` 是**配置对象**（含 model_config / model_extra_params /
->     connector_info_list / total_window_size=256000 等），**没有模型名字符串**；
->     UI 上的「豆包」是 bot 名称（bot_id 7338286299411103781），不是模型名。
->     模型名与 token 统计只在服务端，本地拿不到——解析器显示 0 / 留空是忠实源头，不是解析缺字段。
+> - **模型 / token / usage**：转录不落盘，逐次 token 恒 0（2026-09-21 复测：四个 IndexedDB 库全扫，
+>   `prompt_tokens / total_tokens / usage` 零命中，这个本地真没有）；模型名与上下文占用从客户端库补：
+>   - **上下文占用** = chat 库（`chrome_doubaowork-chat_0.indexeddb.leveldb`）会话记录里的
+>     `context_window_usage`（system_prompt + messages + skills + tools / total_window_size=256000，多会话取平均）；
+>   - **模型名** = chat 库 `extra.model_item_key` 只有数字 key（实测 `"9"`），**key→名字对照表在 launcher 库**
+>     （`chrome_doubaowork-launcher_0.indexeddb.leveldb` 的 `model_list` / `modeSelectConfig` 目录，
+>     name 为 UTF-16LE 嵌 protobuf；实测 9→「工作任务 Auto」、4→「豆包 2.1 Turbo」、5→「豆包 2.1 Pro」）。
+>     目录未命中才退回显示 `item_key=N`（`extractDoubaoModelNames`）。
+>   2026-09-20 曾结论「模型名本地拿不到」——那是只扫了 chat 库；9-21 补上 launcher 库后成立，
+>   `PARSER_REV.doubao` 已 bump 到 8 作废旧 index。注意别和 Trae 混淆：Trae 卡片上的 token/模型名
+>   是 **Trae 自己那次会话的消耗与所用模型**（解密 SQLite 的 model_info / usage），与豆包日志无关。
 >
 > **project / session**：doubao 没有项目概念，project 取 `.sessions` 的上级 workspace 目录
 > （真实容器；非空，避免空串混进项目筛选下拉）；session = `<会话 id>/<agent id>`
@@ -344,10 +389,12 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
 
-**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao`
+**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes`
 在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
 命中即注册（`source:auto`）；对应目录消失时自动摘除，不报错。
 （zcode 的命中条件是 `~/.zcode/cli/db/db.sqlite` 这个库本身，按内容验证三张核心表，不是看目录名。
+hermes 同理：认 `state.db` 文件本身（Win=`%LOCALAPPDATA%\hermes`、mac/Linux=`~/.hermes`，
+`HERMES_HOME` 指到哪认到哪），按页头 + `sessions`/`messages`/`session_model_usage` 三张表验明正身。
 trae 同理：`%APPDATA%\Trae CN` 下先找 `ModularData/ai-agent/database.db`（SQLCipher 库，按「不是明文
 SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。
 doubao 的命中条件见上面 doubao 一节：Windows 上走 `%LOCALAPPDATA%\DoubaoWork\…` 真路径，判据 = `agents/<id>/system/trajectory.jsonl` 的目录结构 + 首行 `role` 字段双保险。）

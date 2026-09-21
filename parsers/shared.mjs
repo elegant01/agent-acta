@@ -107,7 +107,7 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 // buddyjsonl:5 —— 开轮按用户消息 id 去重：源会把同一条用户消息重写一次（jsonl 只追加 → 两行同 id，
 //             第二行把同一段话包进 <user_query>），不去重就一张卡变两张（本机 149 份会话实测 7 对）。
 //             另：data 多了 uids 字段（已见用户消息 id），落盘内容变了，同样必须 bump。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 7, 'generic-jsonl': 1 };
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 8, 'generic-jsonl': 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

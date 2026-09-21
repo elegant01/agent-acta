@@ -130,6 +130,9 @@ function candidateBases(name) {
   if (name === 'doubao' && process.platform === 'win32' && process.env.LOCALAPPDATA) {
     out.push(path.join(process.env.LOCALAPPDATA, 'DoubaoWork', 'User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace'));
   }
+  // hermes 的 home 整体可被 HERMES_HOME 改写（源码 hermes_constants.py 的唯一覆盖入口），
+  // 指到哪儿都该被发现；basesFor 铺的 ~/.hermes 与 %LOCALAPPDATA%\hermes 已覆盖默认摆法。
+  if (name === 'hermes' && process.env.HERMES_HOME) out.push(process.env.HERMES_HOME);
   return [...new Set(out)];
 }
 
@@ -509,6 +512,51 @@ export function opencodeDbFile(base) {
   return null;
 }
 
+// ---------------- hermes（Hermes Agent：state.db，明文 SQLite + WAL） ----------------
+// 落盘：<hermes home>/state.db。home 按平台（源码 hermes_constants.py 核实）：
+//   Windows 原生 = %LOCALAPPDATA%\hermes；Linux/mac/WSL2 = ~/.hermes；HERMES_HOME 环境变量可整体改写。
+// 判据要比 zcode/opencode 更留意重名：**state.db 这种文件名不稀奇**，认的是三张独有表
+// （sessions/messages/session_model_usage，复数命名 + 用量表，与 zcode 的 session/message/part、
+//   opencode 的 session/message/part+event 都错开）。旁边常年挂着 -wal（未 checkpoint 的新数据在 WAL 里，
+// node:sqlite 只读连接会带上，与 opencode 同款处理）。
+// 同目录 logs/agent.log 是逐次用量的辅源，判据不看它（缺失只降级口径，不影响认领）。
+export function hermesDbVerify(fp) {
+  if (!isFile(fp)) return false;
+  try {
+    const fd = fs.openSync(fp, 'r');
+    try {
+      const head = Buffer.alloc(16);
+      const n = fs.readSync(fd, head, 0, 16, 0);
+      if (n !== 16 || head.toString('latin1') !== 'SQLite format 3\0') return false;
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    return names.has('sessions') && names.has('messages') && names.has('session_model_usage');
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+// 手工添加可能填：state.db 文件本身 / hermes home（~/.hermes、%LOCALAPPDATA%\hermes）/ 其父目录 —— 都认。
+// 返回命中的**数据库文件路径**（sessions 字段存文件路径，与 zcode/opencode 同款）。
+const HERMES_DB_RELS = [
+  'state.db',
+  path.join('hermes', 'state.db'),
+  path.join('.hermes', 'state.db'),
+];
+export function hermesDbFile(base) {
+  if (!base) return null;
+  try { if (fs.statSync(base).isFile()) return hermesDbVerify(base) ? base : null; } catch { return null; }
+  for (const rel of HERMES_DB_RELS) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && hermesDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+
 // ---------------- zcode（~/.zcode/cli/db/db.sqlite，WAL 模式的 SQLite 库） ----------------
 // ZCode 的会话**不在工作区里**（workspace 下没有 claude 那样的 jsonl 转录），而是集中写在用户目录的
 // 一个 SQLite 库里：session / message / part / session_input / tool_usage / model_usage / turn_usage。
@@ -696,6 +744,10 @@ export function sniffBase(base) {
   // traedb 同理是文件型（sessions 存 database.db 的路径），也必须在 isDir 兜底之前
   const tf = traeDbFile(base);
   if (tf) return { kind: 'traedb', sessions: tf, traces: null };
+  // hermes 同理是文件型（sessions 存 state.db 的路径）：~/.hermes / %LOCALAPPDATA%\hermes /
+  // HERMES_HOME 指哪儿都命中；判据是三张独有表，与上面两家错开（见 hermesDbVerify 注释）
+  const hf = hermesDbFile(base);
+  if (hf) return { kind: 'hermes', sessions: hf, traces: null };
   if (!isDir(base)) return null;
   // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
   // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、
