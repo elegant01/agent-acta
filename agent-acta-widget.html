@@ -134,6 +134,32 @@ html.float.ball #ball.off{border-color:rgba(232,96,124,.85)}
   -webkit-app-region:no-drag}
 #ball:hover .ball-btn{opacity:.9}
 #ball .bopen{left:calc(var(--bs) * 12 / 116)} #ball .bclose{right:calc(var(--bs) * 12 / 116)}
+/* 卡通显隐开关。按钮放球底部居中 —— 顶部左右已经是 ↗ 和 ✕，球顶中间又让给了表情。
+   开关状态存 localStorage（随 Electron 的默认持久会话留住），不写壳的 widget-state.json：
+   那是壳的运行时状态，为它改 main.js 就得 npm pack + 全局重装，页面自己就够。 */
+#ball .btoon{left:50%;transform:translateX(-50%);top:calc(var(--bs) * 90 / 116)}
+html.float.ball.nocartoon #ball .ball-face,html.float.ball.nocartoon #ball-hands{display:none}
+/* 表情：贴在球顶的一张平涂脸（纯描边，无渐变无发光，见扁平口径）。四档由 #ball[data-mood] 切显隐，
+   档位来自液面同一个百分比（今日 token ÷ FULL_TOKENS），跨档才改 attribute，不随 token 抖。
+   尺寸同样走 calc(--bs * N / 116)；top 卡在 5/116 是为了避开下面居中的数字块。 */
+#ball .ball-face{position:absolute;top:calc(var(--bs) * 5 / 116);left:0;right:0;margin:0 auto;z-index:2;
+  width:calc(var(--bs) * 48 / 116);height:calc(var(--bs) * 14 / 116);color:rgba(255,255,255,.9);pointer-events:none}
+#ball .ball-face .mood{display:none}
+#ball .ball-face g{stroke:currentColor;stroke-width:2.2;stroke-linecap:round;fill:none}
+#ball .ball-face .fill{fill:currentColor;stroke:none}
+#ball[data-mood="calm"] .m-calm,#ball[data-mood="ok"] .m-ok,
+#ball[data-mood="busy"] .m-busy,#ball[data-mood="wow"] .m-wow{display:block}
+/* 环抱的小手（两个「3」，只描边）。层画在 #ball 外面是因为 #ball overflow:hidden ——
+   手要贴着球沿、弧口扣进球内，画进去就会被圆周切掉一半。容器比球大一圈（148/116，
+   多出的 16 个单位就是 body 那 12px 透明留白的额度），所以不用动壳的 BALL_SIZE。
+   pointer-events:none：留白里那点本来就不是球的命中区，别假装能点。 */
+#ball-hands{display:none}
+html.float.ball #ball-hands{display:block;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:calc(var(--bs) * 148 / 116);height:calc(var(--bs) * 148 / 116);z-index:4;pointer-events:none}
+/* 同一条路径画两层：under 的粗深描边只当外轮廓（探出球沿那截没有球底作背景，
+   纯白线在浅色桌面上会直接糊掉），over 的白细描边盖在上面成手本身。 */
+#ball-hands .under{fill:none;stroke:rgba(18,20,26,.55);stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+#ball-hands .over{fill:none;stroke:rgba(255,255,255,.92);stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
 
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -229,12 +255,49 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 </div>
 <div id="feed"><div id="empty">等待数据…</div></div>
 <div class="grip" id="grip" title="拖动调整大小；Ctrl+滚轮缩放内容"></div>
-<div id="ball">
+<div id="ball" data-mood="calm">
   <div class="water"></div>
+  <!-- 四张脸叠在一起，靠 data-mood 只显一张（切换成本 = 一个 attribute，不做 DOM 增删） -->
+  <svg class="ball-face" viewBox="0 0 48 14" aria-hidden="true">
+    <g class="mood m-calm">
+      <path d="M7.5 5.6c2.2-3.2 4.8-3.2 7 0"/><path d="M33.5 5.6c2.2-3.2 4.8-3.2 7 0"/>
+      <path d="M19 9.6c3 3.6 7 3.6 10 0"/>
+    </g>
+    <g class="mood m-ok">
+      <circle class="fill" cx="11" cy="4.6" r="2.4"/><circle class="fill" cx="37" cy="4.6" r="2.4"/>
+      <path d="M17 9.4c4 4.2 10 4.2 14 0"/>
+    </g>
+    <g class="mood m-busy">
+      <circle class="fill" cx="11" cy="5.6" r="2.3"/><circle class="fill" cx="37" cy="5.6" r="2.3"/>
+      <path d="M6.5 0.8l8 2.2"/><path d="M41.5 0.8l-8 2.2"/>
+      <path d="M17 11c2.3-2.6 4.7-2.6 7 0s4.7 2.6 7 0"/>
+    </g>
+    <g class="mood m-wow">
+      <circle cx="11" cy="5" r="3.8"/><circle cx="37" cy="5" r="3.8"/>
+      <circle class="fill" cx="11" cy="5" r="1.2"/><circle class="fill" cx="37" cy="5" r="1.2"/>
+      <ellipse class="fill" cx="24" cy="10.4" rx="3.4" ry="3.2"/>
+      <path class="fill" d="M44 1.4c2 2.8 2 5.2 0 5.6-2-.4-2-2.8 0-5.6z"/>
+    </g>
+  </svg>
   <div class="ball-num"><b id="ball-total"><span id="ball-num">—</span></b><span id="ball-sub">今日</span></div>
   <button class="ball-btn bopen" id="bopen" title="打开完整面板">↗</button>
+  <button class="ball-btn btoon" id="btoon" title="关闭卡通">☺</button>
   <button class="ball-btn bclose" id="bclose" title="关闭">✕</button>
 </div>
+<!-- 极简两笔手：一个 "3" 一个反 "3"，弧口朝球内 = 扣在球面上的手指，直边骑在圆周上。
+   单只手高 18 单位（88px 球上约 13.7px）。要调大小改这条 path，别给 <use> 加 scale ——
+   那会把描边一起放大，线就糊了。上一版掌根 + 四指的实心手在 88px 球上太大太糊，已废。 -->
+<svg id="ball-hands" viewBox="0 0 148 148" aria-hidden="true">
+  <defs>
+    <path id="ball-hand" fill="none" stroke-linecap="round" d="M0 -9C6.8 -9 6.8 -0.8 1 -0.8C8.4 -0.8 8.4 9 0 9"/>
+    <g id="ball-hands-pair">
+      <use href="#ball-hand" transform="translate(18.4 88)"/>
+      <use href="#ball-hand" transform="translate(129.6 88) scale(-1 1)"/>
+    </g>
+  </defs>
+  <use class="under" href="#ball-hands-pair"/>
+  <use class="over" href="#ball-hands-pair"/>
+</svg>
 </div>
 
 <script>
@@ -349,6 +412,17 @@ function paintStats(today, all) {
 // 不用「近 30 天最猛的一天」当分母（旧口径）—— 那种相对刻度会让 3000 万也显示成满球，
 // 读不出当天到底是多是少；固定刻度下液面就是当天用量的百分比，一眼可跨天比较。
 const FULL_TOKENS = 1e8;
+// 表情档位和液面读同一个百分比，阈值取「今天用到什么程度才算多」的四档：
+// <20% 悠闲、<50% 常态、<80% 吃力、≥80% 爆仓。只在跨档时写 data-mood —— token 每次都涨，
+// 挂在球上的脸若跟着数值抖就成噪声了。
+const MOODS = [[80, 'wow'], [50, 'busy'], [20, 'ok'], [0, 'calm']];
+let mood = '';
+function setMood(pct) {
+  const m = MOODS.find(([min]) => pct >= min)[1];
+  if (m === mood) return;
+  mood = m;
+  $('ball').dataset.mood = m;
+}
 // 「+xxx」增量角标：锚元素（#today-total / #ball-total）里浮一个增量、上飘淡出后自删；
 // 每次先清旧的 —— 连续更新时只留最新一个。数字本体走 today-num / ball-num 子节点，
 // textContent 刷新不会把角标抹掉。
@@ -373,7 +447,9 @@ async function fetchStats() {
       $('ball-num').textContent = fmt(t.totals.total);
       $('ball-total').title = '今日实际 ' + fmtExact(t.totals.total) + ' tokens';
       $('ball-sub').textContent = '今日 ' + t.totals.count + ' 条';
-      $('ball').style.setProperty('--fill', Math.min(100, Math.round(100 * t.totals.total / FULL_TOKENS)));
+      const fillPct = Math.min(100, Math.round(100 * t.totals.total / FULL_TOKENS));
+      $('ball').style.setProperty('--fill', fillPct);
+      setMood(fillPct);
       // 今天 token 涨了 → 大数和球各浮一个「+xxx」；跨天清零（负数）不打扰
       if (lastTotal != null && t.totals.total > lastTotal) {
         popDelta($('today-total'), t.totals.total - lastTotal);
@@ -483,6 +559,24 @@ if (FLOAT && window.floatApi) {
     window.addEventListener('pointerup', up);
   });
 }
+
+// 卡通显隐：球上的 ☺ 一键切掉表情和小手，状态记进 localStorage（Electron 默认持久会话，重启留住）。
+// 放在 FLOAT 判断外面 —— 浏览器直接开 /widget?mode=ball 也想开关着看效果时能用。
+const CARTOON_KEY = 'agent-acta-cartoon';
+let cartoon = localStorage.getItem(CARTOON_KEY) !== '0';
+function applyCartoon() {
+  document.documentElement.classList.toggle('nocartoon', !cartoon);
+  const b = $('btoon');
+  b.textContent = cartoon ? '☺' : '☹';
+  b.title = (cartoon ? '关闭' : '开启') + '卡通';
+}
+$('btoon').onclick = e => {
+  e.stopPropagation();
+  cartoon = !cartoon;
+  localStorage.setItem(CARTOON_KEY, cartoon ? '1' : '0');
+  applyCartoon();
+};
+applyCartoon();
 
 fetchFeed(); fetchStats(); connect();
 </script>
