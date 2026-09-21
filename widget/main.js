@@ -39,11 +39,11 @@ const BALL_SIZE = 112;
 function create() {
   const wa = screen.getPrimaryDisplay().workArea; // 避开任务栏
   const b = state.bounds;
-  // 默认 324×404：对齐 agent_floating_water_ball_interactive_preview.html 的卡片 300×380
-  //（窗口 = 内容 + 四周各 12px 透明留白，见 BALL_SIZE 的注释），落主屏右下角
+  // 开机固定 324×404：对齐预览卡 300×380（窗口 = 内容 + 四周各 12px 透明留白），落主屏右下角。
+  // 尺寸不读存档（用户要求：运行中可以拖拉，重启一律回到这个宽高），只记住位置。
   const defW = 324, defH = 404;
   const startBall = state.mode === 'ball';
-  const cw = (b && b.width) || defW, ch = (b && b.height) || defH;
+  const cw = defW, ch = defH;
   const cx = (b && b.x != null) ? b.x : wa.x + wa.width - cw - 24;
   const cy = (b && b.y != null) ? b.y : wa.y + wa.height - ch - 24;
   // 上次是球：窗口直接开成球（锚在记住的卡片位的右下角），并告诉页面渲染球（&mode=ball）

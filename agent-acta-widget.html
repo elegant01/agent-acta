@@ -328,8 +328,8 @@ function paintStats(today, all) {
   // 累计 token 仍只进完整面板 —— all 在这里只为 qoder 积分服务。
   if (today) {
     $('today-num').textContent = fmt(today.total) + ' tokens';
-    // 条数旁边给精确到个位的实际值（大数仍走万/亿分档保一眼可读）；悬停 title 同步一份
-    $('today-sub').innerHTML = '<b>' + today.count + '</b> 条 · ' + fmtExact(today.total);
+    // 条数行只给条数 —— 精确 token 值太长，挤在条数后面视觉噪音，悬停 title 里还留着
+    $('today-sub').innerHTML = '<b>' + today.count + '</b> 条';
     $('today-total').title = '今日实际 ' + fmtExact(today.total) + ' tokens';
     $('today-detail').innerHTML =
       '<span class="tin" title="输入 ' + fmtExact(today.tin) + '">输入 ' + fmt(today.tin) + '</span>'
