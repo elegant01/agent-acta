@@ -147,13 +147,17 @@ function openPanel() {
     webPreferences: { contextIsolation: true, nodeIntegration: false },  // 无 preload：面板页不需要任何壳能力
   });
   panel.loadURL(URL_PANEL);
+  // setWindowOpenHandler 的 deny 还没返回就建窗，Chromium 的 popup 流程没收尾，
+  // 新窗可能停在不可见态（2026-09-21 实测：第一次点击后窗口存在但 vis=False）。创建路径上补一次显式 show/focus。
+  panel.show(); panel.focus();
   panel.on('closed', () => { panel = null; });
 }
 // 页面里的 target=_blank / window.open 一律由壳接管：本服务的链接开成面板窗，外部链接去系统浏览器。
 // 不拦的话 Electron 默认开一个又小又没菜单栏的弹窗（2026-09-20 用户撞上：面板挤得展不开）。
+// ⚠️ 建窗动作必须 setImmediate 推迟到 handler 返回之后（Electron 文档口径，见 openPanel 里那条实测）。
 app.on('web-contents-created', (e, wc) => {
   wc.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://127.0.0.1:' + PORT) || url.startsWith('http://localhost:' + PORT)) openPanel();
+    if (url.startsWith('http://127.0.0.1:' + PORT) || url.startsWith('http://localhost:' + PORT)) setImmediate(openPanel);
     else if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });

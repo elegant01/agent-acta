@@ -784,7 +784,6 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
                   <div class="tok-tip">
                     <template v-if="isQoder(e)">
                       <div class="tr"><span>本轮积分</span><span>{{ fmtCredits(e.credits) }}</span></div>
-                      <div class="tr"><span>上下文占比</span><span>{{ fmtPct(e.ctxRatio) }}</span></div>
                       <div class="tr" v-if="e.compacts"><span>压缩次数</span><span>{{ e.compacts }}</span></div>
                       <div class="tr" v-if="e.compPre"><span>压缩前 token</span><span>{{ (e.compPre||0).toLocaleString() }}</span></div>
                       <div class="tr" v-if="e.compPost"><span>压缩后 token</span><span>{{ (e.compPost||0).toLocaleString() }}</span></div>
@@ -808,7 +807,6 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
             <div class="m-vals">
               <template v-if="isQoder(e)">
                 <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtCredits(e.credits) }} <small>积分</small></span>
-                <span class="m-val"><el-icon><Files></Files></el-icon>{{ fmtPct(e.ctxRatio) }}</span>
                 <span v-if="e.compacts" class="m-val"><el-icon><Refresh></Refresh></el-icon>{{ e.compacts }} <small>压缩</small></span>
               </template>
               <template v-else>

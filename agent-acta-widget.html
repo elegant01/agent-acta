@@ -17,17 +17,16 @@
 /* ===== 悬浮模式（?float=1，Electron 无边框透明窗口）=====
    深色「毛玻璃」：Win10（19045）拿不到系统的真模糊（DWM 的 acrylic/mica 是 Win11 的东西），
    所以底是 88% 不透明的深色 —— 看着是玻璃感，实际是诚实的不透明，别在这上面堆 backdrop-filter。
-   圆角和阴影由 #wrap 画：窗口本体 transparent，body 四周留 12px 透明边给阴影落脚。 */
+   圆角由 #wrap 画；卡片本体不打外阴影（2026-09-21 用户要求去掉），透明留白只剩水球的阴影在用。 */
 html.float{--bg:rgba(22,24,31,.88); --card:rgba(255,255,255,.045); --border:rgba(255,255,255,.12);
   --border-light:rgba(255,255,255,.07); --text:#e9ebf2; --regular:#c6cbd7; --secondary:#9aa1b0;
   --placeholder:#707685; --primary:#6b96f0; --green:#3abf7a; --red:#e8607c; --orange:#d98e4a;
   --purple:#9d82e8; --panel:rgba(255,255,255,.05); --scroll:rgba(255,255,255,.25)}
-/* ⚠️ 透明窗留边 = 阴影的落脚处，也是「点了没反应」的死区。留白必须罩得住阴影：
-   blur/2 + 下移量 ≤ 留白，超出去的部分会被窗口边**切平成直边**，看着就是卡片/球外面
+/* ⚠️ 透明窗留边也是「点了没反应」的死区。水球阴影要罩得住：
+   blur/2 + 下移量 ≤ 留白，超出去的部分会被窗口边**切平成直边**，看着就是球外面
    糊了一圈方影子（旧版卡片 0 10px 34px 要 27px、只给了 8px，四方全被切）。 */
 html.float body{background:transparent;padding:12px}
-html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;
-  box-shadow:0 4px 16px rgba(0,0,0,.5);overflow:hidden}
+html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;overflow:hidden}
 /* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动。
    ⚠️ drag 区在 Windows 上是系统级命中测试，落在里面的元素收不到 click —— 所以小球也要 no-drag。 */
 html.float header{-webkit-app-region:drag;user-select:none}
@@ -37,8 +36,8 @@ html.float header a,html.float header button,html.float header .dot{-webkit-app-
 html.float .winbtn{display:inline}
 html.float header .winbtn{opacity:0;transition:opacity .2s}
 html.float header:hover .winbtn{opacity:1}
-/* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降。留白保持 12px 不动 —— 它同时是阴影的
-   落脚处（见上面那条），收到 8px 会把卡片的阴影切平。 */
+/* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降。留白保持 12px 不动 ——
+   水球的阴影还要它罩住（见上面那条），卡片模式留着只是同一窗口壳的代价。 */
 html.float header{padding:6px 8px}
 html.float #stats{padding:6px 8px}
 html.float .stat-big{font-size:15px}
@@ -267,7 +266,7 @@ function fmtTime(t) {
 const fmtDur = ms => !ms ? '' : ms >= 60000 ? (ms / 60000).toFixed(1) + 'm' : (ms / 1000).toFixed(1) + 's';
 
 // ---- 数据：byId 是唯一事实源；CAP 限制渲染条数（map 本身也不无限长，超出裁掉最老的） ----
-const CAP = 40;
+const CAP = 5;
 const byId = new Map();
 
 // ---- 卡片 DOM 按 id 复用（增量渲染）----
@@ -280,15 +279,17 @@ function cardHTML(e) {
   const st = e.status === 'ok' ? 'ok' : e.status === 'error' ? 'error' : e.status === 'aborted' ? 'aborted' : 'other';
   const model = (e.models && e.models[0]) || '';
   const pv = e.preview ? esc(e.preview) : '<span class="nollm">（无对话内容）</span>';
+  // qoder 的 token 恒 0、真实用量是 credits（见 parsers/claude.mjs）——无 token 数据就不摆一排 0，只留积分
+  const hasTok = !!(e.tin || e.tout || e.tcache);
   return '<div class="r1"><span class="sdot ' + st + '"></span>'
     + '<span class="time">' + fmtTime(e.time) + '</span>'
     + '<span class="agent">' + esc(e.agent) + '</span>'
     + '<span class="model">' + esc(model) + '</span></div>'
     + '<div class="pv">' + pv + '</div>'
     + '<div class="r3">'
-    + '<span class="tin" title="输入 ' + fmtExact(e.tin) + '">输入 ' + fmt(e.tin) + '</span>'
-    + '<span class="tout" title="输出 ' + fmtExact(e.tout) + '">输出 ' + fmt(e.tout) + '</span>'
-    + (e.tcache ? '<span class="tcache" title="缓存 ' + fmtExact(e.tcache) + '">缓存 ' + fmt(e.tcache) + '</span>' : '')
+    + (hasTok ? '<span class="tin" title="输入 ' + fmtExact(e.tin) + '">输入 ' + fmt(e.tin) + '</span>'
+      + '<span class="tout" title="输出 ' + fmtExact(e.tout) + '">输出 ' + fmt(e.tout) + '</span>'
+      + (e.tcache ? '<span class="tcache" title="缓存 ' + fmtExact(e.tcache) + '">缓存 ' + fmt(e.tcache) + '</span>' : '') : '')
     + (e.credits ? '<span>积分 ' + e.credits.toFixed(2) + '</span>' : '')
     + '<span class="dur">' + fmtDur(e.dur) + '</span>'
     + '</div>';
