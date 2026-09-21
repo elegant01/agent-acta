@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
+import { hasMavisSession } from './minimax.mjs';
 
 // 各平台候选根目录：win / mac / linux / harmonyos(ohos 走 POSIX 分支)
 // 名字别名：codeart 的真实目录是 codearts-agent（华为 CodeArts IDE）
@@ -17,11 +18,14 @@ import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 // traework：TraeWork 桌面版前身叫 'Trae SOLO'（2026年6月改名），两个目录名都列上，
 //          装了哪个版本都能被发现。
 // qoder：Qoder CN 版落盘目录是 ~/.qoder-cn，不加别名自动发现永远认不出（只能手动添加）。
+// minimax：Mavis 本地运行时的数据根目录固定是 ~/.minimax（点目录），与「显式填入的 kind 名」
+//          `minimax` 一致；HOME 下的小写别名 `mavis` 也算一份，避免同事按真实目录名手填时落空。
 const NAME_ALIASES = {
   codeart: ['codearts-agent'], codearts: ['codearts-agent'], kimi: ['kimi-code'],
   trae: ['Trae CN', 'TraeCN', 'Trae Code', 'TraeCode'],
   traework: ['Trae Work', 'TraeWork', 'Trae SOLO', 'TraeSOLO'],
   qoder: ['qoder-cn'],
+  minimax: ['minimax', 'Mavis'],
 };
 // 「只给诊断看、**不参与自动发现**」的候选路径。
 //
@@ -133,6 +137,11 @@ function candidateBases(name) {
   // hermes 的 home 整体可被 HERMES_HOME 改写（源码 hermes_constants.py 的唯一覆盖入口），
   // 指到哪儿都该被发现；basesFor 铺的 ~/.hermes 与 %LOCALAPPDATA%\hermes 已覆盖默认摆法。
   if (name === 'hermes' && process.env.HERMES_HOME) out.push(process.env.HERMES_HOME);
+  // minimax（Mavis 本地运行时）的会话**不在** ~/.minimax 顶层 —— 真根是 <home>/.minimax/v2/sessions，
+  // 下面按 y/m/d/<session_id> 四层摆；顶层与 v2/ 都只是配置/缓存，没有 messages.jsonl。
+  // basesFor 铺的 ~/.minimax + %APPDATA%/%LOCALAPPDATA% 下的同名目录都不够深，自动发现靠
+  // 这条 v2/sessions 真路径命中（嗅探首行 JSON 形状，再由 hasMavisSession 下探）。
+  if (name === 'minimax') out.push(path.join(HOME, '.minimax', 'v2', 'sessions'));
   return [...new Set(out)];
 }
 
@@ -748,6 +757,12 @@ export function sniffBase(base) {
   // HERMES_HOME 指哪儿都命中；判据是三张独有表，与上面两家错开（见 hermesDbVerify 注释）
   const hf = hermesDbFile(base);
   if (hf) return { kind: 'hermes', sessions: hf, traces: null };
+  // minimax（Mavis 本地运行时）：路径可能直接是会话目录（含 messages.jsonl + manifest.json），
+  // 也可能是 v2/sessions 根（向下四层到 session_<id>）。必须在 isDir(sessions) 兜底之前：
+  // 否则 ~/.minimax/v2/sessions 会被嗅探认成 atomcode、且解析器在 messages.jsonl 上一个都匹配不到 → 0 条。
+  // minimax（Mavis 本地运行时）：base 可能是会话目录、v2/sessions 根、或 ~/.minimax 应用根。
+  // hasMavisSession 直接返回解析出的会话根（~/.minimax → ~/.minimax/v2/sessions），sniffBase 用它当 sessions。
+  { const mv = hasMavisSession(base); if (mv) return { kind: 'minimax', sessions: mv, traces: null }; }
   if (!isDir(base)) return null;
   // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
   // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、
@@ -805,3 +820,8 @@ export function sniffBase(base) {
 }
 
 export { candidateBases, probeBases, kimiDesktopSessionsRoots, basesFor };
+
+// re-export 让 sniffBase 能直接用 hasMavisSession（定义在 parsers/minimax.mjs）：
+// 不在头部 import 是为避开「discovery 静态 import minimax.mjs → 服务启动必须先解析 minimax.mjs」
+// 的耦合；minimax.mjs 现在只 import shared.mjs，本身已是轻量模块，import 进来即可。
+export { hasMavisSession } from './minimax.mjs';

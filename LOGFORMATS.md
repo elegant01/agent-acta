@@ -17,6 +17,7 @@
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | doubao（豆包 Work 智能体） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl` | OpenAI 风格逐行消息（`{role: user/assistant/tool, content, tool_calls}`） | 轮（role=user 开轮，其后 assistant/tool 归本轮） | ⚠️ 转录无时间戳，取同目录 `assignment.md` 的「## [时间] 需求」按**规范化文本**对齐（匹配不到 → 0，页面显示「—」） | ❌ 转录不落盘 token/模型（恒 0、模型留空，详情 callsNote 说明）；工具出入参按 `tool_call_id` 回填 |
+| minimax（MiniMax Mavis 本地运行时） | `~/.minimax/v2/sessions/YYYY/MM/DD/<HH-MM-SS-mmm-session_<id>>/messages.jsonl` | 每消息一行（Anthropic 风格 wrapper：`{message_id, turn_id, message:{…}}`）；同目录 `manifest.json` / `llm-call.json` | 轮（`message.role=user` 开轮，同 `turn_id` 的多 assistant/toolResult 归本轮） | ⚠️ 取下一轮 user 时间差（末轮 0）；**逐次调用耗时源头不落盘**，`calls[].dur` 恒 0 | ✅ assistant 行 `message.usage`（**`tin = input` 直接取——input 不含 cache**，tcache=cacheRead）；ctx 分母 = 同目录 `llm-call.json` 的 `maxTokens`（128000） |
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
@@ -299,6 +300,46 @@
 > （真实容器；非空，避免空串混进项目筛选下拉）；session = `<会话 id>/<agent id>`
 > （一个会话目录里每个 agent 各有一条 trajectory，各占一行会话）。
 
+## minimax（MiniMax Mavis 本地运行时）
+
+> **落盘位置**：`~/.minimax/v2/sessions/YYYY/MM/DD/<HH-MM-SS-mmm-session_<base64-id>>/`。
+> 一个日期文件夹 = 一个会话，主源是同目录 `messages.jsonl`（逐行追加，off 增量语义与 claude/doubao 同），
+> 辅源 `manifest.json`（sessionId / createdAtMs）与 `llm-call.json`（系统提示 + 工具 schema 的**一次性聚合快照**，
+> 不是逐次调用日志）。自动发现从 `~/.minimax` 一路指到 `v2/sessions` 再按 y/m/d/session 四层下探；
+> 会话目录判据只看 basename 的 `session_` 前缀（时间戳前缀是装饰，同一分钟多开的会话分不出先后，
+> 所以轮顺序按文件内消息序号，不靠目录名排序）。
+>
+> **每行是一条消息，字段全在 `message` 里**（早期版本误读顶层 `j` 导致 token/model 全落空）：
+> `{"message_id":"msg-…","turn_id":"<uuid>","message":{…}}`。`message.role` 有**四态**：
+> `user`（开轮；content 是 `[{type:"text"}]`，首行常带 `<system-reminder>` 块，正文截到提醒块之后）、
+> `assistant`（content 可含 `thinking` / `text` / `toolCall`，`arguments` 是**对象**不是 JSON 字符串）、
+> `toolResult`（按 `toolCallId` 回填上一条 assistant 的 toolCall 出参，与 OpenAI 系同语义）、
+> `custom`（系统注入，见下）。
+>
+> **token 口径：`tin = input` 直接取，input 不含 cache。** 真库实测 95/95 条 assistant 行恒有
+> `totalTokens = input + output + cacheRead + cacheWrite`，且 93/95 行 `input < cacheRead`
+> （实测 input=652 / cacheRead=107410）。hermes 那套「input 含 cache、`tin = input − cacheRead`」
+> 是**另一个库的口径**，照抄会把真实输入砍掉 80%+（79 次调用的轮：真实 105,196 → 旧口径 18,513）。
+> `tcache = cacheRead`；`ctxUsed` = 轮内最后一次 assistant 的 `input`。
+>
+> **ctx 分母来自 `llm-call.json` 的 `maxTokens`**（实测 128000）。它是聚合快照、拿不到逐次账，
+> 但窗口容量是现成的 —— 页面据此画「占用 / 窗口」进度条；文件缺失或字段异常才留 0（退化为只显示占用）。
+>
+> **`role:"custom"` 不能静默丢弃。** 实测 `customType="todo_cadence_reminder"`、`display=false`、
+> content 是字符串——运行时自动插入的系统提醒。它不开轮、不进正文，但解析器要：① 更新轮内
+> `lastTs`（提醒恰好落在轮尾会截断该轮时长）；② 计数与类型留痕，详情 callsNote 注明
+> 「本轮含 N 条系统注入消息」。早期版本只列 user/assistant/toolResult 三个分支，custom 整条被丢弃。
+>
+> **失败轮有两门判据**：① assistant 的 `stopReason` 非 `toolUse`/`endTurn`/`stop`；
+> ② `toolResult` 的 `isError=true`（真库实测存在，bash 失败行）。只认 ① 时，一个含失败工具的轮
+> 在列表里仍是 `status:"ok"`（详情侧会标红单个工具，但轮状态看着健康）——两门都进 `err`。
+>
+> **逐次耗时拿不到**：assistant 行没有任何时长字段，`llm-call.json` 也不是逐次日志，
+> 所以 `calls[].dur` 恒为 0（详情 callsNote 已说明，不是漏实现）。轮级 `dur` = 下一轮 user 时间 − 本轮时间，末轮为 0。
+>
+> `PARSER_REV.minimax = 2`（2026-09-21 口径修正：tin 改 input 直取、ctx 补 llm-call.json 分母、
+> isError/custom 两项留痕——落盘 turns 内容全变，老 index 整文件作废重扫）。回归见 `test/minimax-test.mjs`。
+
 ## cursor
 
 > **cursor 的时间**：新版转录每条 user 消息里带 `<timestamp>…(UTC±N)</timestamp>`，**按它取每轮的真实时间**
@@ -389,7 +430,7 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
 
-**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes`
+**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax`
 在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
 命中即注册（`source:auto`）；对应目录消失时自动摘除，不报错。
 （zcode 的命中条件是 `~/.zcode/cli/db/db.sqlite` 这个库本身，按内容验证三张核心表，不是看目录名。
@@ -397,7 +438,8 @@ hermes 同理：认 `state.db` 文件本身（Win=`%LOCALAPPDATA%\hermes`、mac/
 `HERMES_HOME` 指到哪认到哪），按页头 + `sessions`/`messages`/`session_model_usage` 三张表验明正身。
 trae 同理：`%APPDATA%\Trae CN` 下先找 `ModularData/ai-agent/database.db`（SQLCipher 库，按「不是明文
 SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。
-doubao 的命中条件见上面 doubao 一节：Windows 上走 `%LOCALAPPDATA%\DoubaoWork\…` 真路径，判据 = `agents/<id>/system/trajectory.jsonl` 的目录结构 + 首行 `role` 字段双保险。）
+doubao 的命中条件见上面 doubao 一节：Windows 上走 `%LOCALAPPDATA%\DoubaoWork\…` 真路径，判据 = `agents/<id>/system/trajectory.jsonl` 的目录结构 + 首行 `role` 字段双保险。
+minimax 的命中条件见上面 minimax 一节：`~/.minimax` 下钻到 `v2/sessions` 的 `YYYY/MM/DD/<…-session_<id>>` 四层结构，判据 = 首行 JSON 含 `message_id` + `message.role` 取 user/assistant/toolResult 之一（只读头 2KB，不要求首行带 usage/model——真库首行永远是 user 消息）。
 
 ## codex
 

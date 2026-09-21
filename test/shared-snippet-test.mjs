@@ -42,6 +42,18 @@ ok('页面没有本地 projNorm 定义', !/const projNorm = /.test(pageSrc), '�
 ok('页面没有本地 projKey 定义', !/const projKey = /.test(pageSrc), '有 = 漂移回退，删了它');
 ok('页面没有本地 rangeDayStart 定义', !/const rangeDayStart = /.test(pageSrc), '有 = 漂移回退，删了它');
 ok('页面有「片段缺失」兜底提示', /shared snippet missing/.test(pageSrc));
+// R25 批 0 起共享逻辑的落脚点多了 page/*.js（组件文件会各自抄一份工具函数是迟早的事）——
+// 三个名字的**任何**顶层声明形态都算漂移：const/let/var/function/class。
+const pageJsFiles = (() => {
+  const dir = path.join(path.dirname(PAGE), 'page');
+  try { return fs.readdirSync(dir).filter(f => f.endsWith('.js')).sort().map(f => ({ f, src: fs.readFileSync(path.join(dir, f), 'utf8') })); }
+  catch { return []; }
+})();
+for (const name of ['projNorm', 'projKey', 'rangeDayStart']) {
+  const decl = new RegExp('^\\s*(?:const|let|var|function|class)\\s+' + name + '\\b', 'm');
+  const hits = pageJsFiles.filter(x => decl.test(x.src)).map(x => 'page/' + x.f);
+  ok(`page/*.js 没有本地 ${name} 定义`, hits.length === 0, hits.length ? '有 = 漂移回退，删了它：' + hits.join(', ') : `${pageJsFiles.length} 个文件已扫`);
+}
 
 // ---------- 3. 共享片段本身：抠出来跑行为向量（页面文件里那份不算数，以服务端字符串为准） ----------
 console.log('\n=== 3. 共享片段行为向量 ===');

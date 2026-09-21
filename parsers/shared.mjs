@@ -61,6 +61,10 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
   // doubao（豆包 Work 智能体）：trajectory.jsonl 是逐行追加的 OpenAI 风格消息流，逐行 off 续读
   // 语义与 claude 完全一致，故进 OFF_KINDS；assignment.md 时间戳随 data 一起落盘。
   'doubao',
+  // minimax（Mavis 本地运行时）：~/.minimax/v2/sessions/<...>/messages.jsonl 是逐行追加的
+  // Anthropic 风格消息流（message.role / message.content），每行带 usage/model/stopReason。
+  // 逐行 off 续读语义与 claude/doubao 完全一致，故进 OFF_KINDS。
+  'minimax',
   // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，逐行 off 续读语义与 claude 完全一致。
   // 它的「**rules** 口径」版本不按 kind 走、按 **agent 走**（同一 kind 下每个 agent 的 rules 可以
   // 各不相同），版本号 rulesRev / 指纹 rulesHash 随 config 一起落盘，由主文件在 loadIndex 恢复时
@@ -97,6 +101,12 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             落盘 turns 每轮多了 aborted 字段，老 index 没有，bump 让 claude 系（claude/qoder/qoder-cn）重扫。
 // doubao:1 —— 首次接入（R26）。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 model/usage 字段）
 //             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来。
+// minimax:2 —— 口径修正（2026-09-21 真库复核）：① usage.input **不含** cache（totalTokens =
+//             input+output+cacheRead+cacheWrite 恒成立），tin 从「input - cacheRead」改为 input 直接取
+//             （旧口径少算 80%+ 真实输入）；② ctx 分母从「恒 0」改为同目录 llm-call.json 的 maxTokens；
+//             ③ toolResult.isError 进轮状态、custom 角色留痕 + lastTs。落盘 turns 内容全变，必须 bump。
+// minimax:1 —— 首次接入。新 kind 一上来就给编号：同 doubao:1 的逻辑。messages.jsonl 逐行 off 续读，
+//             首行用户消息已剥 system-reminder，轮内 assistant 行 usage 聚合（tin = input 直接取）。
 // 2026-09-20 增量读字节偏移修复（除 copilot 外全部 kind +1，另补 jsonl / generic-jsonl 两个此前没编号的）——
 //             增量读的 off 是**字节**偏移，旧写法却拿解码后字符串的 `lastIndexOf('\n')` 当字节用：
 //             一个 CJK 字符 3 字节 1 字符，于是 newOff 每轮偏小一段，同一段行被反复解析，
@@ -107,7 +117,7 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 // buddyjsonl:5 —— 开轮按用户消息 id 去重：源会把同一条用户消息重写一次（jsonl 只追加 → 两行同 id，
 //             第二行把同一段话包进 <user_query>），不去重就一张卡变两张（本机 149 份会话实测 7 对）。
 //             另：data 多了 uids 字段（已见用户消息 id），落盘内容变了，同样必须 bump。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 8, 'generic-jsonl': 1 };
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 8, minimax: 2, 'generic-jsonl': 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。
