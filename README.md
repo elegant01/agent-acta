@@ -38,6 +38,7 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 | `agentacta --open` | 起服务并打开浏览器 |
 | `agentacta --client` | 起桌面悬浮卡片（首次执行会装 ~100MB Electron 运行时到 `~/.agent-acta/widget-runtime/`） |
 | `agentacta --stop` | 停止服务（先优雅关闭并落盘索引，拿不到响应才按 pid 强杀） |
+| `agentacta --status` | 查状态：服务在不在跑、端口上那版与本地包是否一致、悬浮卡片开着没（退出码 0 一致 / 1 不一致或问不出 / 2 没在跑） |
 | `agentacta --install-hooks [--dry] [--agent atomcode,claude]` | 把「会话启动自动拉起」写进 atomcode / claude 的配置（幂等，改前自动备份） |
 | `agentacta --uninstall-hooks` | 移除上面写入的 hook |
 | `agentacta --where` | 打印自身安装路径 + 可直接抄的 hook 命令 |

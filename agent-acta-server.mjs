@@ -11,6 +11,8 @@
 //                                默认走 npmmirror（ELECTRON_MIRROR 可覆盖）；装一次，之后只是启动。
 //                                卡片开着 = 有 SSE 连接 = 服务不会空闲自停。关卡片点悬停露出的 ✕
 //   agentacta --stop             停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
+//   agentacta --status           查状态：服务在不在跑、端口上那版和本包是否一致、悬浮卡片开着没。
+//                                退出码给脚本用：0 在跑且与本版一致 / 1 在跑但版本不一致或问不出 / 2 没在跑
 //   agentacta --where            打印自身安装路径 + 两段可直接抄的 hook 命令
 //   agentacta --version, -v      打印版本号 + 服务脚本指纹（用来判断端口上跑的是不是这一版）
 //   agentacta --help, -h         打印这段用法
@@ -74,6 +76,7 @@ const DRY_RUN = ARGV.includes('--dry');                  // 与上面两条搭�
 const STOP = ARGV.includes('--stop');                    // 停掉已在跑的服务（唯一的停止入口）
 const CLIENT = ARGV.includes('--client');                // 起桌面悬浮卡片（Electron 壳，首跑自动装运行时）
 const SHOW_VERSION = ARGV.includes('--version') || ARGV.includes('-v');
+const STATUS = ARGV.includes('--status');                // 纯查询：服务/卡片现在是什么状态（见 runStatus）
 const HELP = ARGV.includes('--help') || ARGV.includes('-h');
 const AGENT_FILTER = (() => {                            // --agent atomcode,claude
   const i = ARGV.indexOf('--agent');
@@ -87,7 +90,7 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 // 而使用者以为自己只是在查个版本。--version / --help 恰是最常被敲的两个参数，以前连它们都在这个坑里。
 // 校验必须早于任何副作用（建数据目录 / 抢端口 / 写 hook），所以放在这里而不是 dispatch 里。
 // 退出码用 2：跟「跑起来了但失败」（1）分开，脚本好分辨是参数写错了还是执行错了。
-const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--install-hooks', '--uninstall-hooks',
+const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--status', '--install-hooks', '--uninstall-hooks',
   '--dry', '--agent', '--client', '--version', '--help', '-v', '-h'];
 const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不算「未知参数」，别误报
 {
@@ -2829,6 +2832,44 @@ async function runStop() {
   return 1;
 }
 
+// ---------------- --status 状态查询 ----------------
+// 零副作用（同 --version/--where 的红线）：只探端口、只问版本，不起服务、不搬数据。
+// 悬浮卡片按进程查：壳的 exe 固定落在 <dataDir>/widget-runtime/ 下，路径里认得出。
+function clientRunning() {
+  try {
+    if (process.platform === 'win32') {
+      const out = execSync(`wmic process where "name='electron.exe'" get ExecutablePath`,
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return out.includes('widget-runtime');
+    }
+    const out = execSync('ps -eo args', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.includes(path.join(CLIENT_RUNTIME, ''));
+  } catch { return null; }   // 查不动（wmic 被裁/权限）就说不清，不硬判
+}
+async function runStatus() {
+  const client = () => { const r = clientRunning(); return r === null ? '未知（查不了进程）' : r ? '开着' : '没起（agentacta --client）'; };
+  console.log('[agent-acta] 本地包 : ' + VERSION + ' (' + BUILD + ') @ ' + SELF_PATH);
+  if (!(await portOpen(600))) {
+    console.log('[agent-acta] 服务   : 没在跑（端口 ' + PORT + ' 空闲）—— 拉起用 agentacta --ensure');
+    console.log('[agent-acta] 悬浮卡片: ' + client());
+    return 2;
+  }
+  const p = await probeVersion();
+  if (!p) {
+    console.log('[agent-acta] 服务   : 端口 ' + PORT + ' 被占用但问不出信息（可能正卡在首扫）监听 pid: ' + (listenerPids().join(',') || '未知'));
+    return 1;
+  }
+  if (p.old) {
+    console.log('[agent-acta] 服务   : 端口上是个没有 /api/version 的旧版（pid ' + readPidFile() + '）—— agentacta --ensure 换班');
+    return 1;
+  }
+  const same = p.build === BUILD && p.version === VERSION;
+  console.log('[agent-acta] 服务   : 在跑 ' + p.version + ' (' + p.build + ') pid ' + readPidFile() + '，入口 http://127.0.0.1:' + PORT + '/');
+  console.log('[agent-acta]          ' + (same ? '与本地包一致' : '⚠ 与本地包不同版（本地 ' + VERSION + '/' + BUILD + '）—— 发布后 agentacta --ensure 换班'));
+  console.log('[agent-acta] 悬浮卡片: ' + client());
+  return same ? 0 : 1;
+}
+
 if (HELP) {          // 放在所有分支最前：--help 就该是「什么都不干，只回答」
   printUsage();
   process.exit(0);
@@ -2840,6 +2881,9 @@ if (SHOW_VERSION) {  // 同上：纯查询，不能有任何副作用（以前�
 if (SHOW_WHERE) {
   printWhere();
   process.exit(0);
+}
+if (STATUS) {
+  process.exit(await runStatus());
 }
 if (STOP) {
   process.exit(await runStop());
