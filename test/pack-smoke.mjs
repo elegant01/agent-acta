@@ -89,13 +89,32 @@ try {
   for (const u of refs) { const r = await get(u); if (r.status !== 200) missing.push(u); }
   ok('页面引用的 vendor 资源', missing.length === 0, refs.length + ' 个' + (missing.length ? ' 缺: ' + missing.join(',') : ''));
 
+  // R25 批 0：page/ 目录的静态资源（组件化后页面只会剩下骨架，代码在这些文件里）。
+  // 少一个 = 白屏或样式全丢；charset 漏了 = 中文模板乱码（都是只有装出来才暴露的类型）。
+  const pageRefs = [...page.body.matchAll(/(?:src|href)="(\/page\/[^"]+)"/g)].map(m => m[1]);
+  const pageBad = [];
+  const pageJsBodies = [];
+  for (const u of pageRefs) {
+    const r = await get(u);
+    const ct = (r.head.match(/content-type:\s*([^\n]+)/i) || [])[1] || '';
+    if (r.status !== 200) pageBad.push(u + ' → ' + r.status);
+    else if (/\.js$/.test(u) && !/text\/javascript;\s*charset=utf-8/i.test(ct)) pageBad.push(u + ' MIME=' + ct);
+    else if (/\.css$/.test(u) && !/text\/css;\s*charset=utf-8/i.test(ct)) pageBad.push(u + ' MIME=' + ct);
+    if (r.status === 200 && /\.js$/.test(u)) pageJsBodies.push(r.body);
+  }
+  ok('页面引用的 /page/ 资源（200 + MIME 带 charset）', pageRefs.length > 0 && pageBad.length === 0,
+    pageRefs.length + ' 个' + (pageBad.length ? ' 坏: ' + pageBad.join(',') : ''));
+
   // 品牌图标：上面的正则只认 src=/href= 属性，而图标 URL 是 JS 拼的（'/vendor/svg/' + AGENT_ICONS[x]），
   // 一个属性都匹配不到 —— 少文件、或前缀目录写错，这里全静默（<img> 加载失败只是空白，不报错）。
   // 所以把页面里出现的 .svg 字面量全捞出来，按图标目录逐个探一遍。
-  const iconNames = [...new Set([...page.body.matchAll(/'([A-Za-z0-9_.-]+\.svg)'/g)].map(m => m[1]))];
+  // R25 批 0 起图标表搬进了 page/*.js（页面文件是纯骨架）—— 只扫 html 会捞到 0 个而**静默空转**，
+  // 所以 /page/*.js 的正文也要扫（这正是「检查被削弱」最典型的样子：不报错，只是不再拦任何东西）。
+  const iconNames = [...new Set([page.body, ...pageJsBodies].flatMap(b => [...b.matchAll(/'([A-Za-z0-9_.-]+\.svg)'/g)].map(m => m[1])))];
   const iconMissing = [];
   for (const n of iconNames) { const r = await get('/vendor/svg/' + n); if (r.status !== 200) iconMissing.push(n); }
-  ok('页面用到的品牌图标', iconMissing.length === 0, iconNames.length + ' 个' + (iconMissing.length ? ' 缺: ' + iconMissing.join(',') : ''));
+  ok('页面用到的品牌图标', iconNames.length > 20 && iconMissing.length === 0,
+    iconNames.length + ' 个' + (iconMissing.length ? ' 缺: ' + iconMissing.join(',') : ''));
 
   // 等首扫把真数据灌进来（冷启动全量扫要几秒，早于它断言会读到 0）
   let snap = { total: 0, entries: [] };
@@ -129,9 +148,18 @@ try {
   ok('/api/session 的 agent/project 收窄参数', one.ok === true && one.count > 0, one.count + ' 轮');
   const sEntry = (one.entries || [])[0];
   ok('/api/entry 仍可按 id 取', !!sEntry);
-  // 新视图是打包进去的静态文件：漏了这条只有装出来才发现
-  ok('页面含「按会话浏览」视图', page.body.includes('sv-main') && page.body.includes("switchView('sess')"));
-  ok('页面含 R6 的概览条与事件行', page.body.includes('sv-mtrack') && page.body.includes('sessEvRows'));
+  // 新视图是打包进去的静态文件：漏了这条只有装出来才发现。
+  // ⚠ 扫的是**整个页面包**（html + page/ 下所有 js/css），不是只扫 html：R25 批 3/4 把会话视图与
+  // 卡片的模板搬进了 page/*.js，只扫 html 会在搬家之后假红（2026-09-21 实测到两条同时变红）。
+  const pageDirInPkg = path.join(pkgDir, 'package', 'page');
+  const pageFile = fs.readFileSync(path.join(pkgDir, 'package', 'agent-acta-page.html'), 'utf8');
+  const pageBundle = [pageFile, ...fs.readdirSync(pageDirInPkg).filter(n => /\.(js|css)$/.test(n))
+    .map(n => fs.readFileSync(path.join(pageDirInPkg, n), 'utf8'))].join('\n');
+  // 第二半改查 emit 侧写法：改前这里查字面量 switchView('sess')，批 2 把侧栏拆成组件后它只往外发命令，
+  // 那个字面量在整个页面包里都不存在了（查不到不代表功能没了）。挂载点单独查 html —— 它只可能在 html 里。
+  ok('页面包含「按会话浏览」视图', pageBundle.includes('sv-main') && pageFile.includes('<aa-sess-view')
+    && pageBundle.includes("$emit('switch-view', 'sess')"));
+  ok('页面包含 R6 的概览条与事件行', pageBundle.includes('sv-mtrack') && pageBundle.includes('sessEvRows'));
 
   // ---- 版本指纹链路（升级后旧进程占端口那一类事故的护栏，见 server 里 BUILD 的注释）----
   const ver = JSON.parse((await get('/api/version')).body);
@@ -140,12 +168,28 @@ try {
   // 只是永远显示「本页没有版本标记」，而那正是我们最需要它准确的那条提示。
   const metaTag = (page.body.match(/<meta name="agent-log-build" content="([^"]*)">/) || [])[1];
   ok('页面已注入指纹', metaTag === ver.build, metaTag === '__AGENT_LOG_BUILD__' ? '仍是占位符（没注入）' : String(metaTag));
+  // R25 批 0 的第二枚指纹：页面文件（html + page/*.js|css）改过、服务端脚本没改时，BUILD 不变 ——
+  // 只看第一枚指纹的话「新页面文件配旧服务」这条会静默漏掉。两个 meta 都要真被注入、且对得上接口自报。
+  ok('/api/version 自报 pageBuild', /^[0-9a-f]{12}$/.test(ver.pageBuild || ''), String(ver.pageBuild));
+  const metaPageTag = (page.body.match(/<meta name="agent-acta-page-build" content="([^"]*)">/) || [])[1];
+  ok('页面已注入 pageBuild 指纹', metaPageTag === ver.pageBuild,
+    metaPageTag === '__AGENT_LOG_PAGE_BUILD__' ? '仍是占位符（没注入）' : String(metaPageTag));
   // 占位符在**包里的页面文件**上只能出现一次：服务端是全文替换，多写一处就会被一起换掉，
   // 比对逻辑永远判「不一致」（第一版就栽在这）。要读磁盘上的文件，不能读发出去的 HTML —— 那边已经被换掉了。
-  const pageFile = fs.readFileSync(path.join(pkgDir, 'package', 'agent-acta-page.html'), 'utf8');
   const tokCount = (pageFile.match(/__AGENT_LOG_BUILD__/g) || []).length;
   ok('页面里占位符唯一', tokCount === 1, tokCount + ' 处');
+  const ptokCount = (pageFile.match(/__AGENT_LOG_PAGE_BUILD__/g) || []).length;
+  ok('pageBuild 占位符唯一', ptokCount === 1, ptokCount + ' 处');
+  // 页面文件本身也在包里（package.json 的 files 漏了 "page/" 时，这一条与上面的 /page/ 资源一起红）
+  const pkgPageFiles = fs.existsSync(pageDirInPkg) ? fs.readdirSync(pageDirInPkg).filter(f => /\.(js|css)$/.test(f)) : [];
+  const refFiles = [...new Set(pageRefs.map(u => u.replace('/page/', '')))];
+  const absent = refFiles.filter(f => !pkgPageFiles.includes(f));
+  ok('page/ 目录随包发出', refFiles.length > 0 && absent.length === 0,
+    pkgPageFiles.length + ' 个文件' + (absent.length ? ' 缺: ' + absent.join(',') : ''));
   ok('页面禁缓存', /cache-control:\s*no-store/i.test(page.head || ''), page.head || '');
+  // /page/ 与页面本体同纪律：no-store（组件文件开发期高频变更，缓存住 = 量的不是新版）
+  const jsHead = (await get(pageRefs.find(u => /\.js$/.test(u)) || '/page/shared.js')).head;
+  ok('/page/ 资源禁缓存', /cache-control:\s*no-store/i.test(jsHead), jsHead.split('\n').filter(l => /cache-control/i.test(l)).join('') || '(无)');
 } finally {
   try { await get('/api/shutdown'); } catch {}
   await sleep(500);

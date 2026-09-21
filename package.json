@@ -10,6 +10,7 @@
     "agent-acta-server.mjs",
     "agent-acta-page.html",
     "agent-acta-widget.html",
+    "page/",
     "widget/",
     "parsers/",
     "vendor/",

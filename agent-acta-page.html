@@ -7,603 +7,22 @@
      只放**一处**、且不参与任何 JS 判断 —— token 在整个文件里必须唯一：服务端是全文替换，
      页面上再写一遍会被一起换掉（曾把比对写成 `PAGE_BUILD === '<token>'`，注入后左右两边一起变，永远判「不一致」）。 -->
 <meta name="agent-log-build" content="__AGENT_LOG_BUILD__">
+<!-- R25 批 0：页面文件指纹（html + /page/*.js + /page/style.css）。与上面那枚同理、同样只出现一处：
+     服务端 BUILD 只哈希服务端脚本，拆出 /page/ 之后「只改页面文件」不会让它变，红条就漏了这一类错配。 -->
+<meta name="agent-acta-page-build" content="__AGENT_LOG_PAGE_BUILD__">
 <title>Agent 请求日志</title>
 <link rel="stylesheet" href="/vendor/element-plus.css">
-<style>
-:root{
-  --bg:#fff; --card:#fff; --border:#e5e7ee; --border-light:#eef0f4;
-  --text:#1f2329; --regular:#3d4454; --secondary:#646a73; --placeholder:#8f959e;
-  --primary:#3b74e7; --green:#18a058; --green-bg:#e9f7ef; --red:#d03050;
-  --panel:#f7f8fa;
-  --atomcode:#3b74e7; --codebuddy:#18a058; --workbuddy:#7c5cd6;
-  /* 统计图（按天聚合）的三个系列色。分类色按固定顺序取、不循环；这三条在浅色面上跑过
-     CVD / 对比度校验（最差相邻对 ΔE 28.4 protan，正常视觉 28.7）。
-     本页**没有深色主题**（全文件没有 prefers-color-scheme），所以只定义一套 —— 将来要加深色，
-     这三个色连同图表面要一起重算，不是把颜色翻个个儿就行。 */
-  --s-in:#3b74e7; --s-out:#c26a1b; --s-cache:#7c5cd6;
-  --el-color-primary:#3b74e7; --el-color-success:#18a058; --el-color-danger:#d03050;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-/* #app 改成纵向 flex、.layout 用 flex:1 —— 顶栏和「版本不一致」红条都是固定高度，剩下的全给列表区。
-   原来 .layout 写死 calc(100vh - 56px)，那条红条一出现就会被挤出视口（红条本身看不见，白占位）。 */
-html,body,#app{height:100%}
-#app{display:flex;flex-direction:column}
-body{background:var(--bg);color:var(--regular);font:14px/1.6 "PingFang SC",Arial,"Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
-/* Vue 挂载前把整个 #app 藏起来。标记写在 <div id="app" v-cloak> 上，但**没有这条规则它就是个空标记**：
-   四个 vendor 脚本加载完之前，浏览器会把模板当普通 HTML 原样渲染出来——「全部」那行显示 `{{ all.length }}`、
-   侧栏 agent 列表显示 `{{ name }}` / `{{ agents[name] || 0 }}`，整页一片「代码」。F5 刷新时最明显。
-   （历史上一直缺这条，2026-09-15 补上。） */
-[v-cloak]{display:none}
-
-/* 首屏占位：脚本加载完、Vue 挂载之前显示（就是上面那条把 #app 藏起来的时间段）。
-   收场是纯 CSS——#app 一摘掉 v-cloak 就自己躲开，不依赖 mount 之后的任何 JS，
-   mount 抛异常时也照样躲。用 ~ 而不是 +：以后谁在两者之间插了注释/元素也不会静默失效。 */
-#boot{position:fixed;inset:0;background:var(--bg);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
-#app:not([v-cloak])~#boot{display:none}
-#boot .boot-logo{width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,#3b74e7,#18a058);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:23px;font-weight:800;animation:bootPulse 1.3s ease-in-out infinite}
-@keyframes bootPulse{0%,100%{opacity:.35}50%{opacity:1}}
-#boot .boot-txt{font-size:13px;color:var(--placeholder)}
-/* 脚本始终没来（vendor 404 / 解析报错）→ 占位图定格成灰图标，再给一句能顺着查的话 */
-#boot.fail .boot-logo{animation:none;opacity:1;background:#d7dae1}
-#boot.fail .boot-txt{color:var(--red)}
-
-/* ===== 滚动条（全局）=====
-   默认的原生滚动条在 Windows 上是 15px 宽的灰轨道大粗条，跟这套界面不搭。
-   造型照搬 F:\centos\next-admin（src/app/app.css 的「滚动条」段）：细条、圆角、轨道透明、
-   不画两端箭头、**悬停才显形**。页面上的滚动区都吃这一套：.main（列表）、.side（agent 侧栏）、
-   统计对话框的 body、.st-table / .st-mlist、详情里的 pre，以及会滚的 el-overlay。
-
-   **只能用标准属性，别用 ::-webkit-scrollbar-* 去做悬停显隐。** 两条都是本机 Chrome 152 逐像素扫
-   滚动条那几列量出来的（不是查资料得来的）：
-     1) Chromium 的滚动条伪元素只认 background / border / border-radius / 宽高 —— **opacity 写了不生效**：
-        一个从没被鼠标碰过的探针元素，规则里明摆着 opacity:0，滑块照样按 rgba(0,0,0,.2) 画出来；
-        而 getComputedStyle 会老实回报 "0"，所以光看计算样式根本发现不了。
-        （next-admin 那两份都是 opacity 方案，所以在 Chrome 里 = 滑块常显、怎么移都不隐藏。）
-     2) 更麻烦的是：**悬停状态一变，Chromium 不重绘伪元素那条滚动条**——鼠标移开 0.6s 后，
-        滚动条还停在上一次画的样子（同样滚到中间做 A/B，滑块原地不动）。
-        所以哪怕改成 background:transparent ↔ rgba(0,0,0,.2)，也只是把「不隐藏」换成「不出现」。
-   换成标准属性后同样的 A/B 实测才两头都跟得住：悬停时有滑块（rgba(0,0,0,.2) 落在白底上 = 像素 204,204,204，
-   宽 6px、两端圆角），移开同一位置整列变回纯白。所以主路径就是它（Chrome 121+ / Edge / Firefox 都支持）；
-   一旦声明了 scrollbar-color，Chromium 就忽略那套 ::-webkit-scrollbar，两条路不会互相打架。
-   （下一行的 * 特异度是 (0,0,0)，比任何类选择器都低，这条 transition 不会压掉组件自己的过渡。） */
-*{scrollbar-width:thin;scrollbar-color:transparent transparent;transition:scrollbar-color .25s ease}
-*:hover{scrollbar-color:rgba(0,0,0,.2) transparent}
-/* 兜底：不认标准属性的浏览器（Safari、Chrome<121）给一条常显的 6px 细条。
-   这里**故意不做悬停显隐** —— 理由见上面第 2 条，走伪元素那条路跟不住；
-   与其时灵时不灵，不如常显：细、圆角、无箭头，已经比系统默认那条大粗条好看得多。 */
-@supports not (scrollbar-color: red){
-  *::-webkit-scrollbar{width:6px;height:6px}
-  *::-webkit-scrollbar-track{background:transparent}
-  *::-webkit-scrollbar-thumb{background:rgba(0,0,0,.2);border-radius:4px}
-  *::-webkit-scrollbar-button{display:none}
-}
-
-/* ===== 版本不一致红条 =====
-   只在「服务不是我这张页面配套的那版」时出现。刻意做成常驻、不可关闭：这条状态下页面上的新功能
-   （用量统计、cursor 接入…）本来就是坏的，让人关掉提示等于把故障藏起来。 */
-.vm-bar{flex:none;display:flex;align-items:flex-start;gap:10px;padding:10px 20px;background:#fdecef;border-bottom:1px solid #f3c2cc;color:#a3243c;font-size:13px}
-.vm-bar .el-icon{margin-top:2px;flex:none;font-size:16px}
-.vm-txt{min-width:0}
-.vm-fix{margin-top:3px;color:#8a4a58;font-size:12.5px}
-.vm-fix code{background:#fff;border:1px solid #f3c2cc;border-radius:4px;padding:1px 5px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#a3243c}
-
-/* ===== 顶栏 ===== */
-.topbar{height:56px;background:var(--card);border-bottom:1px solid var(--border);box-shadow:0 1px 6px rgba(31,35,41,.06);display:flex;align-items:center;padding:0 20px;position:relative;z-index:10}
-.brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;color:var(--text)}
-.brand .logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#3b74e7,#18a058);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
-.top-right{margin-left:auto;display:flex;align-items:center;gap:10px}
-.live-tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--secondary);background:var(--panel);border:1px solid var(--border);border-radius:20px;padding:3px 12px}
-.live-tag .dot{width:8px;height:8px;border-radius:50%;background:#a8abb2}
-.live-tag.on .dot{background:var(--green);animation:pulse 1.6s infinite}
-.live-tag{cursor:pointer;user-select:none;transition:border-color .15s,color .15s}
-.live-tag:hover{border-color:var(--primary);color:var(--primary)}
-.live-tag.paused .dot{background:#e6a23c}
-.live-tag.scan .dot{background:var(--primary);animation:pulse 1.6s infinite}
-.live-tag .caret{font-size:11px;margin-left:-1px}
-.live-tag.idleOn .dot{background:#e6a23c}
-.picked{color:var(--primary);font-weight:600}
-@keyframes pulse{50%{opacity:.35}}
-
-/* ===== 布局 ===== */
-.layout{display:flex;flex:1;min-height:0}
-.side{width:272px;flex:none;background:#fafbfc;border-right:1px solid var(--border);padding:12px 10px;overflow-y:auto}
-.main-outer{flex:1;background:#f6f8f9;padding:14px 16px 0;display:flex;min-width:0}
-.main{flex:1;overflow-y:auto;padding:20px 24px 40px;background:#fff;border:1px solid var(--border);border-bottom:none;border-radius:12px 12px 0 0;min-width:0}
-
-/* ===== 侧栏 ===== */
-.nav-label{font-size:12.5px;color:var(--placeholder);padding:12px 12px 6px}
-.nav-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:6px;font-size:14.5px;color:var(--regular);cursor:pointer;user-select:none;margin-bottom:2px;transition:background .15s}
-.nav-item:hover{background:var(--panel)}
-.nav-item.active{background:var(--green-bg);color:#0f7a4d;font-weight:700}
-.nav-item .cnt{margin-left:auto;font-size:12.5px;color:var(--placeholder);font-weight:400;font-variant-numeric:tabular-nums}
-.nav-item .adot{width:10px;height:10px;border-radius:50%;flex:none}
-.agent-label{display:flex;align-items:center}
-/* 「+」「✕」都撑出真正点得中的方块：内边距 5px/4px + 图标 16px/15px ≈ 26px/24px，
-   原来 2px/1px 内边距时热区就只有图标本身那么大。
-   必须显式 content-box：Element Plus 的 .el-icon 是 1em×1em + border-box，
-   不改的话 padding 会从图标身上抠地方，图标被压成 6px——比改之前还小。 */
-.add-btn{margin-left:auto;cursor:pointer;color:var(--secondary);border-radius:6px;padding:5px;font-size:16px;box-sizing:content-box;transition:all .15s}
-.add-btn:hover{color:#fff;background:var(--primary)}
-/* 删除键常显（弱化成 45% 不透明度），悬停整行才提亮——纯 hover 才出现的按钮等于不存在 */
-.del-btn{color:var(--placeholder);cursor:pointer;border-radius:6px;padding:4px;font-size:15px;flex:none;opacity:.45;box-sizing:content-box;transition:all .15s}
-.nav-item:hover .del-btn{opacity:1}
-.del-btn:hover{color:#fff;background:var(--red);opacity:1}
-.form-tip{font-size:12px;color:var(--placeholder);line-height:1.5;margin-top:6px}
-.tried{margin-top:10px;font-size:12px;color:var(--secondary)}
-.tried-t{margin-bottom:2px}
-/* 一行里既有路径（无空格的超长串）又有中文原因：break-all 会把中文也逐字断开、读起来发毛，
-   改成 overflow-wrap:anywhere —— 中文按正常规则换行，只有当长路径真的溢出时才在任意位置断。 */
-.tried-p{font-family:Consolas,Menlo,monospace;color:var(--placeholder);overflow-wrap:anywhere}
-.side-foot{padding:10px 12px 4px;border-top:1px solid var(--border-light);margin-top:10px}
-
-/* ===== 页头 ===== */
-.page-head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:16px}
-h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
-.statline{color:var(--placeholder);font-size:12.5px;margin-top:2px}
-.filters{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.filters .el-input{width:220px}
-.filters .el-select{width:160px}
-.filters .el-select.slim{width:120px}
-/* R22：日期区间选择器比符号档宽，单独定宽（与用量统计弹窗那个 daterange 同一控件） */
-.filters .rng-picker{width:250px}
-
-/* ===== 请求卡片 ===== */
-/* content-visibility:auto：屏外卡片跳过布局与绘制。一屏 200 张卡时，展开一张卡引起的
-   下方重排/重绘、以及长列表滚动，都因此从「整列表」缩到「视口附近的几张」。
-   contain-intrinsic-size 的 auto 让浏览器记住上次真实高度，滚动条不会因估算值跳动。 */
-.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:14px;cursor:pointer;box-shadow:0 1px 2px rgba(16,24,40,.04);transition:box-shadow .18s,border-color .18s;content-visibility:auto;contain-intrinsic-size:auto 170px}
-.card:hover{box-shadow:0 4px 16px rgba(16,24,40,.08);border-color:#d8dce4}
-.card.sel{border-color:var(--primary);box-shadow:0 4px 16px rgba(59,116,231,.14)}
-/* R5：失败卡片显著区分——左边框 + 浅红底，列表里扫一眼就能定位，不用逐张展开 */
-.card.failed{border-left:3px solid #e05252;background:linear-gradient(to right,rgba(224,82,82,.05),transparent 30%),var(--card)}
-/* R5：统计行里的「失败 N 条」入口，做成可点的链接样式 */
-.fail-link{color:#e05252;cursor:pointer;user-select:none}
-.fail-link:hover{text-decoration:underline}
-/* R6：会话时间线弹层 */
-.sess-link{cursor:pointer}
-.sess-link:hover{color:var(--primary);text-decoration:underline}
-.sess-sum{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12.5px;color:var(--secondary);padding:8px 12px;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;margin-bottom:12px}
-.sess-sum b{color:var(--text)}
-.sess-models{color:var(--primary)}
-.sess-list{max-height:62vh;overflow:auto}
-.sess-turn{border:1px solid var(--border-light);border-radius:8px;margin-bottom:8px;background:var(--card)}
-.sess-turn.err{border-left:3px solid #e05252}
-.sess-turn-head{display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;font-size:12.5px}
-.sess-turn-head:hover{background:var(--panel)}
-.sess-turn-head .sn{color:var(--placeholder);flex:none}
-.sess-turn-head .st-preview{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
-.sess-turn-head .sd{color:var(--placeholder);flex:none}
-.sess-turn-head .st-time{color:var(--placeholder);flex:none;font-size:12px}
-.sess-arrow{color:var(--placeholder);flex:none}
-.sess-turn-body{border-top:1px dashed var(--border-light);padding:10px 14px;cursor:default}
-.sess-turn-body pre{white-space:pre-wrap;word-break:break-word;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:8px 12px;max-height:300px;overflow:auto;font-size:12px;font-family:Consolas,Menlo,monospace}
-.sess-dialog .el-dialog__body{padding-top:10px}
-/* R8：时延分析面板 */
-.ana-refresh{color:var(--primary);cursor:pointer;user-select:none;margin-left:6px}
-.ana-refresh:hover{text-decoration:underline}
-.ana-body{flex:1 1 0;min-height:0;overflow:auto}
-.ana-list{margin-top:8px}
-.ana-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--border-light);border-radius:8px;margin-bottom:6px;cursor:pointer;font-size:12.5px;background:var(--card)}
-.ana-row:hover{border-color:var(--primary);background:var(--panel)}
-.ana-row .sn{color:var(--placeholder);flex:none}
-.ana-row .ana-dur{flex:none;font-weight:600;color:var(--text);font-family:Consolas,Menlo,monospace;min-width:64px}
-.ana-row .st-preview{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
-.ana-row .ana-meta{flex:none;color:var(--placeholder);font-size:12px}
-.card-top{display:flex;align-items:center;gap:12px}
-.avatar{width:36px;height:36px;border-radius:9px;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:#fff}
-.avatar-img{width:36px;height:36px;border-radius:9px;flex:none;background:#fff;border:1px solid var(--border-light);padding:3px;object-fit:contain}
-.adot-img{width:16px;height:16px;flex:none;object-fit:contain}
-.adot-img.dim{opacity:.45}   /* R16：仅图标的 agent，图标淡显 */
-.icon-only-tag{flex:none;font-size:10px;line-height:1;color:var(--placeholder);border:1px solid var(--border-light);border-radius:8px;padding:2px 6px;cursor:help}
-.avatar.atomcode{background:var(--atomcode)}
-.avatar.codebuddy{background:var(--codebuddy)}
-.avatar.workbuddy{background:var(--workbuddy)}
-.title-block{min-width:0}
-.title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.title-line b{font-size:15px;color:var(--text);font-weight:600}
-.mini-tag{font-size:11px;color:var(--secondary);background:#f2f3f5;border-radius:4px;padding:0 6px;height:18px;line-height:18px;font-weight:500}
-.sub-line{font-size:12.5px;color:var(--placeholder);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:640px}
-.tags-right{margin-left:auto;display:flex;gap:8px;flex:none;align-items:center}
-
-/* 状态标签（XAPI 浅色风） */
-.tag{font-size:12px;font-weight:600;border-radius:20px;padding:2px 10px;line-height:18px;white-space:nowrap}
-.tag-ok{color:#16a34a;background:#e9f9ef}
-.tag-err{color:#dc2626;background:#fdecec}
-.tag-plain{color:var(--secondary);background:#f2f3f5;font-weight:500}
-
-/* 指标组 */
-.metrics{display:flex;gap:14px;margin-top:14px;flex-wrap:wrap}
-.m-group{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 16px 12px}
-.m-label{font-size:12px;color:var(--placeholder);font-weight:500;display:flex;align-items:center;gap:4px;margin-bottom:5px}
-.m-vals{display:flex;align-items:center;gap:26px;flex-wrap:wrap}
-.m-val{display:inline-flex;align-items:center;gap:6px;font-size:15px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
-.m-val .el-icon{color:var(--placeholder);font-size:15px}
-.m-val.hi{color:var(--primary)}
-.m-val.hi .el-icon{color:var(--primary)}
-.m-val small{font-size:11px;color:var(--placeholder);font-weight:400}
-/* Token 悬浮明细 */
-.tok-q{font-size:13px;color:var(--placeholder);cursor:help;display:inline-flex;align-items:center}
-.tok-q:hover{color:var(--primary)}
-.tok-tip{min-width:150px;font-size:12px;line-height:1.9}
-.tok-tip .tr{display:flex;justify-content:space-between;gap:24px}
-.tok-tip .tr span:last-child{font-variant-numeric:tabular-nums;font-weight:600}
-/* 工具悬浮层里的名字可能很长（mcp__gitnexus__impact），封顶 + 省略号，别把弹层撑成一行屏宽 */
-.tok-tip .tr .tn{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tok-tip .sep{height:1px;background:rgba(255,255,255,.22);margin:4px 0}
-/* 侧栏开关 / 缺失标记 */
-/* flex:1;min-width:0 是省略号生效的前提：不写的话长名字会把开关和删除键挤出侧栏 */
-.agent-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nav-item .sw{margin-left:auto;flex:none;display:inline-flex}
-.nav-item .cnt+.sw{margin-left:8px}
-/* Trae 解密按钮：Key icon，有 busy 态 */
-.nav-item .dec-btn{color:var(--secondary);cursor:pointer;border-radius:6px;padding:4px;font-size:15px;flex:none;margin-left:6px;transition:all .15s}
-.nav-item:hover .dec-btn{opacity:1}
-.nav-item .dec-btn:hover:not(.busy){color:#fff;background:var(--primary)}
-.nav-item .dec-btn.busy{color:var(--warning);animation:pulse 1.5s ease-in-out infinite}
-@keyframes pulse {0%,100%{opacity:.7}50%{opacity:1}}
-.mini-warn{font-size:12.5px;color:#c26a1b;flex:none}
-/* trace span 树 */
-.span-list{border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
-.span-row{display:flex;align-items:center;gap:10px;padding:5px 14px;font-size:12.5px;background:var(--panel);font-variant-numeric:tabular-nums}
-.span-row+.span-row{border-top:1px solid var(--border-light)}
-.span-row .sn{color:var(--regular);font-family:Consolas,Menlo,monospace;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.span-row .st{color:var(--placeholder);font-size:11px;flex:none}
-.span-row .sd{margin-left:auto;color:var(--secondary);flex:none}
-.span-row .serr{color:var(--red);font-size:11px;flex:none}
-.more-btn{font-size:12px;color:var(--primary);cursor:pointer;user-select:none;display:inline-block;margin-top:4px}
-.more-btn:hover{text-decoration:underline}
-/* 「展开全部 N 条 / 收起」：长列表的收放。整行做成可点区域（块级 + 内边距），
-   不然一行小字的热区只有文字那么大，鼠标不好点。 */
-.sec-toggle{display:block;text-align:center;margin:6px 0 2px;padding:7px 0;border:1px dashed var(--border);border-radius:8px;background:var(--card)}
-.sec-toggle:hover{background:var(--panel);border-color:var(--primary);text-decoration:none}
-/* 详情底部的「收起」。position:sticky 让它在详情很长时贴在滚动区底部、随时可点。
-   背景用渐变而不是实色：吸底时会盖在正文上方，实色会切出一条生硬的边，
-   渐变让文字在按钮上方淡出。上沿不画边框（那会跟着按钮一起浮起来，看着像断线）。 */
-.detail-foot{position:sticky;bottom:0;z-index:2;display:flex;justify-content:flex-end;margin-top:8px;padding:16px 0 2px;
-  background:linear-gradient(to bottom,rgba(255,255,255,0),var(--card) 42%)}
-/* R21 回到顶部悬浮按钮。fixed 右下角，滚动超过一屏才出现（v-show，初始隐藏）；
-   展开详情（expandedId 非空）时 .shift 把按钮抬到吸底「收起」（.detail-foot）上方，不遮挡；
-   窄窗口整体收小并往角落贴。 */
-.back-top{position:fixed;right:24px;bottom:24px;z-index:30;width:40px;height:40px;padding:0;border-radius:50%;
-  border:1px solid var(--border);background:var(--card);color:var(--secondary);cursor:pointer;
-  display:flex;align-items:center;justify-content:center;font-size:16px;
-  box-shadow:0 4px 14px rgba(16,24,40,.14);transition:color .18s,border-color .18s,transform .15s,bottom .2s}
-.back-top:hover{color:var(--primary);border-color:var(--primary);transform:translateY(-2px)}
-.back-top.shift{bottom:104px}
-@media (max-width:768px){.back-top{right:14px;bottom:20px;width:36px;height:36px;font-size:15px}.back-top.shift{bottom:100px}}
-.ctx-track{display:inline-block;width:64px;height:5px;border-radius:3px;background:#e3e6ec;overflow:hidden}
-.ctx-track i{display:block;height:100%;background:var(--primary);border-radius:2px}
-
-/* 卡片底部 */
-.card-foot{display:flex;align-items:center;margin-top:12px;font-size:12px;color:var(--placeholder)}
-.card-foot .r{margin-left:auto;color:var(--placeholder);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%}
-
-/* 展开详情 */
-.detail{margin-top:14px;border-top:1px dashed var(--border);padding-top:12px;cursor:default}
-.detail h4{font-size:12px;color:var(--secondary);font-weight:600;margin:12px 0 6px}
-.detail h4:first-child{margin-top:0}
-.detail pre{white-space:pre-wrap;word-break:break-word;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 14px;max-height:360px;overflow:auto;font-size:12.5px;color:var(--regular);font-family:Consolas,Menlo,monospace}
-/* R3：详情渲染配套样式 */
-h4 .copy-btn,h4 .tool-copy{display:inline-block;margin-left:8px;padding:1px 8px;font-size:11px;font-weight:400;color:var(--primary);border:1px solid var(--border-light);border-radius:6px;cursor:pointer;vertical-align:middle;user-select:none}
-h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
-.tool-copy{margin-left:auto;font-size:11px;color:var(--primary);cursor:pointer;user-select:none}
-.tool-copy:hover{text-decoration:underline}
-.tool-sec-h{font-size:11px;color:var(--secondary);cursor:pointer;user-select:none;margin:4px 0 2px}
-.tool-sec-h:hover{color:var(--primary)}
-.md-body{background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 14px;max-height:360px;overflow:auto;font-size:12.5px;color:var(--regular);line-height:1.6}
-.md-body p{margin:4px 0}
-.md-body .md-h{margin:8px 0 4px;color:var(--text)}
-.md-body .md-ul{margin:4px 0;padding-left:20px}
-.md-body .md-q{margin:4px 0;padding:2px 10px;border-left:3px solid var(--border);color:var(--secondary)}
-.md-body .md-hr{border:none;border-top:1px dashed var(--border-light);margin:8px 0}
-.md-body .md-ic,.md-body code{font-family:Consolas,Menlo,monospace;font-size:12px;background:rgba(0,0,0,.05);border-radius:4px;padding:1px 4px}
-.md-body .md-code{display:block;white-space:pre;word-break:normal;background:rgba(0,0,0,.04);border:1px solid var(--border-light);border-radius:6px;padding:8px 10px;margin:6px 0;overflow:auto;max-height:420px}
-.md-body .hl-lang{display:block;font-size:10px;color:var(--placeholder);margin-bottom:2px}
-.md-body .hl-kw{color:#a626a4}
-.md-body .hl-str{color:#50a14f}
-.md-body .hl-com{color:#9aa0a6;font-style:italic}
-.md-body .hl-num{color:#c18401}
-.tool-item{border:1px solid var(--border-light);border-radius:8px;background:var(--panel);margin:8px 0;padding:10px 14px}
-.tool-head{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--text)}
-.tool-head .tname{color:var(--primary);font-family:Consolas,Menlo,monospace}
-.tool-head .terr{color:var(--red);font-weight:400;font-size:12px}
-.tool-head .tdur{margin-left:auto;color:var(--secondary);font-weight:400;font-size:12px;font-variant-numeric:tabular-nums}
-.tool-item pre{max-height:150px;margin-top:6px}
-.call-list{border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
-/* 每行外面多包一层 .call-item：.call-row 是 flex 单行，展开的正文塞不进去，只能做成它的兄弟节点。
-   行与行之间的分隔线因此改挂在 .call-item 上（原来是 .call-row + .call-row） */
-.call-item{background:var(--panel)}
-.call-item+.call-item{border-top:1px solid var(--border-light)}
-.call-item .more-btn{margin:0 14px 8px}
-.call-row{display:flex;align-items:center;gap:14px;padding:7px 14px;font-size:12.5px;background:var(--panel)}
-/* 「本次输出」折叠头：左右内边距与上面那行明细对齐（.call-row 的 14px） */
-.call-out-h{padding:2px 14px 4px}
-/* 逐次正文的高度上限（220px）压得比 .detail pre 的 360px 低：一张表里可能连着十几条，
-   每条都占满一屏的话这表就翻不动了 */
-.call-list .call-out{max-height:220px;margin:0 14px 8px}
-/* 序号列 46px（原来是 32px）：前面多了一个「这次调用有正文」的小圆点，
-   序号还要排到 #139 这种三位数，32px 装不下 */
-.call-row .ci{color:var(--placeholder);font-variant-numeric:tabular-nums;flex:none;width:46px}
-/* 有正文的行才点得开，扫一眼就知道哪几行有内容 —— 没有圆点的那些多半是「只发起了工具调用」 */
-.call-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--primary);margin-right:6px;vertical-align:middle}
-.call-row .cm{color:var(--primary);font-family:Consolas,Menlo,monospace;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 这次调用发起了哪些工具。名字可能很长（mcp__gitnexus__impact），给个上限 + 省略号，完整列表在 title 里 */
-.call-row .call-tools{flex:none;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:11.5px;font-family:Consolas,Menlo,monospace;color:var(--secondary);
-  background:#f2f3f5;border-radius:4px;padding:0 6px;height:18px;line-height:18px}
-.call-row .cd{margin-left:auto;color:var(--secondary);font-variant-numeric:tabular-nums;flex:none}
-.call-row .ct{color:var(--text);font-variant-numeric:tabular-nums;flex:none}
-.call-row .cerr{color:var(--red);font-size:12px;flex:none}
-/* 「这轮为什么没有逐次明细」的说明行（datalog 默认关 / 该轮没落盘），弱化到不抢眼但能看清 */
-.calls-note{font-size:12px;color:var(--secondary);padding:4px 0 2px}
-/* 详情的「其他事件」（zcode 的非文本 part：状态事件 / 推理长度锚点 / 未知类型 JSON） */
-.other-item{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:3px 0;border-bottom:1px dashed var(--border-light)}
-.other-item .ot{color:var(--regular);font-weight:600;flex:none}
-.other-item .od{color:var(--placeholder);flex:none}
-.other-item .other-json{margin:2px 0 4px;font-size:11.5px;white-space:pre-wrap;word-break:break-all;color:var(--secondary)}
-
-#loadmore{width:100%}
-.empty{padding:56px;text-align:center;color:var(--placeholder);font-size:13px;background:var(--card);border:1px solid var(--border);border-radius:12px}
-
-/* 首份快照在途时的骨架屏：外框/内边距/分段高度都照抄 .card（197px：padding32 + 顶行46 + 指标72+14 + 脚12+14），
-   整块高度对齐，数据到达时列表不会「跳」一下。只在这段时间显示——之后由空态文案或真卡片接手。 */
-.sk-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:14px}
-.sk-top{display:flex;align-items:center;gap:12px;height:46px}
-.sk-av{width:36px;height:36px;border-radius:9px;flex:none}
-.sk-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
-.sk-line{height:12px;border-radius:6px}
-.sk-line.l1{width:28%}
-.sk-line.l2{width:60%}
-.sk-line.l3{width:34%}
-.sk-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
-.sk-box{height:72px;border-radius:8px}
-.sk-foot{margin-top:14px}
-.sk-av,.sk-line,.sk-box{background:linear-gradient(90deg,var(--border-light),var(--panel),var(--border-light));background-size:400% 100%;animation:skShimmer 1.4s ease infinite}
-@keyframes skShimmer{from{background-position:100% 0}to{background-position:0 0}}
-/* 系统设了「减少动态效果」就只留静态灰块，别闪 */
-@media (prefers-reduced-motion:reduce){.sk-av,.sk-line,.sk-box{animation:none}}
-
-/* 上下文窗口表：一行 = 模型名 + 窗口容量；停用/未填的走灰 */
-.ctxw-cnt{color:#c26a1b !important;font-weight:600}
-.ctxw-t{font-size:12.5px;font-weight:600;color:var(--secondary);margin-bottom:6px}
-.ctxw-row{display:flex;gap:8px;align-items:center;margin-bottom:6px}
-.ctxw-row.off{opacity:.5}
-.ctxw-name{flex:1;min-width:0}
-.ctxw-val{width:120px;flex:none}
-.ctxw-src{font-size:11.5px;color:var(--placeholder);width:72px;flex:none}
-.ctxw-chips{display:flex;flex-wrap:wrap;gap:6px}
-.ctxw-chip{font-size:12px;padding:2px 9px;border:1px solid var(--border-light);border-radius:12px;background:var(--panel);color:var(--text);cursor:pointer;transition:all .15s}
-.ctxw-chip:hover{border-color:var(--primary);color:var(--primary)}
-.ctxw-chip small{color:var(--placeholder);font-size:11px}
-
-/* 环境诊断：一个 agent 一行，左边状态、右边路径与原因 */
-.diag-hint{font-size:12.5px;color:var(--secondary);line-height:1.75;margin-bottom:12px}
-.diag-row{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border:1px solid var(--border-light);border-radius:8px;background:var(--panel);margin-bottom:8px}
-.diag-row .dn{font-weight:600;font-size:13px;color:var(--text);width:76px;flex:none}
-.diag-row .ds{font-size:11.5px;padding:1px 8px;border-radius:10px;background:var(--border-light);color:var(--secondary);flex:none;white-space:nowrap}
-.diag-row .ds.ok{color:var(--green);background:var(--green-bg)}
-.diag-row .ds.warn{color:#c26a1b;background:#fdf3e7}
-.diag-row .ds.off{color:var(--placeholder)}
-.diag-row .db{min-width:0;flex:1}
-.diag-row .dnote{font-size:12.5px;color:var(--regular);line-height:1.7;word-break:break-all}
-.diag-row .dpath{font-family:Consolas,Menlo,monospace;font-size:11.5px;color:var(--placeholder);line-height:1.7;word-break:break-all}
-.diag-row .dhint{font-size:11.5px;color:var(--secondary);line-height:1.7;word-break:break-all}
-
-/* ===== 用量统计（C2）：按天 token / 耗时聚合 ===== */
-/* 内容比视口高时底部按钮会点不到，所以对话框是一列 flex、有总高度上限。但 body 本身**不滚**：
-   固定区（说明/卡片/图/tab）不缩，底部明细区（.st-pane）吃掉剩余空间、只有它内部的表格/列表滚 ——
-   以前 body 滚动条 + 表格滚动条 + 模型列表滚动条三层嵌套，滚轮悬在表格上会被内层截走，
-   而且「按模型」整段沉在首屏外。overflow-y:auto 只留作超矮窗口的兜底（.st-pane 有 min-height）。 */
-/* height（不是 max-height）：内容现在很紧凑，只设上限的话对话框会按内容收缩，明细区吃不到剩余空间 */
-.st-dialog{display:flex;flex-direction:column;height:94vh;margin-top:3vh}
-.st-dialog .el-dialog__body{flex:1;min-height:0;overflow-y:auto;padding-right:2px}
-.st-body{display:flex;flex-direction:column;height:100%}
-.st-body>*{flex:none}
-/* 明细区：tab 切换「按天 / 按模型」，两屏共用一个滚动位 —— 两块同时摆出来的话每块只剩百来像素，都不够看 */
-.st-tabs{display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--border-light);margin-top:12px}
-.st-tab{padding:6px 2px;font-size:13px;color:var(--secondary);cursor:pointer;user-select:none;border-bottom:2px solid transparent;margin-bottom:-1px}
-.st-tab:hover{color:var(--text)}
-.st-tab.on{color:var(--text);font-weight:600;border-bottom-color:var(--primary)}
-.st-pane{flex:1 1 0;min-height:140px;display:flex;flex-direction:column}
-.st-pane>.st-table,.st-pane>.st-mlist{flex:1 1 0;min-height:0}
-.st-pane .st-note{margin:8px 0 0}
-/* 长说明收进 ⓘ 悬停浮层后的触发点（耗时口径、模型合并规则 —— 看一次就够的东西不占正文行数） */
-.st-info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;border:1px solid var(--placeholder);color:var(--secondary);font-size:11px;cursor:help;margin-left:3px;vertical-align:1px}
-.st-note{font-size:12.5px;color:var(--secondary);line-height:1.8;margin-bottom:12px}
-.st-note b{color:var(--text)}
-/* 顶部四格：输入 / 输出 / 缓存 / 合计。数字与色块都来自同一个系列色，文字本身仍用墨色（不拿系列色写字） */
-.st-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
-.st-tile{border:1px solid var(--border-light);border-radius:8px;background:var(--panel);padding:9px 12px;min-width:0}
-.st-tile .tl{font-size:12px;color:var(--secondary);display:flex;align-items:center;gap:6px}
-.st-tile .tv{font-size:19px;font-weight:700;color:var(--text);margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st-tile .ts{font-size:11.5px;color:var(--placeholder);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st-chip{width:9px;height:9px;border-radius:2px;flex:none;display:inline-block}
-/* 概况 + 切换钮**恒定一行**：宁可把概况收成省略号，也不让它被挤下去 ——
-   行数一变，下面整块（图表/图例/表格）跟着跳一行，那就是用户报的「闪烁」。 */
-.st-line{display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--secondary);margin-bottom:6px}
-.st-line .st-meta{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st-line .el-radio-group{flex:none}
-/* 悬停读数**自己一行、且恒定一行**。以前它跟概况、切换钮挤在同一条 flex-wrap 行里，
-   那条行只剩 305px，而读数按天要 289~445px —— 窄的那几天正好塞得下（1 行 = 24px），
-   宽的那几天塞不下（2 行 = 56px），鼠标划过柱子就在两档之间反复跳，图表跟着上下抖 32px。
-   现在高矮与内容无关（nowrap + 固定 height），有数据没数据都不动。
-   截断只是极端数字（十亿级 token）下的兜底，title 里仍是全文。 */
-.st-read{height:24px;line-height:24px;font-size:12.5px;color:var(--regular);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:10px}
-/* 图：柱底对齐基线，段与段之间留 2px 底色缝隙（分类色相邻时靠这个缝隙才分得开，不是装饰）。
-   图上**没有**滚轮缩放/拖动平移：区间一被随手滚掉，底下卡片/明细/模型的数字就全跟着跳 ——
-   区间只能由上方日期选择器改，图表永远画的就是所选区间 */
-.st-chart{display:flex;align-items:flex-end;gap:1px;height:132px;padding-top:8px;border-bottom:1px solid var(--border);position:relative}
-/* 柱子**不铺满**：flex-grow=0 + 48px 基准，所以「今天」只有一根时它就是 48px 宽的一根，
-   而不是拉成一整条 811px 的色块（那看着不像图表、像背景）。柱子多到装不下时 shrink 接管，自动回到等分。 */
-.st-bar{flex:0 1 48px;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:default}
-.st-bar.on{background:#f2f6ff}
-.st-seg{width:100%;flex:none;border-radius:0}
-/* 有值的段至少留 3px：含缓存那一档里「输入/输出」只有合计的 2~3%，不给下限就整段看不见了 */
-.st-seg.hit{min-height:3px}
-.st-seg.sep{border-top:2px solid var(--card)}
-.st-seg.top{border-radius:4px 4px 0 0}
-/* 标签行与柱子行**同一套 flex 规则**（同样的 gap 与 48px 基准），才会逐格对齐。
-   标签**不能** overflow:hidden：抽稀后相邻标签隔着 20 多格，放开也不会撞，而裁掉就会变成「09/1」这种残字。 */
-.st-x{display:flex;gap:1px;margin-top:5px;font-size:11px;color:var(--placeholder)}
-.st-x span{flex:0 1 48px;min-width:0;text-align:center;white-space:nowrap}
-.st-legend{display:flex;gap:14px;align-items:center;font-size:12px;color:var(--secondary);margin:10px 0 4px}
-.st-legend .li{display:flex;align-items:center;gap:5px}
-.st-table{overflow-y:auto;border:1px solid var(--border-light);border-radius:8px;margin-top:8px}
-.st-table table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
-.st-table th{position:sticky;top:0;background:var(--panel);color:var(--secondary);font-weight:500;text-align:right;padding:7px 10px;border-bottom:1px solid var(--border-light);white-space:nowrap}
-.st-table th:first-child,.st-table td:first-child{text-align:left}
-.st-table td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--border-light);color:var(--regular);white-space:nowrap}
-.st-table tr:last-child td{border-bottom:none}
-.st-table tr.zero td{color:var(--placeholder)}
-.st-warn{color:#c26a1b;cursor:help}
-
-/* 按模型：每行一根**横向**堆叠条，长度 = 该模型 token 占合计的比例（绝对占比，不是按最大值归一）——
-   这样「deepseek 一家占七成」这种事实直接看得出来。分段配色与上方按天图完全一致。 */
-.st-mlist{overflow-y:auto;border:1px solid var(--border-light);border-radius:8px;margin-top:6px}
-.st-mrow{display:flex;align-items:center;gap:10px;padding:5px 10px;font-size:12.5px;font-variant-numeric:tabular-nums}
-.st-mrow:nth-child(odd){background:var(--panel)}
-.st-mrow.none{color:var(--placeholder)}
-.st-mname{width:210px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
-.st-mname i{color:var(--placeholder);font-style:normal;font-size:11.5px}
-.st-mtrack{flex:1;min-width:0;height:12px;background:var(--border-light);border-radius:3px;display:flex;overflow:hidden}
-.st-mseg{height:100%;flex:none;border-radius:0}
-/* 段间 2px 缝：只在与左边那段够宽时才挖，否则细段会被吃掉（同按天图的 .sep 规则，横向版） */
-.st-mseg.mgap{border-left:2px solid var(--card)}
-.st-mrow:nth-child(odd) .st-mseg.mgap{border-left-color:var(--panel)}
-.st-mnum{width:72px;flex:none;text-align:right;color:var(--text)}
-.st-mshare{width:58px;flex:none;text-align:right;color:var(--secondary)}
-.st-mcnt{width:64px;flex:none;text-align:right;color:var(--placeholder)}
-
-/* ===== R6 会话视图（view='sess'）=====
-   两栏各自滚动：外层 .main 保留它「唯一滚动容器」的身份给请求日志用（:111），会话这一份把 overflow
-   换成 hidden，滚动交给 .sv-list / .sv-cur —— 一个会话展开后可能有上千行事件，让详情把列表一起顶走，
-   等于每次都要重新找会话。 */
-.sv-main{display:flex;padding:0;overflow:hidden}
-.sv-side{width:320px;flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--border-light)}
-.sv-side-head{flex:none;padding:12px 12px 9px;border-bottom:1px solid var(--border-light);display:flex;flex-direction:column;gap:8px}
-.sv-side-row{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--placeholder)}
-.sv-side-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sv-sort{width:106px;flex:none}
-.sv-list{flex:1;min-height:0;overflow-y:auto;padding:8px 8px 24px}
-.sv-cur{flex:1;min-width:0;min-height:0;overflow-y:auto;padding:18px 20px 40px}
-/* 左栏里的空态：默认 .empty 是给整页宽的空态（56px 内边距 + 卡片边框），塞进 320px 的栏里太大 */
-.sv-empty{padding:26px 12px;border:none;background:transparent;font-size:12.5px}
-/* 列表项选中态沿用主色浅底（同 .card.sel / .st-bar.on），不另造一套高亮 */
-.sv-item{padding:7px 9px;border:1px solid transparent;border-radius:8px;margin-bottom:3px;cursor:pointer}
-.sv-item:hover{background:var(--panel)}
-.sv-item.on{background:#f2f6ff;border-color:var(--primary)}
-.sv-item-1{display:flex;align-items:center;gap:7px;min-width:0}
-/* key（uuid）可能很长：省略号是必需的，元素本身要 min-width:0 才让得出来 */
-.sv-item-t{font-size:13px;font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sv-item-2{font-size:11.5px;color:var(--placeholder);margin:2px 0 0 17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sv-item-3{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--secondary);margin:3px 0 0 17px;font-variant-numeric:tabular-nums}
-.sv-item-n{margin-left:auto;color:var(--placeholder)}
-.sv-item-4{margin:3px 0 0 17px}
-.sv-head{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.sv-title{font-size:17px;font-weight:700;color:var(--text);line-height:1.35;word-break:break-all}
-
-/* 概览条：定宽容器内**按真实时间比例**落点（同 .st-mtrack / .st-mseg 的「按比例分段 + 段间 2px 缝」，
-   见 :422-426），但位置由时间决定而不是等分 —— 轮与轮之间可能有真实的挂机空档，等分会把空档画成工作。
-   绝对定位在这里是必需的（而不是 flex 等分）：空档要真的是空的。 */
-.sv-ov{margin:12px 0 14px}
-.sv-ov-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--secondary);margin-bottom:5px}
-.sv-ov-h .li{display:inline-flex;align-items:center;gap:5px}
-.sv-ov-h .sv-hint{margin-left:auto;color:var(--placeholder)}
-.sv-chip{width:9px;height:9px;border-radius:2px;flex:none;display:inline-block}
-/* 指针跨两条轨：所以包一层 relative 容器，轨道保持 overflow:hidden 各自裁切 */
-.sv-ov-body{position:relative}
-.sv-mtrack{position:relative;height:12px;background:var(--border-light);border-radius:3px;overflow:hidden}
-.sv-mtrack+.sv-mtrack{margin-top:3px}
-.sv-mseg{position:absolute;top:0;bottom:0;border-radius:0}
-/* 段间 2px 缝：只在与左边那段够宽时才挖，否则细段会被整段吃掉（同 :424 的 .mgap 规则） */
-.sv-mseg.mgap{border-left:2px solid var(--card)}
-/* 前景轨的三类段。配色复用统计图那套**已验证**的分类色（等待=--s-out / 解码=--s-in / 工具=--s-cache），
-   不新造颜色：新颜色得重跑一遍 CVD 与对比度校验，而这三个是在浅色面上跑过的。 */
-.sv-mseg.wait{background:var(--s-out)}
-.sv-mseg.llm{background:var(--s-in)}
-.sv-mseg.tool{background:var(--s-cache)}
-.sv-mseg.tool.err{background:var(--red)}
-/* 0 宽空气换成一根斜纹记号：失败调用（ttft/dur 都是 0）、配不上的 result 都走这里 —— 只标位置，不编时长 */
-.sv-mseg.zero{background:repeating-linear-gradient(45deg,var(--placeholder) 0 2px,rgba(0,0,0,0) 2px 4px)}
-.sv-cur-line{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text);border-radius:1px;pointer-events:none}
-.sv-ov-x{display:flex;justify-content:space-between;font-size:11px;color:var(--placeholder);margin-top:3px;font-variant-numeric:tabular-nums}
-
-/* 逐轮用量图：横轴是**轮次序号**（等宽分列，真实时间轴归概览条管，两边不抢语义）。
-   柱子是纯 CSS 百分比（同统计图那套 :3019 的归一逻辑），折线用一张铺满的 SVG（preserveAspectRatio=none），
-   x 坐标按「第 i 列中心 = (i+0.5)/N」算 —— 与 flex 等分列严格对齐的前提是列本身等宽，所以列里不许有内容撑宽。 */
-.sv-chart{margin:12px 0 14px;border:1px solid var(--border-light);border-radius:8px;background:var(--card);padding:8px 10px 6px}
-.sv-chart-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--secondary);cursor:pointer;user-select:none}
-.sv-chart-h .li{display:inline-flex;align-items:center;gap:5px}
-.sv-chart-h .sv-hint{margin-left:auto;color:var(--placeholder)}
-.sv-chart-body{position:relative;display:flex;gap:2px;height:120px;margin-top:8px}
-.sv-col{position:relative;flex:1;min-width:0;cursor:pointer;border-radius:2px}
-.sv-col:hover{background:var(--border-light)}
-/* 柱体限宽居中：轮少时 flex 等分会把每列撑到几百像素宽，满宽柱子就是几大块纯色的布。
-   限宽只收窄**视觉**，点击热区仍是整列（.sv-col），折线 x 按列中心算也不受影响。 */
-.sv-bar{position:absolute;top:0;bottom:0;left:0;right:0;max-width:56px;margin:0 auto;display:flex;flex-direction:column;justify-content:flex-end}
-.sv-bar i{display:block;width:100%}
-.sv-bar i:first-child{border-radius:0 0 2px 2px}
-.sv-bar i:last-child{border-radius:2px 2px 0 0}
-.sv-bar i:only-child{border-radius:2px}
-/* 压缩标记（qoder）：红点落在该轮上下文占比的高度上，tooltip 带压缩前后 token */
-.sv-mark{position:absolute;left:50%;transform:translate(-50%,50%);width:7px;height:7px;border-radius:50%;background:var(--red);border:1px solid #fff;pointer-events:none}
-/* 折线铺满容器、坐标系 0~100：x 与 flex 列中心对齐（见 .sv-chart 注释），stroke 不随拉伸变粗 */
-.sv-line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
-.sv-chart-x{display:flex;gap:2px;margin-top:3px;font-size:10px;color:var(--placeholder);font-variant-numeric:tabular-nums}
-.sv-x-tick{flex:1;min-width:0;text-align:center;overflow:hidden;white-space:nowrap}
-
-/* 逐事件一行：时间列与标签列定宽（否则每行的内容起点会参差不齐），内容自适应省略 */
-.sv-evs{border:1px solid var(--border-light);border-radius:8px;background:var(--card);padding:4px 0}
-.sv-evs-h{font-size:11.5px;color:var(--secondary);margin:2px 0 4px}
-.sv-ev{display:flex;align-items:center;gap:8px;padding:2px 8px;font-size:12px;cursor:pointer}
-.sv-ev:hover{background:var(--panel)}
-.sv-ev.on{background:#f2f6ff;box-shadow:inset 0 0 0 1px var(--primary)}
-.sv-ev.err.on{background:#fdecec}
-.sv-ev-t{width:74px;flex:none;text-align:right;color:var(--placeholder);font-family:Consolas,Menlo,monospace;font-variant-numeric:tabular-nums}
-.sv-ev-k{width:58px;flex:none;color:var(--secondary);font-size:11px}
-.sv-ev-sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
-.sv-ev-ttft{flex:none;color:var(--secondary);font-size:11.5px;font-variant-numeric:tabular-nums}
-/* TTFT / decode 迷你条：两段长度按**该轮最长的一次调用**归一，所以同一轮内各次调用可比 */
-.sv-mini{width:90px;height:8px;flex:none;display:flex;background:var(--border-light);border-radius:3px;overflow:hidden}
-.sv-mini-w{height:100%;flex:none;background:var(--s-out)}
-.sv-mini-d{height:100%;flex:none;background:var(--s-in)}
-.sv-mini-z{width:7px;height:100%;flex:none;background:repeating-linear-gradient(45deg,var(--placeholder) 0 2px,rgba(0,0,0,0) 2px 4px)}
-/* 展开的入参/返回：左缩进对齐到内容列（时间列 74 + 标签列 58 + 两个 8px 间距 = 148） */
-.sv-ev-json{padding:2px 8px 6px 148px}
-</style>
+<link rel="stylesheet" href="/page/style.css">
 </head>
 <body>
 <div id="app" v-cloak>
   <el-config-provider :locale="zhCn">
-  <header class="topbar">
-    <div class="brand"><span class="logo">A</span>AgentActa</div>
-    <div class="top-right">
-      <!-- 唤出桌面悬浮卡片：卡片被 ✕ 关掉后壳可能还活着（被面板窗吊着），命令行之外给页面一个入口。
-           服务端 POST /api/client → runClient()（幂等）：壳在就聚焦/重建卡片，不在就拉起新壳。 -->
-      <el-button size="small" plain :loading="clientLaunching" title="打开桌面悬浮卡片（右上角常驻的小窗/水球）" @click="launchClient">悬浮卡片</el-button>
-      <el-dropdown trigger="click" placement="bottom-end" @command="setIdle">
-        <span class="live-tag idle" :class="{idleOn: idleExitMs > 0}" :title="'页面全关且没有新日志持续这么久后，服务自己退出（下次开会话会被 hook 自动拉起）。当前：' + idleText">
-          <span class="dot"></span>{{ idleText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
-        </span>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item v-for="o in idleOptions" :key="o.v" :command="o.v" :class="{picked: idleExitMs === o.v}">{{ o.label }}</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-      <el-dropdown trigger="click" placement="bottom-end" @command="setScan">
-        <span class="live-tag" :class="{on: live && !paused && !scanning, scan: live && scanning, paused: live && paused && !scanning}"
-          :title="scanning ? '正在扫描各 agent 的日志目录，扫完自动进入实时更新' : (paused ? '已暂停定时扫描，点此选择刷新频率' : '点此调整刷新频率')">
-          <span class="dot"></span>{{ liveText }}<el-icon class="caret"><arrow-down></arrow-down></el-icon>
-        </span>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item v-for="o in scanOptions" :key="o.v" :command="o.v" :class="{picked: scanMs === o.v}">{{ o.label }}</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-    </div>
-  </header>
+  <!-- R25 批 2：顶栏的模板在 page/topbar.js。这里把根那份状态原样递进去（live/scanning/scanMs/idle*
+       由 SSE 与 /api/settings 回写，归组件持有就会有两份真相），三个命令回根的既有处理函数。 -->
+  <aa-topbar :client-launching="clientLaunching" @launch-client="launchClient"
+    :live="live" :paused="paused" :scanning="scanning" :live-text="liveText"
+    :scan-ms="scanMs" :scan-options="scanOptions" @set-scan="setScan"
+    :idle-exit-ms="idleExitMs" :idle-options="idleOptions" :idle-text="idleText" @set-idle="setIdle"></aa-topbar>
 
   <!-- 页面/服务版本不一致的红条（见 versionMismatch）。
        升级包之后旧的服务进程还在占端口时，**页面是新的、接口是旧的**：点「用量统计」请求 /api/daily 会 404，
@@ -617,940 +36,94 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
   </div>
 
   <div class="layout">
-    <aside class="side">
-      <div class="nav-label" style="padding-top:2px">菜单</div>
-      <!-- R6：这里变成两个真实视图（'log' | 'sess'），所以第一项不再是硬编码的 active。
-           「环境诊断」「上下文窗口」保持原样 —— 它们是弹层，不是视图。 -->
-      <div class="nav-item" :class="{active: view==='log'}" @click="switchView('log')">
-        <el-icon><Document></Document></el-icon>请求日志
-      </div>
-      <div class="nav-item" :class="{active: view==='sess'}" @click="switchView('sess')">
-        <el-icon><Files></Files></el-icon>按会话浏览
-      </div>
-      <div class="nav-item" @click="openDiagnose">
-        <el-icon><Monitor></Monitor></el-icon>环境诊断
-      </div>
-      <div class="nav-item" @click="openCtxWindows">
-        <el-icon><data-line></data-line></el-icon>上下文窗口
-        <!-- 徽章 = 日志里出现过、这张表里却查不到窗口的模型数。没有它，「少了点什么」就只是个感觉：
-             得点进去才知道是 2 个模型没填还是压根没有 claude 日志 -->
-        <span v-if="ctxUnfilled" class="cnt ctxw-cnt" :title="ctxUnfilled + ' 个模型没有窗口值，这些卡片只显示占用、不画进度条'">{{ ctxUnfilled }}</span>
-      </div>
-      <div class="nav-label agent-label">Agent
-        <el-icon class="add-btn" title="添加 agent" @click="openAdd"><Plus></Plus></el-icon>
-      </div>
-      <div class="nav-item" :class="{active: fAgent===''}" @click="pickAgent('')">
-        <span class="adot" style="background:#a8abb2"></span><span class="agent-name">全部</span><span class="cnt">{{ all.length }}</span>
-      </div>
-      <div v-for="name in sideAgents" :key="name" class="nav-item" :class="{active: fAgent===name, off: isDisabled(name) || isIconOnly(name)}" @click="pickAgent(name)" :title="pathTip(name)">
-        <img v-if="agentIcon(name)" class="adot-img" :class="{dim: isIconOnly(name)}" :src="agentIcon(name)">
-        <span v-else class="adot" :style="{background: agentColor(name)}"></span>
-        <span class="agent-name">{{ name }}</span>
-        <span v-if="isIconOnly(name)" class="icon-only-tag" title="该 agent 只有图标：暂无解析器，不会自动发现，点击无效。若已安装且想接入，请在 GitHub 提 issue 提供日志样本">仅图标</span>
-        <el-icon v-if="isMissing(name)" class="mini-warn" title="日志目录不存在，条目来自内存或手动配置"><Warning></Warning></el-icon>
-        <span class="cnt">{{ agents[name] || 0 }}</span>
-        <!-- Trae 的解密按钮（三态）：无密钥→「抓取解密密钥」/ 有密钥但读不动→「重抓密钥」/ 正常→菜单（重新抓取/清除密钥） -->
-        <el-dropdown v-if="isTraeKeyAgent(name)" trigger="click" placement="bottom-end" @command="traeCommandUI" :disabled="traeBusy===name" :hide-on-click="false">
-          <el-icon class="dec-btn" :class="{busy: traeBusy===name}" title="解密 Trae 的 SQLCipher 库：没 key 就抓取、有 key 但读不动就重抓、都正常就显示菜单">
-            <Key></Key>
-          </el-icon>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="trae-retry" :disabled="traeBusy===name">重新抓取密钥</el-dropdown-item>
-              <el-dropdown-item command="trae-clear" divided>清除密钥</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <el-switch class="sw" :model-value="!isDisabled(name)" :disabled="toggleLoading===name"
-          title="启用 / 禁用（禁用不移除配置，仅停止扫描并隐藏条目）" @click.stop @change="v => toggleAgentUI(name, v)"></el-switch>
-        <el-icon v-if="agentsMeta[name]" class="del-btn" title="移除该 agent（只删配置，不动本地日志文件）" @click.stop="removeAgentUI(name)"><Close></Close></el-icon>
-      </div>
-      <div class="side-foot">
-        <el-checkbox v-model="showNoLLM">显示非 LLM 轨迹</el-checkbox>
-      </div>
-    </aside>
+    <!-- R25 批 2：侧栏模板在 page/sidebar.js。渲染用的状态一律还是根的那一份（筛选喂 snapUrl、
+         深链也在根），组件只发命令。noLlm 的回写：模板写 kebab 的 @update:no-llm（编译出 onUpdate:noLlm），
+         组件发 $emit('update:no-llm') —— Vue 的 emit 在精确名之外还会按 camelize 兜底找监听器，两边对得上
+         （已在真浏览器里双向量过：点勾选改根状态、改根状态变勾选）。 -->
+    <aa-sidebar :view="view" @switch-view="switchView"
+      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-add="openAdd"
+      :f-agent="fAgent" :all-count="all.length" @pick-agent="pickAgent"
+      :side-agents="sideAgents" :agents="agents" :agents-meta="agentsMeta"
+      :is-disabled="isDisabled" :is-icon-only="isIconOnly" :is-missing="isMissing" :path-tip="pathTip"
+      :trae-busy="traeBusy" :is-trae-key-agent="isTraeKeyAgent" @trae-command="traeCommandUI"
+      :toggle-loading="toggleLoading" @toggle-agent="toggleAgentUI" @remove-agent="removeAgentUI"
+      :no-llm="showNoLLM" @update:no-llm="showNoLLM = $event"></aa-sidebar>
 
     <div class="main-outer">
-    <!-- 必须 v-show 不能 v-if：.main 是**唯一**的滚动容器（:111），销毁重建会丢滚动位置和已展开的详情。
-         会话视图那一份是 v-if —— 它自己两栏内部滚动，不共享这个滚动位置。 -->
-    <main class="main" ref="mainScroll" v-show="view === 'log'" @scroll.passive="onMainScroll">
-      <div class="page-head">
-        <div>
-          <h1>请求日志</h1>
-          <div class="statline">共 {{ all.length }} 条 · 匹配 {{ filtered.length }} 条<span v-if="capped" style="color:#c26a1b"> · 仅保留最近 5000 条</span><!-- R5：失败聚合入口，点击直接筛出失败条目 --><span v-if="failCount" class="fail-link" @click="fStatus = fStatus==='error' ? '' : 'error'; updateHash()"> · <b>{{ fStatus==='error' ? '退出失败筛选' : '失败 ' + failCount + ' 条' }}</b></span></div>
-        </div>
-        <div class="filters">
-          <!-- 搜索是**客户端**过滤，只作用于已拉回来的窗口条目（见 filtered 注释）：
-               不在提示里说清楚，用户拿标题行的总条数对照「匹配 0 条」会以为搜索坏了 -->
-          <el-input v-model="fSearch" :placeholder="'仅搜索当前 ' + all.length + ' 条：内容 / 会话 / 模型…'" clearable :prefix-icon="Search"></el-input>
-          <!-- R10 agent 多选：只在侧栏处于「全部」（fAgent 为空）时显示且有效 ——
-               点了具体 agent 后隐藏，避免「侧栏单选 + 多选」两个筛选打架。空 = 全部，勾 N 个 = 合集 -->
-          <el-select v-show="!fAgent" v-model="fAgents" multiple collapse-tags collapse-tags-tooltip
-            placeholder="全部 agent（可多选）" clearable filterable class="multi-sel"
-            title="agent 多选：仅侧栏为「全部」时生效；空 = 全部" @change="pickAgentsMulti">
-            <el-option v-for="n in sideAgents.filter(x => !isIconOnly(x))" :key="n" :label="n" :value="n"></el-option>
-          </el-select>
-          <!-- R10 项目多选：暂时隐藏（2026-09-17 用户拍板：项目筛选整体不用）。逻辑与深链保留，恢复只需解开这段注释
-          <el-select v-model="fProjects" multiple collapse-tags collapse-tags-tooltip
-            placeholder="全部项目（可多选）" clearable filterable class="multi-sel"
-            title="项目多选：空 = 全部" @change="pickProjectsMulti">
-            <el-option v-for="p in projectList" :key="p.key" :value="p.key" :title="p.names.join('\n')"
-              :label="p.names.length > 1 ? p.label + '（' + p.names.length + ' 种写法）' : p.label"></el-option>
-          </el-select>
-          -->
-          <!-- 项目单选下拉暂时隐藏（2026-09-17 用户拍板）：多选一个就够，单选场景 = 只勾一个。
-               fProject 及其 pickProject / 深链逻辑全部保留未动，恢复只需解开这段注释
-          <el-select v-model="fProject" placeholder="全部项目" clearable filterable @change="pickProject">
-            <el-option v-for="p in projectList" :key="p.key" :value="p.key" :title="p.names.join('\n')"
-              :label="p.names.length > 1 ? p.label + '（' + p.names.length + ' 种写法）' : p.label"></el-option>
-          </el-select>
-          -->
-          <!-- R22 时间范围：与用量统计同款的**具体日期区间**（YYYY-MM-DD，本地自然日），默认最近 2 天；
-               清空 = 全部时间。仍走服务端收窄（显式 from/to，复用 customBounds，挂过午夜不漂移）。
-               符号快捷档（today/7d/30d）从 UI 撤下；旧深链 `range=` 链接在 restoreFromHash 里换算成日期区间 -->
-          <el-date-picker v-model="fDates" type="daterange" class="rng-picker" value-format="YYYY-MM-DD"
-            range-separator="至" start-placeholder="开始" end-placeholder="结束" clearable
-            title="具体日期范围（默认最近 2 天）；清空 = 全部时间，与用量统计同一套自然日口径"
-            @change="pickRange"></el-date-picker>
-          <el-select v-model="fStatus" placeholder="全部状态" clearable class="slim" @change="updateHash">
-            <el-option label="成功" value="ok"></el-option>
-            <el-option label="出错" value="error"></el-option>
-          </el-select>
-          <el-select v-model="fLimit" class="slim" @change="loadSnapshot">
-            <el-option label="50 条/页" :value="50"></el-option>
-            <el-option label="100 条/页" :value="100"></el-option>
-            <el-option label="200 条/页" :value="200"></el-option>
-            <el-option label="500 条/页" :value="500"></el-option>
-          </el-select>
-          <el-button circle :icon="TrendCharts" title="用量统计（按天聚合，跟随当前筛选）" @click="openStats"></el-button>
-          <el-button circle :icon="Download" title="导出当前筛选结果（JSON）" @click="exportJSON"></el-button>
-          <el-button circle :icon="Refresh" title="刷新" @click="refresh"></el-button>
-        </div>
-      </div>
+    <!-- R25 批 4：请求日志视图的挂载点（模板在 page/log-view.js + page/log-card.js，状态与请求全部留在根）。
+         不变式留在这儿：.main 是**唯一**的滚动容器，所以这一份必须 v-show 不能 v-if —— 销毁重建会丢滚动位置
+         和已展开的详情；会话视图那一份是 v-if，它自己两栏内滚，不共享这个位置。
+         滚动三件套（mainScroll / showTop 与那两个函数）是本批唯一搬进组件的状态，它们在组件内部自洽：
+         根里的 locateEntry 与 collapseCard 都按 id / closest('.card') 拿元素，不经过这个 ref。
+         其余一个都不搬 —— 筛选喂 snapUrl 与深链，详情缓存与折叠开关要跨视图切换留着。
+         props 面宽是 R25 评审时接受下的代价（见 sess-view 挂载点上面那段与 R25 条目）。 -->
+    <aa-log-view :active="view === 'log'"
+      :booting="booting" :scanning="scanning" :all="all" :filtered="filtered" :visible="visible"
+      :capped="capped" :fail-count="failCount" :range-total="rangeTotal"
+      :f-search="fSearch" @update:f-search="fSearch = $event"
+      :f-agents="fAgents" @update:f-agents="fAgents = $event" @agents-multi="pickAgentsMulti"
+      :f-agent="fAgent" :side-agents="sideAgents" :is-icon-only="isIconOnly"
+      :f-projects="fProjects" :f-project="fProject" :project-list="projectList"
+      :pick-project="pickProject" :pick-projects-multi="pickProjectsMulti"
+      :f-dates="fDates" @update:f-dates="fDates = $event" @range-change="pickRange"
+      :f-status="fStatus" @update:f-status="fStatus = $event" @status-change="updateHash"
+      :f-limit="fLimit" @update:f-limit="fLimit = $event" @limit-change="loadSnapshot"
+      @fail-toggle="fStatus = fStatus==='error' ? '' : 'error'; updateHash()"
+      :shown="shown" @load-more="shown += STEP"
+      :expanded-id="expandedId" :secs="secs" :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
+      :card-memo="cardMemo" :detail-of="detailOf" :title-of="titleOf" :is-live="isLive"
+      :search-icon="Search" :trend-icon="TrendCharts" :download-icon="Download" :refresh-icon="Refresh"
+      @open-stats="openStats" @export-json="exportJSON" @refresh="refresh"
+      @toggle="toggle" @open-session="openSession" @collapse="collapseCard" @load-full="loadFull"
+      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut" @toggle-sec="toggleSec" @reload-detail="reloadDetail"></aa-log-view>
 
-      <!-- 首份快照还没回来 → 骨架屏。形状照抄真卡片（顶行 + 三格指标 + 脚注），一眼看出是「在加载」而不是「没有」 -->
-      <div v-if="booting" class="sk-list">
-        <div v-for="n in 4" :key="n" class="sk-card">
-          <div class="sk-top">
-            <div class="sk-av"></div>
-            <div class="sk-body">
-              <div class="sk-line l1"></div>
-              <div class="sk-line l2"></div>
-            </div>
-          </div>
-          <div class="sk-metrics">
-            <div class="sk-box"></div>
-            <div class="sk-box"></div>
-            <div class="sk-box"></div>
-          </div>
-          <div class="sk-foot"><div class="sk-line l3"></div></div>
-        </div>
-      </div>
-      <div v-else-if="!visible.length" class="empty">
-        <!-- 扫描中优先：冷启动时列表本来就是空的，写「暂无匹配」会被读成「没数据/坏了」 -->
-        <template v-if="scanning">正在扫描…（{{ scanning.done }}/{{ scanning.total }}）</template>
-        <!-- 搜索无果且范围里有未进窗口的历史条目时，必须说明「为什么搜不到」，否则用户以为没有这条日志 -->
-        <template v-else-if="fSearch && !filtered.length && rangeTotal > all.length">当前 {{ all.length }} 条中无匹配；该范围内共 {{ rangeTotal }} 条，历史条目未参与搜索，请调大「条/页」后重试</template>
-        <template v-else>暂无匹配的请求记录</template>
-      </div>
-
-      <!-- v-memo：展开/收起一张卡时 expandedId 一变，整棵 vnode 子树都会重建 —— 没有 memo 的话
-           200 张卡（含 ~2000 个 el-tooltip/el-icon 实例）全部重新 diff，实测主线程 65~150ms。
-           memo 依赖见 cardMemo：收起的卡只看条目本体和 live 标志，展开的卡把详情相关状态全列上。 -->
-      <div v-for="e in visible" :key="e.id" v-memo="cardMemo(e)" :id="'card-' + e.id" class="card" :class="{sel: expandedId===e.id, failed: e.status!=='ok'}" @click="toggle(e.id)">
-        <div class="card-top">
-          <img v-if="iconOf(e)" class="avatar-img" :src="iconOf(e)">
-          <span v-else class="avatar" :style="{background: agentColor(e.agent)}">{{ agentLetter(e.agent) }}</span>
-          <div class="title-block">
-            <div class="title-line">
-              <b>{{ titleOf(e) }}</b>
-              <span class="mini-tag">{{ e.agent }}</span>
-              <span v-if="e.nollm" class="mini-tag" style="color:var(--placeholder)">非 LLM</span>
-            </div>
-            <div class="sub-line">{{ e.preview || '(无文本预览)' }}</div>
-          </div>
-          <div class="tags-right">
-            <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>
-            <span v-if="e.aborted" class="tag tag-plain">已打断</span>
-            <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
-          </div>
-        </div>
-
-        <div class="metrics">
-          <div class="m-group">
-            <div class="m-label">{{ isQoder(e) ? '积分' : 'Token' }}
-              <el-tooltip placement="top" effect="dark" :show-after="200">
-                <template #content>
-                  <div class="tok-tip">
-                    <template v-if="isQoder(e)">
-                      <div class="tr"><span>本轮积分</span><span>{{ fmtCredits(e.credits) }}</span></div>
-                      <div class="tr" v-if="e.compacts"><span>压缩次数</span><span>{{ e.compacts }}</span></div>
-                      <div class="tr" v-if="e.compPre"><span>压缩前 token</span><span>{{ (e.compPre||0).toLocaleString() }}</span></div>
-                      <div class="tr" v-if="e.compPost"><span>压缩后 token</span><span>{{ (e.compPost||0).toLocaleString() }}</span></div>
-                      <div class="sep"></div>
-                      <div class="tr"><span>说明</span><span>qoder 按积分计费，不暴露 token</span></div>
-                    </template>
-                    <template v-else>
-                      <div class="tr"><span>输入</span><span>{{ (e.tin||0).toLocaleString() }}</span></div>
-                      <div class="tr"><span>输出</span><span>{{ (e.tout||0).toLocaleString() }}</span></div>
-                      <div class="tr"><span>缓存命中</span><span>{{ (e.tcache||0).toLocaleString() }}</span></div>
-                      <div class="sep"></div>
-                      <div class="tr"><span>合计</span><span>{{ (e.total||0).toLocaleString() }}</span></div>
-                    </template>
-                  </div>
-                </template>
-                <!-- in-DOM 模板：多词组件必须写 kebab-case，浏览器会把 <QuestionFilled> 降成
-                   <questionfilled>，Vue 只能还原到 Questionfilled，匹配不到 QuestionFilled -->
-                <el-icon class="tok-q"><question-filled></question-filled></el-icon>
-              </el-tooltip>
-            </div>
-            <div class="m-vals">
-              <template v-if="isQoder(e)">
-                <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtCredits(e.credits) }} <small>积分</small></span>
-                <span v-if="e.compacts" class="m-val"><el-icon><Refresh></Refresh></el-icon>{{ e.compacts }} <small>压缩</small></span>
-              </template>
-              <template v-else>
-                <span class="m-val"><el-icon><Top></Top></el-icon>{{ fmtN(e.tin) }}</span>
-                <span class="m-val"><el-icon><Bottom></Bottom></el-icon>{{ fmtN(e.tout) }}</span>
-                <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtN(e.total) }}</span>
-                <span class="m-val"><el-icon><Files></Files></el-icon>{{ fmtN(e.tcache) }}</span>
-              </template>
-            </div>
-          </div>
-          <div class="m-group">
-            <div class="m-label">上下文</div>
-            <div class="m-vals">
-              <!-- qoder：token 恒为 0 没有占用可显，改显最后一次调用的 context_usage_ratio（进度条分母=1） -->
-              <template v-if="isQoder(e)">
-                <span class="m-val">{{ fmtPct(e.ctxRatio) }}</span>
-                <span class="m-val"><span class="ctx-track"><i :style="{width: Math.min(100, e.ctxRatio<=1 ? e.ctxRatio*100 : e.ctxRatio)+'%'}"></i></span></span>
-                <span v-if="e.compPre" class="m-val" style="color:var(--placeholder);font-weight:400"><small>{{ fmtN(e.compPre) }} → {{ fmtN(e.compPost) }}</small></span>
-              </template>
-              <!-- ctxUsed 有值就先把占用显示出来 —— ctx（窗口**容量**）拿不到时这就是全部信息。
-                   容量只对 claude 缺（转录里没有这个字段，靠模型名查表，见服务端 CTX_WINDOWS），
-                   查不到就只显示占用、不画条：宁可少一根条，也不要用一个假分母凑出一根像真的的条。 -->
-              <template v-else-if="e.ctxUsed != null || e.ctx">
-                <span class="m-val">{{ fmtN(ctxUsed(e)) }} <small v-if="e.ctx">/ {{ fmtN(e.ctx) }}</small></span>
-                <span v-if="e.ctx" class="m-val"><span class="ctx-track"><i :style="{width: ctxPct(e)+'%'}"></i></span> {{ ctxPct(e) }}%</span>
-              </template>
-              <span v-else class="m-val" style="color:var(--placeholder);font-weight:400">—</span>
-            </div>
-          </div>
-          <div class="m-group">
-            <div class="m-label">调用
-              <!-- 具体工具与次数收成问号悬浮层，图标位置对齐 Token 的问号（挂在栏目标签旁） -->
-              <el-tooltip v-if="toolList(e).length" placement="top" effect="dark" :show-after="200">
-                <template #content>
-                  <div class="tok-tip">
-                    <div class="tr" v-for="t in toolList(e)" :key="t[0]"><span class="tn">{{ t[0] }}</span><span>×{{ t[1] }}</span></div>
-                  </div>
-                </template>
-                <el-icon class="tok-q"><question-filled></question-filled></el-icon>
-              </el-tooltip>
-            </div>
-            <div class="m-vals">
-              <span v-if="e.calls != null" class="m-val"><el-icon><Lightning></Lightning></el-icon>{{ e.calls }} <small>次 LLM</small></span>
-              <span class="m-val"><el-icon><set-up></set-up></el-icon>{{ e.tools }} <small>工具</small></span>
-              <span v-if="e.rounds != null" class="m-val"><el-icon><Timer></Timer></el-icon>{{ e.rounds }} <small>轮</small></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="card-foot">
-          <span>{{ fmtTime(e.time) }}</span>
-          <!-- R6：session 可点击 → 会话时间线弹层（stop 防止触发卡片展开） -->
-          <span class="r"><span class="sess-link" title="查看该会话完整时间线" @click.stop="openSession(e.session, e.agent, e.project)">{{ e.project }} · {{ e.session || '(无会话)' }}</span></span>
-        </div>
-
-        <div v-if="expandedId===e.id" class="detail" @click.stop>
-          <template v-if="detailOf(e.id)">
-            <h4>用户输入 <span class="copy-btn" title="复制原文" @click="copyRaw($event, detailOf(e.id).user)">复制</span></h4>
-            <pre>{{ detailOf(e.id).user || '(空)' }}</pre>
-            <!-- R5：失败轮单独列「失败原因」块——取 assistant 里的错误文本（isApiErrorMessage / error 事件的正文都落在 assistant），没有就提示看正文 -->
-            <template v-if="e.status !== 'ok'">
-              <h4>失败原因</h4>
-              <pre class="fail-block">{{ detailOf(e.id).assistant || '（本轮未捕获到独立错误文本，请查看下方 AI 输出 / 工具调用中的 ✗ 标记）' }}</pre>
-            </template>
-            <template v-if="detailOf(e.id).assistant">
-              <h4>AI 输出 <span class="copy-btn" title="复制原文（非渲染后文本）" @click="copyRaw($event, detailOf(e.id).assistant)">复制</span></h4>
-              <!-- _assistantMd 是 prepDetail 在详情入库时算好缓存的：模板里直接调 renderMd 的话，
-                   卡片每次重渲染（点折叠、来 SSE）都会把几十 KB 的正则渲染重跑一遍 -->
-              <div class="md-body" v-html="detailOf(e.id)._assistantMd"></div>
-            </template>
-            <template v-if="detailOf(e.id).spans && detailOf(e.id).spans.length">
-              <h4>执行链路（{{ detailOf(e.id).spans.length }} 个 span）</h4>
-              <div class="span-list">
-                <div v-for="(sp, i) in secs.spans.items" :key="i" class="span-row" :style="{paddingLeft: (14 + sp.depth*18) + 'px'}">
-                  <span class="sn">{{ sp.name }}</span>
-                  <span v-if="sp.type" class="st">{{ sp.type }}</span>
-                  <span v-if="sp.error" class="serr">✗ {{ sp.error }}</span>
-                  <span class="sd">{{ fmtDur(sp.dur) }}</span>
-                </div>
-              </div>
-              <div v-if="secs.spans.more" class="more-btn sec-toggle" @click="toggleSec('spans')">{{ secs.spans.open ? '收起' : '展开全部 ' + detailOf(e.id).spans.length + ' 个 span（还有 ' + secs.spans.rest + ' 个）' }}</div>
-            </template>
-            <!-- 卡片写着「N 次 LLM」但一条明细都没拿到（datalog 默认关，或这轮没落盘）时，把原因说出来 -->
-            <template v-if="detailOf(e.id).calls && detailOf(e.id).calls.length">
-              <h4>LLM 调用明细（{{ detailOf(e.id).calls.length }} 次）</h4>
-              <div class="call-list">
-                <div v-for="(c, i) in secs.calls.items" :key="i" class="call-item">
-                  <div class="call-row">
-                    <!-- 圆点 = 这次调用有正文，点得开；没有的多半是「只发起了工具调用」 -->
-                    <span class="ci"><i v-if="c.text" class="call-dot" title="这次调用有正文，可点开"></i>#{{ i + 1 }}</span>
-                    <span class="cm">{{ c.model || 'generation' }}</span>
-                    <!-- 这次调用发起了哪些工具 —— 上面那行数字说明不了「它干了什么」，这个能 -->
-                    <span v-if="c.tools && c.tools.length" class="call-tools" :title="'这次调用发起了：' + toolText(c.tools, 99)">{{ toolText(c.tools) }}</span>
-                    <span v-if="c.error" class="cerr">✗ {{ c.error }}</span>
-                    <span class="cd">{{ fmtDur(c.dur) }}</span>
-                    <span v-if="c.tin != null && c.model" class="ct">↑{{ fmtN(c.tin) }} · ↓{{ fmtN(c.tout) }}<template v-if="c.tcache"> · 缓存 {{ fmtN(c.tcache) }}</template></span>
-                  </div>
-                  <!-- 这次调用自己产出的正文（而不是整轮拼起来的那坨）。默认收起：一轮几十次调用时
-                       全铺开就是十几屏。有的行没有正文 —— 那多半是纯工具调用那几次，本来就没说话。 -->
-                  <template v-if="c.text">
-                    <div class="tool-sec-h call-out-h" @click="toggleCallOut(e.id, i)">{{ callOpen.has(e.id + ':' + i) ? '▾ 本次输出' : '▸ 本次输出' }}</div>
-                    <pre v-show="callOpen.has(e.id + ':' + i)" class="call-out">{{ c.text }}</pre>
-                    <span v-if="c.textTrunc && !fullIds.has(e.id)" class="more-btn" @click="loadFull(e.id)">本次输出已截断，查看完整内容</span>
-                  </template>
-                </div>
-              </div>
-              <div v-if="secs.calls.more" class="more-btn sec-toggle" @click="toggleSec('calls')">{{ secs.calls.open ? '收起' : '展开全部 ' + detailOf(e.id).calls.length + ' 次（还有 ' + secs.calls.rest + ' 次）' }}</div>
-            </template>
-            <div v-else-if="detailOf(e.id).callsNote" class="calls-note">{{ detailOf(e.id).callsNote }}</div>
-            <template v-if="detailOf(e.id).tools && detailOf(e.id).tools.length">
-              <h4>工具调用（{{ detailOf(e.id).tools.length }}）</h4>
-              <div v-for="(t, i) in secs.tools.items" :key="i" class="tool-item">
-                <div class="tool-head">
-                  <span class="tname">{{ t.name }}</span>
-                  <span v-if="t.error" class="terr">✗ {{ t.error }}</span>
-                  <span v-if="t.dur!=null" class="tdur">{{ fmtDur(t.dur) }}</span>
-                  <span class="tool-copy" @click="copyRaw($event, (t.input || '') + (t.output ? '\n' + t.output : ''))">复制</span>
-                </div>
-                <!-- 入参/返回：_inPretty/_outPretty 是 prepDetail 缓存的 prettyJson 结果（缓存缺失时回退现算）；
-                     折叠开关独立记录（toolJsonFold） -->
-                <template v-if="t.input">
-                  <div class="tool-sec-h" @click="toggleJsonFold(e.id, i, 'in')">{{ toolJsonFold.has(e.id + ':' + i + ':in') ? '▸ 入参' : '▾ 入参' }}</div>
-                  <pre v-show="!toolJsonFold.has(e.id + ':' + i + ':in')">{{ t._inPretty || prettyJson(t.input) }}</pre>
-                </template>
-                <span v-if="t.inputTrunc" class="more-btn" @click="loadFull(e.id)">输入已截断，查看完整内容</span>
-                <template v-if="t.output">
-                  <div class="tool-sec-h" @click="toggleJsonFold(e.id, i, 'out')">{{ toolJsonFold.has(e.id + ':' + i + ':out') ? '▸ 返回' : '▾ 返回' }}</div>
-                  <pre v-show="!toolJsonFold.has(e.id + ':' + i + ':out')">{{ t._outPretty || prettyJson(t.output) }}</pre>
-                </template>
-                <span v-if="t.outputTrunc" class="more-btn" @click="loadFull(e.id)">输出已截断，查看完整内容</span>
-              </div>
-              <div v-if="secs.tools.more" class="more-btn sec-toggle" @click="toggleSec('tools')">{{ secs.tools.open ? '收起' : '展开全部 ' + detailOf(e.id).tools.length + ' 个（还有 ' + secs.tools.rest + ' 个）' }}</div>
-            </template>
-            <!-- 非文本 part（zcode 的状态事件 / 推理锚点 / 未知类型）：未知类型不静默丢弃，保留结构化 JSON -->
-            <template v-if="detailOf(e.id).others && detailOf(e.id).others.length">
-              <h4>其他事件（{{ detailOf(e.id).others.length }}）</h4>
-              <div v-for="(o, oi) in detailOf(e.id).others" :key="oi">
-                <div class="other-item"><span class="ot">{{ o.type }}</span><span class="od">{{ o.t ? fmtTime(o.t) : '' }}</span></div>
-                <pre v-if="o.json" class="other-json">{{ o.json }}</pre>
-              </div>
-            </template>
-            <div v-if="isLive(e.id)" class="more-btn" @click="reloadDetail(e.id)">该 agent 最新一轮 · 详情会随新日志自动刷新，也可点此手动重取</div>
-            <!-- 整张卡片的「收起」。做成吸底（.detail-foot），详情十几屏高时也随时点得到 ——
-                 按钮只放在末尾的话，想中途退出就得先一路滑到底，那等于没有 -->
-            <div class="detail-foot">
-              <el-button size="small" @click="collapseCard(e.id, $event)">收起</el-button>
-            </div>
-          </template>
-          <el-skeleton v-else :rows="3" animated></el-skeleton>
-        </div>
-      </div>
-
-      <el-button v-if="shown < filtered.length" id="loadmore" plain @click="shown += STEP">
-        加载更多（还有 {{ filtered.length - shown }} 条）
-      </el-button>
-    </main>
-
-    <!-- R21 回到顶部悬浮按钮：fixed 右下角，滚动超过一屏才出现（见 onMainScroll）；
-         展开详情时上移让开吸底的「收起」（.detail-foot，sticky bottom:0），窄窗口也不遮挡 -->
-    <button v-show="showTop && view === 'log'" class="back-top" :class="{shift: expandedId !== null}" title="回到顶部" @click="scrollMainTop">
-      <el-icon><Top></Top></el-icon>
-    </button>
-
-    <!-- R6 会话视图：左栏会话列表 + 右栏逐轮轨迹。两栏各自滚动（.sv-main 把 .main 的 overflow 换成
-         hidden，滚动交给 .sv-list / .sv-cur）—— 一个会话展开后可能有上千行事件，
-         让详情把列表一起顶走，等于每次都要重新找会话。 -->
-    <main class="main sv-main" v-if="view === 'sess'">
-      <aside class="sv-side">
-        <div class="sv-side-head">
-          <el-input v-model="sessSearch" size="small" clearable placeholder="搜索会话 / 项目 / 模型…" :prefix-icon="Search"></el-input>
-          <div class="sv-side-row">
-            <span class="sv-side-n" title="列表跟随左侧的 agent / 项目 / 时间范围收窄（服务端 /api/sessions 与 /api/daily 同口径）">{{ sessListFiltered.length }} / {{ sessList.length }} 个会话<template v-if="sessListCapped"> · 只取最近 500 个</template></span>
-            <el-select v-model="sessSort" size="small" class="sv-sort" title="排序（客户端排，不重新请求）">
-              <el-option label="最近活跃" value="to"></el-option>
-              <el-option label="最早开始" value="from"></el-option>
-              <el-option label="轮数最多" value="turns"></el-option>
-              <el-option label="耗时最长" value="dur"></el-option>
-              <el-option label="token 最多" value="total"></el-option>
-            </el-select>
-          </div>
-          <el-alert v-if="sessListError" :title="sessListError" type="error" :closable="false" show-icon></el-alert>
-        </div>
-        <div class="sv-list" v-loading="sessListLoading">
-          <div v-if="!sessListLoading && !sessList.length" class="empty sv-empty">当前范围内没有带会话标识的条目</div>
-          <div v-else-if="!sessListFiltered.length" class="empty sv-empty">没有匹配的会话</div>
-          <div v-for="s in sessListFiltered" :key="s._sid" class="sv-item" :class="{on: sessPick && sessPick._sid === s._sid}" @click="pickSession(s)" :title="s.key">
-            <div class="sv-item-1">
-              <img v-if="agentIcon(s.agent)" class="adot-img" :src="agentIcon(s.agent)">
-              <span v-else class="adot" :style="{background: agentColor(s.agent)}"></span>
-              <span class="sv-item-t">{{ s.name || s.key }}</span>
-              <span v-if="s.status !== 'ok'" class="tag tag-err">有失败轮</span>
-            </div>
-            <div class="sv-item-2">{{ s.agent }} · {{ s.project || '—' }}</div>
-            <div class="sv-item-3">
-              <span>{{ s.turns }} 轮</span>
-              <span>{{ fmtN(s.total) }} tok</span>
-              <span>{{ fmtDurBig(s.dur) }}</span>
-              <span class="sv-item-n">{{ fmtAgo(s.to) }}</span>
-            </div>
-            <div v-if="!s.hasTimeline" class="sv-item-4">
-              <span class="mini-tag" title="该 agent 没有逐事件时间轴（缺的是「把逐事件留成一条流」，不是日志里没有时间戳），轮次退回 LLM 调用明细 + 工具调用两块渲染">无逐事件</span>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <section class="sv-cur">
-        <div v-if="sessCurLoading" v-loading="true" style="min-height:180px"></div>
-        <div v-else-if="!sessCur" class="empty sv-empty">从左边选一个会话，看它的逐轮轨迹</div>
-        <template v-else>
-          <div class="sv-head">
-            <div style="min-width:0">
-              <h1 class="sv-title">{{ (sessPick && sessPick.name) || sessCur.session || '(无标题会话)' }}</h1>
-              <div class="statline">{{ sessPick.agent }} · {{ sessPick.project || '—' }} · {{ sessCur.session }}</div>
-            </div>
-          </div>
-
-          <div class="sess-sum">
-            <span><b>{{ sessCur.count }}</b> 轮</span>
-            <span>↑{{ fmtN(sessCur.tin) }} · ↓{{ fmtN(sessCur.tout) }} · 缓存 {{ fmtN(sessCur.tcache) }}</span>
-            <span>累计 token <b>{{ fmtN(sumTok(sessCur)) }}</b></span>
-            <span>总耗时 <b>{{ fmtDurBig(sessCur.dur) }}</b></span>
-            <span>{{ fmtTime(sessFrom) }} ~ {{ fmtTime(sessTo) }}</span>
-            <span v-if="sessCur.models && sessCur.models.length" class="sess-models">{{ modelText(sessCur.models) }}</span>
-          </div>
-
-          <!-- 逐轮用量图：模式由**数据**决定（sessChart 的注释），不按 agent 名硬编码 ——
-               token 系画「缓存+输入+输出」堆叠柱 + 耗时折线；qoder 画积分柱 + 上下文占比线 + 压缩红点；
-               全 0（cursor 这类源头就没有用量）时 sessChart 为 null，整块不渲染（卡片上已有「无用量」说明，
-               画一排 0 没有意义）。横轴是轮次序号（等宽），真实时间轴在下面概览条里，两图各司其职。
-               点柱子 = 定位并展开那一轮，与概览条 sessOvClick 同一语义。 -->
-          <div v-if="sessChart" class="sv-chart">
-            <div class="sv-chart-h" @click="sessChartOpen = !sessChartOpen">
-              <span class="sess-arrow">{{ sessChartOpen ? '▾' : '▸' }}</span>
-              <span>逐轮用量</span>
-              <template v-if="sessChart.mode === 'token'">
-                <span class="li"><i class="sv-chip" style="background:var(--s-cache)"></i>缓存</span>
-                <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>输入</span>
-                <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>输出</span>
-                <span v-if="sessChart.linePts" class="li"><i class="sv-chip" style="background:var(--green)"></i>耗时</span>
-              </template>
-              <template v-else>
-                <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>积分</span>
-                <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>上下文占比</span>
-                <span class="li"><i class="sv-chip" style="background:var(--red)"></i>压缩</span>
-              </template>
-              <span class="sv-hint">点柱子定位到那一轮</span>
-            </div>
-            <template v-if="sessChartOpen">
-              <div class="sv-chart-body">
-                <div v-for="r in sessChart.rows" :key="r.id" class="sv-col" :title="r.tip" @click="sessChartGo(r.id)">
-                  <div class="sv-bar"><i v-for="(seg, si) in r.stack" :key="si" :style="{height: seg.h + '%', background: seg.c}"></i></div>
-                  <i v-if="r.mark" class="sv-mark" :style="{bottom: r.mark.y + '%'}"></i>
-                </div>
-                <svg v-if="sessChart.linePts" class="sv-line" viewBox="0 0 100 100" preserveAspectRatio="none">
-                  <polyline :points="sessChart.linePts" fill="none" :stroke="sessChart.lineColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-                </svg>
-              </div>
-              <div class="sv-chart-x">
-                <span v-for="(r, i) in sessChart.rows" :key="r.id" class="sv-x-tick">{{ i % sessChart.tickEvery === 0 ? '#' + (i + 1) : '' }}</span>
-              </div>
-            </template>
-          </div>
-
-          <!-- hasTimeline 是**服务端**算的（能力名单 EVENT_AGENTS，目前是 dsh / zcode / traedb / opencode），页面不硬编码 agent 名单。
-               sessHasEvents 是页面侧的自纠正：真加载到 events 就不显示这条告警（防名单漏更新）。
-               ⚠️ 措辞别写成「这个 agent 的日志没有逐事件时间戳」—— 那是错的：claude/codebuddy/gemini
-               的日志里有逐行时间戳，解析器也已经用它算出了每次调用的真实耗时（实测 15/15、5/5、1/1 都有非零 dur），
-               只是**算完没留成事件流**。缺的是「留成流」，不是「时间」。 -->
-          <el-alert v-if="sessPick && !sessPick.hasTimeline && !sessHasEvents" type="info" :closable="false" show-icon style="margin-bottom:12px"
-            title="这个 agent 没有逐事件时间轴"
-            description="逐事件流水目前只有 dsh / zcode / traedb（Trae 的 SQLCipher 库）/ opencode 的解析器做了保留（服务端 hasTimeline 字段）；该 agent 的轮次退回 LLM 调用明细 + 工具调用两块渲染。别的 agent 的日志也带逐行时间戳，只是解析时用来算完每次调用的耗时，没再留成一条事件流。"></el-alert>
-
-          <!-- 概览条：横轴 = sessSpan（[首轮起点, 末轮**结束**]，见 sessSpan 的注释），
-               宽度 = **真实时间占比**（pctOf），不给任何段画等宽。
-               背景轨 = 每一轮（所有轮都有真实 time/dur）；前景轨 = 只画**已经展开取过 events 的轮**，
-               llm 拆成「等待(ttft)」与「解码(dur)」两段，工具画 call→result 的真实区间。
-               **不做滚轮缩放 / 拖动**（:388 的既有决策：区间一被随手滚掉，下面的数字就全跟着跳），
-               交互只有「点击定位 + 高亮」。 -->
-          <div v-if="sessSpan && sessCur.entries.length" class="sv-ov">
-            <div class="sv-ov-h">
-              <span class="li"><i class="sv-chip" style="background:var(--placeholder)"></i>轮（真实起止）</span>
-              <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>TTFT 等待</span>
-              <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>解码</span>
-              <span class="li"><i class="sv-chip" style="background:var(--s-cache)"></i>工具（真实耗时）</span>
-              <span class="sv-hint">点一下落在最近的一轮并展开 · 前景轨只画已展开过的轮</span>
-            </div>
-            <div class="sv-ov-body" @click="sessOvClick">
-              <div class="sv-mtrack">
-                <i v-for="seg in sessOvTurns" :key="seg.id" class="sv-mseg" :class="{mgap: seg.mgap}"
-                  :style="{left: seg.left + '%', width: seg.width + '%', background: seg.err ? 'var(--red)' : 'var(--placeholder)'}"
-                  :title="seg.tip"></i>
-              </div>
-              <div class="sv-mtrack">
-                <i v-for="(seg, si) in sessOvEvents" :key="si" class="sv-mseg" :class="[seg.cls, {mgap: seg.mgap}]"
-                  :style="{left: seg.left + '%', width: seg.width + '%'}" :title="seg.tip"></i>
-              </div>
-              <i v-if="sessCursor != null" class="sv-cur-line" :style="{left: (sessCursor * 100) + '%'}"></i>
-            </div>
-            <div class="sv-ov-x">
-              <span>{{ fmtTime(sessFrom) }}</span>
-              <span class="sv-ov-mid">{{ fmtTime((sessFrom + sessTo) / 2) }}</span>
-              <span>{{ fmtTime(sessTo) }}</span>
-            </div>
-          </div>
-
-          <!-- 逐轮轨迹：默认全折叠，点开哪轮才拉哪轮（懒加载 + sessDetail 缓存，不重复请求） -->
-          <div v-for="(tk, i) in sessCur.entries" :key="tk.id" :id="'sv-turn-' + tk.id" class="sess-turn" :class="{err: tk.status !== 'ok'}">
-            <div class="sess-turn-head" @click="sessToggleTurn(tk)">
-              <span class="sn">#{{ i + 1 }}</span>
-              <span class="st-preview">{{ tk.preview || '(无文本预览)' }}</span>
-              <span v-if="sessEvIndex[tk.id]" class="mini-tag" :title="'该轮有 ' + sessEvIndex[tk.id].length + ' 条逐事件记录'">轨迹 {{ sessEvIndex[tk.id].length }}</span>
-              <span v-if="tk.status !== 'ok'" class="tag tag-err">ERR</span>
-              <span class="sd">{{ fmtN(sumTok(tk)) }}</span>
-              <span class="sd">{{ fmtDur(tk.dur) }}</span>
-              <span class="st-time">{{ fmtTime(tk.time) }}</span>
-              <span class="sess-arrow">{{ sessOpen.has(tk.id) ? '▾' : '▸' }}</span>
-            </div>
-            <div v-if="sessOpen.has(tk.id)" class="sess-turn-body" @click.stop>
-              <template v-if="sessDetail[tk.id]">
-                <!-- 有逐事件时间戳 → 轨迹。事件按真实时间顺序，但**不保证**严格成对
-                     （step 可能缺 end、result 可能配不上 call），所以每一行都自己撑住，不假设配对。 -->
-                <template v-if="sessEvRows[tk.id]">
-                  <div class="sv-evs-h">逐事件轨迹（{{ sessEvRows[tk.id].length }} 条 · 时间为相对本轮起点的偏移）</div>
-                  <div class="sv-evs">
-                    <template v-for="row in sessEvRows[tk.id]" :key="row.key">
-                      <div class="sv-ev" :class="['k-' + row.k, {on: sessHi === row.key, err: row.err}]" @click="sessEventClick(tk, row)">
-                        <span class="sv-ev-t">{{ row.rel }}</span>
-                        <span class="sv-ev-k">{{ row.label }}</span>
-                        <!-- llm：TTFT / decode 两段迷你条。两个都是 0（失败调用）时画斜纹占位 + 文案里的「?」，
-                             不画成 0 宽空气，也不编造时长。 -->
-                        <span v-if="row.k === 'llm'" class="sv-mini" :title="'等待 ' + (row.ev.ttft || 0) + 'ms + 解码 ' + (row.ev.dur || 0) + 'ms（按本轮最长的一次调用归一）'">
-                          <i v-if="row.bar.w" class="sv-mini-w" :style="{width: row.bar.w + '%'}"></i>
-                          <i v-if="row.bar.d" class="sv-mini-d" :style="{width: row.bar.d + '%'}"></i>
-                          <i v-if="row.zero" class="sv-mini-z"></i>
-                        </span>
-                        <span v-if="row.k === 'llm'" class="sv-ev-ttft">TTFT {{ row.ev.ttft ? row.ev.ttft + 'ms' : '?' }} │ decode {{ row.ev.dur ? row.ev.dur + 'ms' : '?' }}</span>
-                        <span class="sv-ev-sub">{{ row.sub }}</span>
-                        <span v-if="row.tool" class="sess-arrow">{{ sessHi === row.key ? '▾' : '▸' }}</span>
-                      </div>
-                      <!-- 工具入参/返回：正文只在 tools[ev.i] 里存一份（事件里不存副本），
-                           这里按同一套折叠 / 复制渲染；截断时走 sessLoadFull 二次拉取。 -->
-                      <div v-if="row.tool && sessHi === row.key" class="sv-ev-json" @click.stop>
-                        <template v-if="row.tool.input">
-                          <div class="tool-sec-h" @click="toggleJsonFold(tk.id, row.ev.i, 'in')">{{ toolJsonFold.has(tk.id + ':' + row.ev.i + ':in') ? '▸ 入参' : '▾ 入参' }}</div>
-                          <pre v-show="!toolJsonFold.has(tk.id + ':' + row.ev.i + ':in')">{{ row.tool._inPretty || prettyJson(row.tool.input) }}</pre>
-                        </template>
-                        <span v-if="row.tool.inputTrunc && !sessFullIds.has(tk.id)" class="more-btn" @click="sessLoadFull(tk.id)">输入已截断，查看完整内容</span>
-                        <template v-if="row.tool.output">
-                          <div class="tool-sec-h" @click="toggleJsonFold(tk.id, row.ev.i, 'out')">{{ toolJsonFold.has(tk.id + ':' + row.ev.i + ':out') ? '▸ 返回' : '▾ 返回' }}</div>
-                          <pre v-show="!toolJsonFold.has(tk.id + ':' + row.ev.i + ':out')">{{ row.tool._outPretty || prettyJson(row.tool.output) }}</pre>
-                        </template>
-                        <span v-if="row.tool.outputTrunc && !sessFullIds.has(tk.id)" class="more-btn" @click="sessLoadFull(tk.id)">输出已截断，查看完整内容</span>
-                        <span class="tool-copy" @click="copyRaw($event, (row.tool.input || '') + (row.tool.output ? '\n' + row.tool.output : ''))">复制</span>
-                      </div>
-                    </template>
-                  </div>
-                </template>
-
-                <!-- 没有逐事件（不在 EVENT_AGENTS，或这轮没落盘）→ 退回 LLM 调用明细 + 工具调用两块。
-                     ⚠️ 措辞：缺的是「把逐事件留成一条流」，**不是**「日志里没有时间戳」——
-                     claude/codebuddy/gemini 的日志有逐行时间戳，下面那张「LLM 调用明细」里的耗时
-                     就是解析器用它们算出来的（实测 15/15、5/5、1/1 非零）。 -->
-                <template v-else>
-                  <div class="calls-note">这一轮没有逐事件时间轴，退回 LLM 调用明细 + 工具调用两块渲染。</div>
-                  <template v-if="sessDetail[tk.id].calls && sessDetail[tk.id].calls.length">
-                    <h4>LLM 调用明细（{{ sessDetail[tk.id].calls.length }} 次）</h4>
-                    <div class="call-list">
-                      <div v-for="(c, ci) in sessDetail[tk.id].calls" :key="ci" class="call-item">
-                        <div class="call-row">
-                          <span class="ci"><i v-if="c.text" class="call-dot" title="这次调用有正文，可点开"></i>#{{ ci + 1 }}</span>
-                          <span class="cm">{{ c.model || 'generation' }}</span>
-                          <span v-if="c.tools && c.tools.length" class="call-tools" :title="'这次调用发起了：' + toolText(c.tools, 99)">{{ toolText(c.tools) }}</span>
-                          <span v-if="c.error" class="cerr">✗ {{ c.error }}</span>
-                          <span class="cd">{{ fmtDur(c.dur) }}</span>
-                          <span v-if="c.tin != null && c.model" class="ct">↑{{ fmtN(c.tin) }} · ↓{{ fmtN(c.tout) }}<template v-if="c.tcache"> · 缓存 {{ fmtN(c.tcache) }}</template></span>
-                        </div>
-                        <!-- 同卡片详情：这次调用自己说了什么。折叠开关按 tk.id 独立记，
-                             与卡片里的 details 缓存不是一份（见 sessLoadFull 上面那段说明） -->
-                        <template v-if="c.text">
-                          <div class="tool-sec-h call-out-h" @click="toggleCallOut(tk.id, ci)">{{ callOpen.has(tk.id + ':' + ci) ? '▾ 本次输出' : '▸ 本次输出' }}</div>
-                          <pre v-show="callOpen.has(tk.id + ':' + ci)" class="call-out">{{ c.text }}</pre>
-                          <span v-if="c.textTrunc && !sessFullIds.has(tk.id)" class="more-btn" @click="sessLoadFull(tk.id)">本次输出已截断，查看完整内容</span>
-                        </template>
-                      </div>
-                    </div>
-                  </template>
-                  <div v-else-if="sessDetail[tk.id].callsNote" class="calls-note">{{ sessDetail[tk.id].callsNote }}</div>
-                  <template v-if="sessDetail[tk.id].tools && sessDetail[tk.id].tools.length">
-                    <h4>工具调用（{{ sessDetail[tk.id].tools.length }}）</h4>
-                    <div v-for="(tt, ti) in sessDetail[tk.id].tools" :key="ti" class="tool-item">
-                      <div class="tool-head">
-                        <span class="tname">{{ tt.name }}</span>
-                        <span v-if="tt.error" class="terr">✗ {{ tt.error }}</span>
-                        <span v-if="tt.dur != null" class="tdur">{{ fmtDur(tt.dur) }}</span>
-                        <span class="tool-copy" @click="copyRaw($event, (tt.input || '') + (tt.output ? '\n' + tt.output : ''))">复制</span>
-                      </div>
-                      <template v-if="tt.input">
-                        <div class="tool-sec-h" @click="toggleJsonFold(tk.id, ti, 'in')">{{ toolJsonFold.has(tk.id + ':' + ti + ':in') ? '▸ 入参' : '▾ 入参' }}</div>
-                        <pre v-show="!toolJsonFold.has(tk.id + ':' + ti + ':in')">{{ tt._inPretty || prettyJson(tt.input) }}</pre>
-                      </template>
-                      <span v-if="tt.inputTrunc && !sessFullIds.has(tk.id)" class="more-btn" @click="sessLoadFull(tk.id)">输入已截断，查看完整内容</span>
-                      <template v-if="tt.output">
-                        <div class="tool-sec-h" @click="toggleJsonFold(tk.id, ti, 'out')">{{ toolJsonFold.has(tk.id + ':' + ti + ':out') ? '▸ 返回' : '▾ 返回' }}</div>
-                        <pre v-show="!toolJsonFold.has(tk.id + ':' + ti + ':out')">{{ tt._outPretty || prettyJson(tt.output) }}</pre>
-                      </template>
-                      <span v-if="tt.outputTrunc && !sessFullIds.has(tk.id)" class="more-btn" @click="sessLoadFull(tk.id)">输出已截断，查看完整内容</span>
-                    </div>
-                  </template>
-                </template>
-
-                <!-- 非文本 part（zcode 的状态事件 / 推理锚点 / 未知类型）：不静默丢弃，
-                     与时间轴 / 退回两块都并存，所以放在两条渲染路径之外 -->
-                <template v-if="sessDetail[tk.id].others && sessDetail[tk.id].others.length">
-                  <h4>其他事件（{{ sessDetail[tk.id].others.length }}）</h4>
-                  <div v-for="(o, oi) in sessDetail[tk.id].others" :key="oi">
-                    <div class="other-item"><span class="ot">{{ o.type }}</span><span class="od">{{ o.t ? fmtTime(o.t) : '' }}</span></div>
-                    <pre v-if="o.json" class="other-json">{{ o.json }}</pre>
-                  </div>
-                </template>
-
-                <!-- 正文两块：轨迹说的是「怎么跑的」，正文说的是「跑了什么」，两条渲染路径都要给 -->
-                <h4>用户输入 <span class="copy-btn" title="复制原文" @click="copyRaw($event, sessDetail[tk.id].user)">复制</span></h4>
-                <pre>{{ sessDetail[tk.id].user || '(空)' }}</pre>
-                <template v-if="sessDetail[tk.id].assistant">
-                  <h4>AI 输出 <span class="copy-btn" title="复制原文（非渲染后文本）" @click="copyRaw($event, sessDetail[tk.id].assistant)">复制</span></h4>
-                  <!-- _assistantMd 由 prepDetail 缓存（见卡片详情同款注释） -->
-                  <div class="md-body" v-html="sessDetail[tk.id]._assistantMd"></div>
-                </template>
-              </template>
-              <el-skeleton v-else :rows="2" animated></el-skeleton>
-              <!-- 轮详情底部的「收起」：复用卡片的 .detail-foot（吸底 + 渐变上沿，十几屏高也随时点得到）。
-                   交互同 collapseCard：折叠后把轮头滚回视野，见 sessCollapseTurn。 -->
-              <div class="detail-foot">
-                <el-button size="small" @click="sessCollapseTurn(tk.id, $event)">收起</el-button>
-              </div>
-            </div>
-          </div>
-        </template>
-      </section>
-    </main>
+    <!-- R25 批 3：会话视图的挂载点（模板在 page/sess-view.js，状态与请求全部留在根）。
+         不变式留在这儿：两栏各自滚动（.sv-main 把 .main 的 overflow 换成 hidden，滚动交给
+         .sv-list / .sv-cur）—— 一个会话展开后可能有上千行事件，让详情把列表一起顶走，等于每次都要重新找会话。
+         为什么 props 面这么宽、一个状态都不搬：本视图是 v-if，切去「请求日志」整棵子树就销毁了；
+         选中项/展开的轮/详情缓存只有活在根里才切回来还在（搬进组件=行为变化），理由见 sess-view.js 头部。 -->
+    <aa-sess-view v-if="view === 'sess'"
+      :sess-search="sessSearch" @update:sess-search="sessSearch = $event"
+      :sess-sort="sessSort" @update:sess-sort="sessSort = $event"
+      :sess-list="sessList" :sess-list-filtered="sessListFiltered" :sess-list-capped="sessListCapped"
+      :sess-list-error="sessListError" :sess-list-loading="sessListLoading" :search-icon="Search"
+      :sess-pick="sessPick" :sess-cur="sessCur" :sess-cur-loading="sessCurLoading" @pick-session="pickSession"
+      :sess-open="sessOpen" :sess-detail="sessDetail" :sess-full-ids="sessFullIds" :sess-hi="sessHi"
+      :sess-cursor="sessCursor" :sess-span="sessSpan" :sess-from="sessFrom" :sess-to="sessTo"
+      :sess-has-events="sessHasEvents" :sess-ov-turns="sessOvTurns" :sess-ov-events="sessOvEvents"
+      :sess-ev-index="sessEvIndex" :sess-ev-rows="sessEvRows"
+      :sess-chart="sessChart" :sess-chart-open="sessChartOpen" @update:sess-chart-open="sessChartOpen = $event"
+      :tool-json-fold="toolJsonFold" :call-open="callOpen"
+      @toggle-turn="sessToggleTurn" @event-click="sessEventClick" @ov-click="sessOvClick"
+      @chart-go="sessChartGo" @collapse-turn="sessCollapseTurn" @load-full="sessLoadFull"
+      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut"></aa-sess-view>
     </div>
   </div>
 
-  <el-dialog v-model="diag.visible" title="环境诊断" width="720px" append-to-body>
-    <div class="diag-hint">
-      下面逐个列出候选 agent 的探测结果：<b>已接入</b>是正常在扫；<b>目录在但未识别</b>说明这个 agent
-      的日志目录就在本机、但格式还没写过解析器（顺着给出的路径补一个即可）；
-      <b>已由 xxx 接入</b>是同一份目录被另一个 agent 接走了（避免重复扫描，不是故障）。
-    </div>
-    <el-skeleton v-if="diag.loading" :rows="5" animated></el-skeleton>
-    <el-alert v-else-if="diag.error" :title="diag.error" type="error" :closable="false" show-icon></el-alert>
-    <div v-else>
-      <div v-for="a in diag.rows" :key="a.name" class="diag-row">
-        <span class="dn">{{ a.name }}</span>
-        <span class="ds" :class="a.state==='ok' ? 'ok' : (a.state==='absent' ? 'off' : 'warn')">{{ a.stateText }}</span>
-        <div class="db">
-          <div class="dnote">{{ a.note }}</div>
-          <div v-for="c in a.candidates" :key="c.path">
-            <div class="dpath">{{ c.exists ? '✓' : '·' }} {{ c.path }}<template v-if="c.reason"> —— {{ c.reason }}</template></div>
-            <div v-if="c.hint" class="dhint">　{{ c.hint }}</div>
-          </div>
-        </div>
-      </div>
-      <div class="diag-hint" style="margin-top:10px">
-        平台：{{ diag.platform || '？' }} ｜ 数据目录：{{ diag.dataDir }} ｜ 端口：{{ diag.port }} ｜ 服务版本：{{ diag.version || '？' }}（指纹 {{ diag.build ? diag.build.slice(0, 12) : '无' }}）
-        <!-- 指纹是「正在跑的服务」自报的代码指纹，与页面顶部注入的那份比对不上就是新旧错配。
-             「我装的是新版、怎么没有新功能」这类问题，第一步就看这一行。 -->
-        <span v-if="diag.build && diag.build !== pageBuild" style="color:var(--red)">　⚠ 与页面不一致，请重启服务</span>
-      </div>
-    </div>
-    <template #footer>
-      <el-button @click="diag.visible=false">关闭</el-button>
-      <el-button type="primary" :loading="diag.loading" @click="openDiagnose">重新探测</el-button>
-    </template>
-  </el-dialog>
+  <!-- R25 批 1：环境诊断弹层的挂载点（模板 + 探测逻辑在 page/dialog-diag.js）。
+       开关状态留在根：侧栏「环境诊断」项与弹层自己的关闭按钮都要动它。 -->
+  <aa-dialog-diag :visible="diagVisible" @update:visible="diagVisible = $event" :page-build="pageBuild"></aa-dialog-diag>
 
-  <el-dialog v-model="stats.visible" title="用量统计（按天）" width="min(1080px, 94vw)" append-to-body class="st-dialog">
-    <div class="st-body">
-    <div class="st-note">
-      统计区间：<b>{{ statsRange ? statsRange[0] + ' ~ ' + statsRange[1] : '—' }}</b> · {{ stats.filterText }} · 区间内共 <b>{{ statsViewTotals.count }}</b> 条
-      —— 卡片、明细、按模型都是这段区间内的数字；改区间只用上方日期选择器（不受右上角「条/页」影响）。
-      <span v-if="stats.label !== '全部时间'">（可统计的数据本身受左侧「时间范围 = {{ stats.label }}」限制）</span>
-      <!-- 跨度大到只统计了最近 400 天时说出来：上限本身是防病态跨度的，但少算了哪一段必须让用户知道 -->
-      <span v-if="stats.daysCapped" style="color:#c26a1b">⚠ 跨度超过 400 天，只统计了最近 400 天。</span>
-    </div>
-    <el-skeleton v-if="stats.loading" :rows="7" animated></el-skeleton>
-    <el-alert v-else-if="stats.error" :title="stats.error" type="error" :closable="false" show-icon></el-alert>
-    <template v-else>
-      <div class="st-tiles">
-        <div v-for="t in statsTiles" :key="t.k" class="st-tile">
-          <div class="tl"><span v-if="t.color" class="st-chip" :style="{background:t.color}"></span>{{ t.label }}</div>
-          <div class="tv">{{ fmtN(t.value) }}</div>
-          <div class="ts">{{ t.sub }}</div>
-        </div>
-      </div>
-      <div class="st-line">
-        <!-- 条数在顶部 st-note 已说过「区间内共 N 条」，这里不重复 -->
-        <span class="st-meta">{{ statsViewTotals.calls }} 次 LLM 调用 · {{ statsViewTotals.tools }} 个工具 · 总耗时 {{ fmtDurBig(statsViewTotals.dur) }}</span>
-        <!-- R10：多选态（fAgents 非空且无单选）时下拉禁用为「跟随列表筛选」，避免与主列表多选打架 -->
-        <el-select :model-value="fAgent" size="small" style="width:132px;flex:none"
-          :disabled="!fAgent && fAgents.length > 0"
-          :title="(!fAgent && fAgents.length) ? '当前为 agent 多选筛选（' + fAgents.join(', ') + '），统计跟随列表' : '只看某个 agent —— 与左侧栏是同一个筛选（背后的请求列表也跟着变）；切换时保留当前日期区间'"
-          @change="statsAgentChange">
-          <el-option label="全部 agent" value=""></el-option>
-          <el-option v-for="n in sideAgents" :key="n" :label="n" :value="n"></el-option>
-        </el-select>
-        <el-date-picker v-model="statsRange" type="daterange" size="small" value-format="YYYY-MM-DD"
-          range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" :clearable="false"
-          :disabled-date="statsDisabledDate" :shortcuts="statsShortcuts"
-          style="width:240px" title="统计区间：从几号到几号；卡片、明细、按模型都跟着这段区间变"></el-date-picker>
-        <el-radio-group v-model="stats.withCache" size="small">
-          <el-radio-button :value="false">输入 + 输出</el-radio-button>
-          <el-radio-button :value="true">含缓存</el-radio-button>
-        </el-radio-group>
-      </div>
-      <!-- 读数独占一行（不是跟上面挤一条会折行的 flex 行）：见 .st-read 的注释 -->
-      <div class="st-read" :title="statsReadout">{{ statsReadout }}</div>
-      <div class="st-chart">
-        <div v-for="b in statsBars" :key="b.day" class="st-bar" :class="{on: hoverDay===b.day}"
-          @mouseenter="hoverDay = b.day" @mouseleave="hoverDay = ''" :title="b.tip">
-          <!-- DOM 顺序 = 视觉从上到下：缓存 → 输出 → 输入（输入贴基线）。段间的 2px 缝只在**够高**的段之间留，
-               否则 3px 的下限里再挖掉 2px 就只剩一条 1px 的线了 -->
-          <div v-if="b.hCache" class="st-seg" :class="{top:true, sep:b.hOut>ST_GAP}" :style="{height:b.hCache+'%',background:'var(--s-cache)'}"></div>
-          <div v-if="b.hOut" class="st-seg" :class="{top:!b.hCache, sep:b.hIn>ST_GAP, hit:true}" :style="{height:b.hOut+'%',background:'var(--s-out)'}"></div>
-          <div v-if="b.hIn" class="st-seg" :class="{top:!b.hCache && !b.hOut, hit:true}" :style="{height:b.hIn+'%',background:'var(--s-in)'}"></div>
-        </div>
-      </div>
-      <div class="st-x">
-        <span v-for="(b, i) in statsBars" :key="b.day">{{ i % statsTickEvery === 0 ? b.short : '' }}</span>
-      </div>
-      <div class="st-legend">
-        <span v-if="stats.withCache" class="li"><i class="st-chip" style="background:var(--s-cache)"></i>缓存命中</span>
-        <span class="li"><i class="st-chip" style="background:var(--s-out)"></i>输出</span>
-        <span class="li"><i class="st-chip" style="background:var(--s-in)"></i>输入（不含缓存）</span>
-        <span style="margin-left:auto">每根柱子 = 一天；悬停看当天明细</span>
-      </div>
-      <div class="st-tabs">
-        <span class="st-tab" :class="{on: stats.tab==='day'}" @click="stats.tab='day'">按天明细（{{ stats.days.length }}）</span>
-        <span class="st-tab" :class="{on: stats.tab==='model'}" @click="stats.tab='model'">按模型（{{ statsModels.length }}）</span>
-        <!-- R8：时延分析 tab，切入时才拉 /api/analyze（复用当前筛选），不随统计打开自动请求 -->
-        <span class="st-tab" :class="{on: stats.tab==='lat'}" @click="stats.tab='lat'; loadAnalyze()">时延分析</span>
-      </div>
-      <div class="st-pane">
-        <template v-if="stats.tab==='day'">
-          <div class="st-note">
-            <template v-if="statsHeavyNote">⚠ <b>{{ statsHeavyNote }}</b><br></template>
-            耗时 = 各轮「首条记录 → 末条记录」的时间差之和，<b>不是真实工作时间</b>。
-            <el-popover placement="top-start" :width="400" trigger="hover">
-              <template #reference><span class="st-info">?</span></template>
-              挂机、隔夜的轮会把一整天算爆（本机实测有单轮 63 小时）。表里「耗时」列打 ⚠ 的天，
-              当天最长单轮超过全天总耗时的一半（且全天 ≥ 1 小时才标记，样本太小不算）——那种天别当工作量看。
-            </el-popover>
-          </div>
-          <div class="st-table">
-            <table>
-              <thead><tr><th>日期</th><th>条目</th><th>输入</th><th>输出</th><th>缓存命中</th><th>合计</th><th title="各轮「首条→末条记录」时间差之和。打 ⚠ = 当天最长单轮超过全天一半（多为挂机/隔夜）">耗时</th></tr></thead>
-              <tbody>
-                <tr v-for="b in statsTableRows" :key="b.day" :class="{zero: !b.count}">
-                  <td>{{ b.day }}</td>
-                  <td>{{ b.count || '—' }}</td>
-                  <td>{{ b.count ? fmtN(b.tin) : '—' }}</td>
-                  <td>{{ b.count ? fmtN(b.tout) : '—' }}</td>
-                  <td>{{ b.count ? fmtN(b.tcache) : '—' }}</td>
-                  <td>{{ b.count ? fmtN(b.total) : '—' }}</td>
-                  <td>
-                    <span v-if="!b.count">—</span>
-                    <span v-else-if="isHeavyDay(b)" :title="'当天最长单轮 ' + fmtDurBig(b.maxDur) + '，占全天 ' + Math.round(b.maxDur / b.dur * 100) + '%——多半是挂机/隔夜的那一轮'">
-                      {{ fmtDurBig(b.dur) }} <span class="st-warn">⚠</span>
-                    </span>
-                    <span v-else>{{ fmtDurBig(b.dur) }}</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </template>
-        <template v-else-if="stats.tab==='model'">
-          <div class="st-note">
-            条形长度 = 该模型 token 占合计的比例（<b>绝对占比</b>，不按第一名归一）· 无模型记录
-            <b>{{ stats.noModel }}</b> 条（token 恒为 0，只占条数、不占 token）
-            <template v-if="stats.multi">· {{ stats.multi }} 条轮次用了多个模型，token 全归第一个</template>
-            <el-popover placement="top-start" :width="400" trigger="hover">
-              <template #reference><span class="st-info">?</span></template>
-              同一个模型被不同 agent 写成两种大小写时（Deepseek-V4-Flash / deepseek-v4-flash）按小写并成一行；
-              大小写之外一个字都不动 —— 去空格/去连字符会把 hy4 preview 和 hy4-preview 并掉，
-              但同样的规则也会把 gpt-5.4 和 gpt-54 并错，宁可少并也不并错。
-            </el-popover>
-          </div>
-          <div v-if="stats.modelError" class="st-note" style="color:var(--red)">{{ stats.modelError }}</div>
-          <div class="st-mlist" v-loading="stats.modelsLoading">
-            <div v-for="m in statsModels" :key="m.key" class="st-mrow" :class="{none: m.none}">
-              <span class="st-mname" :title="m.tip">{{ m.label }}<i v-if="m.names.length > 1">（{{ m.names.length }} 种写法）</i></span>
-              <span class="st-mtrack">
-                <i v-if="m.wIn" class="st-mseg" :class="{mgap: m.wOut > ST_GAP}" :style="{width:m.wIn+'%',background:'var(--s-in)'}"></i>
-                <i v-if="m.wOut" class="st-mseg" :class="{mgap: m.wCache > ST_GAP}" :style="{width:m.wOut+'%',background:'var(--s-out)'}"></i>
-                <i v-if="m.wCache" class="st-mseg" :style="{width:m.wCache+'%',background:'var(--s-cache)'}"></i>
-              </span>
-              <span class="st-mnum">{{ m.total ? fmtN(m.total) : '—' }}</span>
-              <span class="st-mshare">{{ m.shareText }}</span>
-              <span class="st-mcnt">{{ m.count }} 条</span>
-            </div>
-          </div>
-        </template>
-        <template v-else>
-          <div class="st-note">
-            耗时 = 各轮「首条记录 → 末条记录」的时间差（含挂机/隔夜，p95 会被少数超长轮拉高）。
-            <span class="ana-refresh" @click="loadAnalyze">刷新</span>
-          </div>
-          <div v-loading="ana.loading" class="ana-body">
-            <template v-if="ana.data">
-              <div class="sess-sum">
-                <span>共 <b>{{ ana.data.count }}</b> 轮</span>
-                <span>p50 <b>{{ fmtDur(ana.data.p50) }}</b></span>
-                <span>p95 <b>{{ fmtDur(ana.data.p95) }}</b></span>
-                <span>最长 <b>{{ fmtDur(ana.data.maxDur) }}</b></span>
-              </div>
-              <div class="ana-list">
-                <div v-for="(s, i) in ana.data.slowest" :key="s.id" class="ana-row" :title="'点击在列表中定位该条目'" @click="locateEntry(s.id)">
-                  <span class="sn">#{{ i + 1 }}</span>
-                  <span class="ana-dur">{{ fmtDur(s.dur) }}</span>
-                  <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
-                  <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
-                  <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }}</span>
-                </div>
-              </div>
-            </template>
-            <div v-else-if="!ana.loading" class="empty">暂无数据</div>
-          </div>
-        </template>
-      </div>
-    </template>
-    </div>
-    <template #footer>
-      <el-button @click="stats.visible=false">关闭</el-button>
-      <el-button type="primary" :loading="stats.loading" @click="openStats">重新统计</el-button>
-    </template>
-  </el-dialog>
+  <!-- R25 批 1：用量统计弹层的挂载点（三个 tab 的模板与全部统计逻辑在 page/dialog-stats.js）。
+       根只递「统计哪一段、按什么筛」（:req，点击那一刻拼好）；弹层里那个 agent 下拉与左侧栏是
+       **同一个**筛选，所以把活状态递进去、改动报回来（@agent-change 走 pickAgent 再重算）。
+       时延分析点最慢那一行要在主列表里定位，列表状态在根上，所以报给 @locate。 -->
+  <aa-dialog-stats :visible="statsVisible" @update:visible="statsVisible = $event"
+    :req="statsReq" :f-agent="fAgent" :f-agents="fAgents" :side-agents="sideAgents"
+    @agent-change="onStatsAgentChange" @locate="locateEntry"></aa-dialog-stats>
 
-  <!-- R6 会话时间线弹层：同一 session 的全部轮次按时间正序串起来，逐轮懒加载详情 -->
-  <el-dialog v-model="sessVisible" title="会话时间线" width="min(860px, 94vw)" append-to-body class="sess-dialog">
-    <div v-if="sessLoading" v-loading="true" style="min-height:200px"></div>
-    <template v-else-if="sessData">
-      <div class="sess-sum">
-        <span><b>{{ sessData.count }}</b> 轮</span>
-        <span>↑{{ fmtN(sessData.tin) }} · ↓{{ fmtN(sessData.tout) }} · 缓存 {{ fmtN(sessData.tcache) }}</span>
-        <span>合计 {{ fmtDurBig(sessData.dur) }}</span>
-        <span>{{ fmtTime(sessData.from) }} ~ {{ fmtTime(sessData.to) }}</span>
-        <span v-if="sessData.models.length" class="sess-models">{{ sessData.models.join('、') }}</span>
-      </div>
-      <div class="sess-list">
-        <div v-for="(t, i) in sessData.entries" :key="t.id" class="sess-turn" :class="{err: t.status !== 'ok'}">
-          <div class="sess-turn-head" @click="sessToggle(t.id)">
-            <span class="sn">#{{ i + 1 }}</span>
-            <span class="st-preview">{{ t.preview || '(无文本预览)' }}</span>
-            <span v-if="t.status !== 'ok'" class="tag tag-err">ERR</span>
-            <span class="sd">{{ fmtDur(t.dur) }}</span>
-            <span class="st-time">{{ fmtTime(t.time) }}</span>
-            <span class="sess-arrow">{{ sessExpanded.has(t.id) ? '▾' : '▸' }}</span>
-          </div>
-          <div v-if="sessExpanded.has(t.id)" class="sess-turn-body" @click.stop>
-            <template v-if="sessDetailOf(t.id)">
-              <h4>用户输入 <span class="copy-btn" @click="copyRaw($event, sessDetailOf(t.id).user)">复制</span></h4>
-              <pre>{{ sessDetailOf(t.id).user || '(空)' }}</pre>
-              <template v-if="sessDetailOf(t.id).assistant">
-                <h4>AI 输出 <span class="copy-btn" @click="copyRaw($event, sessDetailOf(t.id).assistant)">复制</span></h4>
-                <div class="md-body" v-html="sessDetailOf(t.id)._assistantMd"></div>
-              </template>
-              <template v-if="sessDetailOf(t.id).tools && sessDetailOf(t.id).tools.length">
-                <h4>工具调用（{{ sessDetailOf(t.id).tools.length }}）</h4>
-                <div v-for="(t2, j) in sessDetailOf(t.id).tools" :key="j" class="tool-item">
-                  <div class="tool-head"><span class="tname">{{ t2.name }}</span><span v-if="t2.error" class="terr">✗</span></div>
-                  <pre v-if="t2.input">{{ prettyJson(t2.input) }}</pre>
-                  <pre v-if="t2.output">{{ prettyJson(t2.output) }}</pre>
-                </div>
-              </template>
-            </template>
-            <el-skeleton v-else :rows="2" animated></el-skeleton>
-          </div>
-        </div>
-      </div>
-    </template>
-    <div v-else class="empty">会话数据不可用</div>
-  </el-dialog>
+  <!-- R6 会话时间线弹层：同一 session 的全部轮次按时间正序串起来，逐轮懒加载详情。
+       R25 批 1 起了个组件（page/dialog-sess-timeline.js）：轮的正文/展开态都在它自己肚子里，
+       根只递「开哪一个」（:req，卡片页脚点击时写）。 -->
+  <aa-dialog-sess-timeline :visible="sessVisible" @update:visible="sessVisible = $event" :req="sessReq"></aa-dialog-sess-timeline>
 
-  <el-dialog v-model="addVisible" title="添加 agent" width="460px" append-to-body>
-    <el-form label-position="top" @submit.prevent>
-      <el-form-item label="Agent 名称">
-        <el-input v-model="addForm.name" placeholder="如 claude、trae、cursor…" @keyup.enter="submitAdd"></el-input>
-        <div class="form-tip">留空路径时按平台自动探测：~/.名称（全平台）、%APPDATA%（Win）、Application Support（mac）、~/.config（Linux/HarmonyOS）</div>
-        <div class="form-tip">已知 agent（claude / codex / cursor / trae / traework / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes）服务启动时会自动发现，无需手动添加。</div>
-        <div class="form-tip">openclaw / qwen / hunyuan / grok 目前<b>只有图标、没有解析器</b>：不会被自动发现，手动添加也会因识别不到日志结构而失败（R16 遗留）。</div>
-      </el-form-item>
-      <el-form-item label="日志路径（可选）">
-        <el-input v-model="addForm.path" placeholder="手动指定根目录，或 sessions / projects 目录" @keyup.enter="submitAdd"></el-input>
-      </el-form-item>
-      <el-alert v-if="addError" :title="addError" type="error" :closable="false" show-icon></el-alert>
-      <div v-if="addTried.length" class="tried">
-        <div class="tried-t">逐条试过的路径与各自的原因（可整段复制给帮你排查的人）：</div>
-        <div v-for="t in addTried" :key="t" class="tried-p">{{ t }}</div>
-      </div>
-    </el-form>
-    <template #footer>
-      <el-button @click="addVisible=false">取消</el-button>
-      <el-button type="primary" :loading="addLoading" @click="submitAdd">添加</el-button>
-    </template>
-  </el-dialog>
+  <!-- R25 批 1：添加 agent 弹层的挂载点（表单与 POST 逻辑在 page/dialog-add-agent.js）。
+       添加成功后由组件 emit('added')，重拉 agents/快照仍由根做（那是根的状态）。 -->
+  <aa-dialog-add-agent :visible="addVisible" @update:visible="addVisible = $event" @added="onAgentAdded"></aa-dialog-add-agent>
 
-  <el-dialog v-model="ctxw.visible" title="上下文窗口" width="640px" append-to-body>
-    <div class="diag-hint">
-      卡片上「上下文」那根进度条需要两个数：<b>分子</b>是这一轮的占用（从日志里的 usage 算，已经有了），
-      <b>分母</b>是模型窗口容量。分母**只有 claude 和 kimi 拿不到** —— 其余 agent 自带这个字段；
-      claude 的请求体不落盘、kimi 的 wire.jsonl 只记用量，都只能按模型名查这张表。
-      查不到的模型就只显示占用、不画条：宁可少一根条，也不拿一个假分母凑出一根看着像真的。
-      <div style="margin-top:6px">表里的名字是**日志里的模型名**（网关转发后的名字，如 deepseek-flash / kimi-k3）。可以写全名，也可以写前缀（按最长命中）。填 <b>0</b> 表示停用这一条。</div>
-    </div>
-    <el-skeleton v-if="ctxw.loading" :rows="4" animated></el-skeleton>
-    <template v-else>
-      <div class="ctxw-t">已配置</div>
-      <div v-for="(r, i) in ctxw.rows" :key="i" class="ctxw-row" :class="{off: !(r.value > 0)}">
-        <el-input v-model="r.name" size="small" placeholder="模型名或前缀" class="ctxw-name"></el-input>
-        <el-input-number v-model="r.value" size="small" :min="0" :step="1024" :controls="false" class="ctxw-val"></el-input-number>
-        <span class="ctxw-src">{{ r.builtin ? '内置' : '自定义' }}{{ !(r.value > 0) ? ' · 停用' : '' }}</span>
-        <el-icon class="del-btn" title="删掉这一行（保存后生效）" @click="ctxw.rows.splice(i, 1)"><Close></Close></el-icon>
-      </div>
-      <el-button size="small" style="margin-top:6px" @click="ctxw.rows.push({ name: '', value: 200000, builtin: false })">加一行</el-button>
-
-      <template v-if="ctxw.unknown.length">
-        <div class="ctxw-t" style="margin-top:14px">日志里出现过、表里没有的模型（点一下加进上表）</div>
-        <div class="ctxw-chips">
-          <span v-for="u in ctxw.unknown" :key="u.model" class="ctxw-chip" @click="addCtxRow(u.model)">
-            {{ u.model }} <small>{{ u.n }} 轮</small>
-          </span>
-        </div>
-      </template>
-      <div v-else class="ctxw-t" style="margin-top:14px;font-weight:400;color:var(--placeholder)">
-        日志里的模型都有窗口值了。
-      </div>
-    </template>
-    <template #footer>
-      <el-button @click="ctxw.visible=false">关闭</el-button>
-      <el-button type="primary" :loading="ctxw.saving" @click="saveCtxWindows">保存</el-button>
-    </template>
-  </el-dialog>
+  <!-- R25 批 1：上下文窗口弹层的挂载点（表编辑逻辑在 page/dialog-ctxw.js）。
+       表数据不算根的：弹层自己拉、自己改，把「待填几个」上报回来给侧栏徽章（@unfilled）。 -->
+  <aa-dialog-ctxw :visible="ctxwVisible" @update:visible="ctxwVisible = $event" @unfilled="ctxUnfilled = $event"></aa-dialog-ctxw>
   </el-config-provider>
 </div>
 
@@ -1573,6 +146,7 @@ window.setTimeout(function () {
 <script src="/vendor/element-plus.full.min.js"></script>
 <script src="/vendor/element-plus.zh-cn.js"></script>
 <script src="/vendor/element-plus-icons.js"></script>
+<script src="/page/shared.js"></script>
 <script>
 // ===== 跨端共享片段（需求书 R12：防漂移）=====
 // projNorm / projKey / rangeDayStart 的**唯一来源**是 agent-acta-server.mjs 里的 SHARED_JS，
@@ -1581,6 +155,16 @@ window.setTimeout(function () {
 // test/shared-snippet-test.mjs 会拦「页面里又出现本地实现」。
 __AGENT_LOG_SHARED__
 </script>
+<script src="/page/dialog-diag.js"></script>
+<script src="/page/dialog-add-agent.js"></script>
+<script src="/page/dialog-ctxw.js"></script>
+<script src="/page/dialog-sess-timeline.js"></script>
+<script src="/page/dialog-stats.js"></script>
+<script src="/page/topbar.js"></script>
+<script src="/page/sidebar.js"></script>
+<script src="/page/sess-view.js"></script>
+<script src="/page/log-card.js"></script>
+<script src="/page/log-view.js"></script>
 <script>
 // 占位符没被替换（直接 file:// 打开本文件，或服务端太旧不认识这个占位符）时，上面那段是空转，
 // 这里响亮地失败 —— 宁可白屏带一句能查的话，也不静默用错口径。
@@ -1593,38 +177,21 @@ if (typeof projNorm !== 'function' || typeof projKey !== 'function' || typeof ra
   }
   throw new Error('agent-acta: shared snippet missing (projNorm/projKey/rangeDayStart) — 页面必须由服务端注入后访问');
 }
+// /page/shared.js 没到（404 / 服务是拆分部件的旧版，没有 /page/ 路由）时，后面的根脚本一引用就整个挂。
+// 先在这儿把话说清楚：boot 占位图要 8 秒才变字，这里立刻改文案，别让人对着转圈猜。
+if (typeof fmtN !== 'function' || typeof renderMd !== 'function' || typeof agentIcon !== 'function') {
+  var b1 = document.getElementById('boot');
+  if (b1) {
+    b1.className = 'fail';
+    b1.querySelector('.boot-txt').textContent = '页面缺少 /page/shared.js —— 若刚升级过，多半是在跑的服务还没有 /page/ 路由（拆分部件的旧版），重启服务后刷新即可。';
+  }
+  throw new Error('agent-acta: /page/shared.js missing — 服务端 /page/ 路由没供上共享函数（旧版服务？）');
+}
 </script>
 <script>
-const { createApp, ref, computed, reactive, nextTick, watch } = Vue;
+const { createApp, ref, computed, reactive, nextTick, watch, provide } = Vue;
 const { Document, Top, Bottom, Coin, Files, Lightning, SetUp, Timer, Search, Refresh, Download, QuestionFilled, Warning, TrendCharts, DataLine } = ElementPlusIconsVue || {};
 const { ElMessage, ElMessageBox } = ElementPlus;
-
-// 品牌色 / 品牌图标映射（图标来自 @lobehub/icons 静态 SVG，已本地化到 /vendor/svg/）
-const AGENT_COLORS = { atomcode: '#3b74e7', codebuddy: '#18a058', workbuddy: '#7c5cd6', claude: '#d97757', zcode: '#0e9aa7' };
-const PALETTE = ['#3b74e7', '#18a058', '#7c5cd6', '#c26a1b', '#c2185b', '#0e9aa7', '#795548'];
-const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', openclaw: 'openclaw-color.svg', qoder: 'qoder-color.svg', 'qoder-cn': 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg', gemini: 'gemini-color.svg', kimi: 'kimi.svg', 'zcode': 'zai.svg', 'dsh': 'deepseek-harness-whale.svg', hermes: 'hermesagent.svg', qwen: 'qwen-color.svg', doubao: 'doubao-color.svg', hunyuan: 'hunyuan-color.svg', grok: 'grok.svg', copilot: 'copilot.svg', windsurf: 'windsurf.svg' };
-// R16 遗留子项：只有图标、后端零检测的名字 —— 不会自动发现、没有解析器。
-// 用户在「添加 agent」里敲这些名字时会误以为能自动识别，必须明示（口径与需求书 R16 一致）。
-// doubao 已有解析器（R26）、hermes 已于 2026-09-21 接入（state.db SQLite + agent.log 辅源），从名单里移除（图标仍在 AGENT_ICONS，正常显示）
-const ICON_ONLY_AGENTS = new Set(['openclaw', 'qwen', 'hunyuan', 'grok']);
-const MODEL_ICONS = [
-  ['claude', 'claude-color.svg'],
-  ['chatglm', 'chatglm-color.svg'], ['glm', 'zai.svg'], ['zhipu', 'zhipu-color.svg'], ['zai', 'zai.svg'],
-  ['deepseek', 'deepseek-color.svg'],
-  ['qwen', 'qwen-color.svg'],
-  ['codex', 'codex-color.svg'],
-  ['gpt', 'openai.svg'], ['openai', 'openai.svg'],
-  ['gemini', 'gemini-color.svg'],
-  ['grok', 'grok.svg'],
-  ['kimi', 'kimi.svg'], ['moonshot', 'moonshot.svg'],
-  ['doubao', 'doubao-color.svg'],
-  ['minimax', 'minimax-color.svg'],
-  ['hunyuan', 'hunyuan-color.svg'],
-  ['wenxin', 'wenxin-color.svg'], ['ernie', 'wenxin-color.svg'],
-  ['mimo', 'xiaomimimo.svg'],
-  ['yuanbao', 'yuanbao-color.svg'], ['bytedance', 'bytedance-color.svg'], ['pangu', 'huawei-color.svg'],
-  ['mai-code', 'copilot.svg'],
-];
 
 // 服务端在把这张页面发出来的时候，把「它是哪一版」填进这个占位符（见 agent-acta-server.mjs 的 '/' 路由）。
 // 页面据此比对「我这张页面」和「正在伺候我的服务」是不是同一版 —— 升级包之后旧进程还在占端口时，
@@ -1639,6 +206,12 @@ const MODEL_ICONS = [
 const AL_BUILD_TOKEN = '__AGENT_LOG_' + 'BUILD__';
 const PAGE_BUILD = (document.querySelector('meta[name="agent-log-build"]') || {}).content || '';
 const PAGE_BUILD_OK = !!PAGE_BUILD && PAGE_BUILD !== AL_BUILD_TOKEN;   // 只有真被注入过才算数
+// 页面文件指纹（R25 批 0）：html + /page/*.js + /page/style.css，由服务端在同一个 '/' 路由注入。
+// 服务 BUILD 管「服务端脚本换没换」，这一枚管「页面文件换没换」——拆出 /page/ 之后，改组件文件不再
+// 触碰 BUILD，只靠它拦「浏览器里是旧页面、磁盘上已是新页面文件」。同样用拼接躲全文替换。
+const PAGE_FILES_TOKEN = '__AGENT_LOG_' + 'PAGE_BUILD__';
+const PAGE_FILES_BUILD = (document.querySelector('meta[name="agent-acta-page-build"]') || {}).content || '';
+const PAGE_FILES_OK = !!PAGE_FILES_BUILD && PAGE_FILES_BUILD !== PAGE_FILES_TOKEN;
 const PAGE_SERVED = location.protocol === 'http:' || location.protocol === 'https:';
 
 const app = createApp({
@@ -1680,19 +253,8 @@ const app = createApp({
     const shown = ref(200);
     const STEP = 200;
     const expandedId = ref(null);
-    // R21 回到顶部悬浮按钮：.main 是唯一滚动容器（模板 ref + @scroll.passive 绑定）。
-    // 只在滚动超过一屏时出现；点击平滑回顶。展开详情时按钮自动上移（见模板 :class），
-    // 透过 :class.shift 避开吸底的「收起」——这两个状态都是响应式的，无需额外监听。
-    const mainScroll = ref(null);
-    const showTop = ref(false);
-    function onMainScroll() {
-      const el = mainScroll.value;
-      showTop.value = !!(el && el.scrollTop > el.clientHeight);
-    }
-    function scrollMainTop() {
-      const el = mainScroll.value;
-      if (el) el.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    // R21 回到顶部按钮与 .main 的滚动监听已随批 4 搬进 page/log-view.js（只服务那一棵子树；
+    // 根里的 locateEntry / collapseCard 按 id 与 closest('.card') 拿元素，不依赖这个 ref）。
     const details = reactive({}); // id -> content | undefined(loading)
     const live = ref(false);
     // 扫描节奏（后端持久化，多标签页通过 settings 事件对齐）。0 = 不实时更新（暂停定时扫描）
@@ -1732,11 +294,9 @@ const app = createApp({
       return !!m && m.kind === 'traedb' && m.captureSupported === true;
     }
 
+    // ----- 添加 agent（R25 批 1 起是 page/dialog-add-agent.js 组件）-----
+    // 根只留开关与「加完重拉」：表单、错误、逐条试过的路径、POST 都在组件里。
     const addVisible = ref(false);
-    const addForm = reactive({ name: '', path: '' });
-    const addError = ref('');
-    const addTried = ref([]);
-    const addLoading = ref(false);
     const toggleLoading = ref('');   // 正在切换启停的 agent 名（防连点）
     const traeBusy = ref('');        // 正在进行抓取的 trae 名（防连点 + 显示 busy 态）
     const capped = ref(false);       // all 是否已触达前端上限被截断
@@ -1746,88 +306,6 @@ const app = createApp({
     const fullIds = ref(new Set());  // 已请求过完整内容的详情（不再回退到截断版）
     let appliedSeq = 0;              // 已应用的 SSE seq，乱序保护
 
-    const fmtN = n => !n ? '0' : (n >= 1e6 ? (n/1e6).toFixed(1)+'M' : (n >= 1e3 ? (n/1e3).toFixed(1)+'K' : String(n)));
-    const fmtDur = ms => !ms ? '—' : ms < 1000 ? ms+'ms' : ms < 60000 ? (ms/1000).toFixed(1)+'s' : Math.floor(ms/60000)+'m'+Math.round(ms%60000/1000)+'s';
-    // qoder 按 credits 计费、token 恒为 0，卡片改显真实用量（积分 / 上下文占比 / 压缩前后 token）。
-    // 解析器只对 qoder 落这几个字段，故用「字段存在」判定即可，不必硬编码 agent 名单。
-    const isQoder = e => e.credits != null;
-    const fmtCredits = n => !n ? '0' : (n >= 100 ? n.toFixed(0) : n.toFixed(2));
-    const fmtPct = r => !r ? '0%' : (r <= 1 ? (r * 100).toFixed(1) : r.toFixed(1)) + '%';
-
-    // ---- R3 详情渲染辅助（全本地实现，不引外部库：页面是离线本地服务，CDN 不可用）----
-    const escHtml = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    // 简易代码高亮：先转义再上色（顺序不能反，否则会被注入）。覆盖常见关键字/字符串/注释/数字，
-    // 目的是「可读」而不是「完备」—— 渲染错漏不影响原文（复制按钮给的是原文）。
-    function hlCode(code) {
-      let s = escHtml(code);
-      s = s.replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;|`[^`]*?`)/g, '<span class="hl-str">$1</span>');
-      s = s.replace(/(^|\n)(\s*)(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)/g, '$1$2<span class="hl-com">$3</span>');
-      s = s.replace(/\b(const|let|var|function|return|if|else|for|while|class|new|import|from|export|async|await|try|catch|throw|def|self|this|null|true|false|undefined|None|True|False)\b/g, '<span class="hl-kw">$1</span>');
-      s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="hl-num">$1</span>');
-      return s;
-    }
-    // 轻量 Markdown → HTML：块级（标题/列表/代码围栏/引用/分隔线/段落）+ 行内（粗斜体/行内码/链接）。
-    // 输入一律先 escHtml，任何未识别语法都原样呈现，绝不拼原文进 HTML。
-    function renderMd(src) {
-      const text = String(src ?? '');
-      const lines = text.split('\n');
-      let out = '', i = 0, para = [];
-      const flush = () => { if (para.length) { out += '<p>' + inlineMd(escHtml(para.join('\n'))).replace(/\n/g, '<br>') + '</p>'; para = []; } };
-      function inlineMd(s) {
-        return s
-          .replace(/`([^`]+)`/g, (_, c) => '<code class="md-ic">' + c + '</code>')
-          .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-          .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-          .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-      }
-      while (i < lines.length) {
-        const L = lines[i];
-        if (/^```/.test(L)) {
-          flush();
-          const lang = L.slice(3).trim();
-          let j = i + 1, buf = [];
-          while (j < lines.length && !/^```/.test(lines[j])) buf.push(lines[j++]);
-          out += '<pre class="md-code">' + (lang ? '<span class="hl-lang">' + escHtml(lang) + '</span>' : '') + '<code>' + hlCode(buf.join('\n')) + '</code></pre>';
-          i = j + 1; continue;
-        }
-        const h = L.match(/^(#{1,4})\s+(.*)/);
-        if (h) { flush(); out += '<h5 class="md-h">' + inlineMd(escHtml(h[2])) + '</h5>'; i++; continue; }
-        if (/^\s*([-*+]|\d+\.)\s+/.test(L)) {
-          flush();
-          const items = [];
-          while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, '')), i++;
-          out += '<ul class="md-ul">' + items.map(t => '<li>' + inlineMd(escHtml(t)) + '</li>').join('') + '</ul>';
-          continue;
-        }
-        if (/^>\s?/.test(L)) { flush(); out += '<blockquote class="md-q">' + inlineMd(escHtml(L.replace(/^>\s?/, ''))) + '</blockquote>'; i++; continue; }
-        if (/^\s*(-{3,}|\*{3,})\s*$/.test(L)) { flush(); out += '<hr class="md-hr">'; i++; continue; }
-        if (!L.trim()) { flush(); i++; continue; }
-        para.push(L); i++;
-      }
-      flush();
-      return out || '<p>(空)</p>';
-    }
-    // 工具入参/返回：能解析成 JSON 就缩进美化（截断内容解析失败则原样返回）
-    function prettyJson(s) {
-      if (typeof s !== 'string') return s;
-      try { const v = JSON.parse(s); return JSON.stringify(v, null, 2); } catch { return s; }
-    }
-    // 详情入库前的预处理：把昂贵的派生渲染（Markdown 正则渲染、每个工具的 JSON 美化）
-    // 一次性算好缓存在对象上（下划线字段）。之前这些都是模板里的函数调用 —— 卡片每次重渲染
-    // （点开折叠、来一条 SSE、别的卡片展开）都会全量重算，362 个工具的大卡片实测主线程 100~500ms。
-    // 模板侧一律读缓存、以 `|| prettyJson(...)` 兜底：缓存缺失时退回现算，行为与旧版一致。
-    function prepDetail(d) {
-      if (!d || d._prepped) return d;
-      if (d.assistant) d._assistantMd = renderMd(d.assistant);
-      for (const t of d.tools || []) {
-        if (t.input) t._inPretty = prettyJson(t.input);
-        if (t.output) t._outPretty = prettyJson(t.output);
-      }
-      d._prepped = true;
-      return d;
-    }
-    // 详情内容指纹（不含下划线缓存字段）：reloadDetail 用来判断「这次拉回来的和手里的是不是同一份」
-    const detailSig = d => d ? JSON.stringify([d.user, d.assistant, d.spans, d.calls, d.tools, d.others, d.callsNote]) : '';
     // 工具 JSON 折叠开关：key = id:i:in|out（会话级 Set，展开详情时自然重建）
     const toolJsonFold = ref(new Set());
     function toggleJsonFold(id, i, which) {
@@ -1839,18 +317,6 @@ const app = createApp({
     // 「LLM 调用明细」里每一次调用自己的正文（key = id:序号，卡片与会话详情各记一份）。
     // ⚠ 极性**与 toolJsonFold 相反**：这里 has() = 已展开。工具入参/返回默认展开（就那么几段），
     // 而一轮的调用明细可能有 73 条，默认全展开等于一屏全是正文，那表就没法看了。
-    // 「LLM 调用明细」那行右侧的工具标记文案：按**名字去重计数**后再列。
-    // 同一次响应里并行调三个 Bash 是常事，原样铺出来就是「Bash · Bash · Bash」——
-    // 那不是信息，是噪声。收成「Bash×3」。
-    // limit 默认 2：一行里还要放模型、耗时、token，列全了会把它们挤没（完整的在 title 里）。
-    function toolText(list, limit) {
-      if (!list || !list.length) return '';
-      const order = [], cnt = new Map();
-      for (const n of list) { if (!cnt.has(n)) { cnt.set(n, 0); order.push(n); } cnt.set(n, cnt.get(n) + 1); }
-      const lim = limit || 2;
-      const head = order.slice(0, lim).map(n => (cnt.get(n) > 1 ? n + '×' + cnt.get(n) : n)).join(' · ');
-      return order.length > lim ? head + ' +' + (order.length - lim) : head;
-    }
     const callOpen = ref(new Set());
     function toggleCallOut(id, i) {
       const s = new Set(callOpen.value);
@@ -1858,81 +324,32 @@ const app = createApp({
       s.has(k) ? s.delete(k) : s.add(k);
       callOpen.value = s;
     }
-    async function copyRaw(ev, text) {
-      ev.stopPropagation();
-      const t = String(text ?? '');
-      try { await navigator.clipboard.writeText(t); }
-      catch {
-        // file:// 或旧浏览器无 clipboard 权限 → 走 execCommand 兜底
-        const ta = document.createElement('textarea');
-        ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        try { document.execCommand('copy'); } catch {}
-        ta.remove();
-      }
-      ElMessage.success('已复制原文');
-    }
 
-    // ---- R8 排行分析（时延维度：最慢轮 TopN + p50/p95，不与用量统计的 token 排行重叠）----
-    // 复用统计对话框：打开「时延分析」tab 时按当前筛选拉 /api/analyze。
-    const ana = reactive({ loading: false, data: null });
+    // R8 时延分析（最慢轮 TopN + p50/p95）的数据与请求都在 page/dialog-stats.js 里，
+    // 根只接它报上来的「定位这一条」——因为要找的条目、展开态、滚动都在主列表这边。
     // 点最慢排行行 → 关统计框 → 在主列表里找到该条目并展开（不在当前窗口时提示）。
     // 走 toggle 而非直接赋值 expandedId：详情懒加载挂在 toggle 里，只设 id 会一直停在骨架屏。
     function locateEntry(id) {
-      stats.visible = false;
+      statsVisible.value = false;
       if (!all.value.some(e => e.id === id)) { ElMessage.warning('该条目不在当前窗口内（可调大「条/页」或收窄时间范围后重试）'); return; }
       if (expandedId.value !== id) toggle(id);
       nextTick(() => document.getElementById('card-' + id)?.scrollIntoView({ block: 'center' }));
     }
-    async function loadAnalyze() {
-      ana.loading = true;
-      try {
-        const q = new URLSearchParams();
-        q.set('top', '10');
-        if (fDates.value) { q.set('from', fDates.value[0]); q.set('to', fDates.value[1]); }
-        // R10：多选态走 agents=/projects= 合集键（与单选互斥，同 snapUrl）
-        if (fAgent.value) q.set('agent', fAgent.value);
-        else if (fAgents.value.length) q.set('agents', fAgents.value.join(','));
-        if (fProject.value) q.set('project', fProject.value);
-        else if (fProjects.value.length) q.set('projects', fProjects.value.join(','));
-        const j = await getJSON('/api/analyze?' + q.toString());
-        ana.data = j.ok ? j : null;
-      } catch { ana.data = null; }
-      finally { ana.loading = false; }
-    }
+
     // 点卡片页脚的 session → /api/session 拉会话聚合（正序轮次 + 汇总）。
     // 轮次正文仍走 /api/entry 懒加载：点开哪轮才取哪轮，大会话不一次读爆。
     const sessVisible = ref(false);
-    const sessLoading = ref(false);
-    const sessData = ref(null);      // /api/session 的返回：{count, tin..., from, to, models, entries[]}
-    const sessExpanded = ref(new Set()); // 弹层里已展开的轮次 id（点开才拉 /api/entry）
-    const sessDetails = ref({});     // id -> 详情（同 detailOf 的缓存结构，独立一份避免互相污染）
+    // R25 批 1：弹层里那一坨（轮次数据 / 展开态 / 逐轮详情缓存）搬进了 page/dialog-sess-timeline.js，
+    // 根只留「开哪个」这一个请求。点一次卡片页脚写一份，弹层 watch visible 起来时按它去拉。
+    const sessReq = ref(null);
     // agent / project 是**可选**的精确化参数：session 值跨 agent、跨项目都不保证唯一
     // （各解析器口径不同，本机实测 atomcode 就有不同项目下的同名 session）。
     // 不传 == 老行为（只按 key 匹配），所以弹层原来的调用点不受影响。
-    async function openSession(key, agent, project) {
+    function openSession(key, agent, project) {
       if (!key) { ElMessage.warning('该条目没有会话标识'); return; }
-      sessVisible.value = true; sessLoading.value = true; sessData.value = null;
-      sessExpanded.value = new Set(); sessDetails.value = {};
-      try {
-        const j = await getJSON('/api/session?key=' + encodeURIComponent(key)
-          + (agent ? '&agent=' + encodeURIComponent(agent) : '')
-          // project 传**原始写法**：服务端按 projKey 两边归一后比（projKey 幂等），两种写法都能命中
-          + (project ? '&project=' + encodeURIComponent(project) : ''));
-        sessData.value = j.ok ? j : null;
-        if (!j.ok) ElMessage.error(j.error || '会话加载失败');
-      } catch (e) { ElMessage.error('会话加载失败：' + e.message); }
-      finally { sessLoading.value = false; }
-    }
-    function sessDetailOf(id) { return sessDetails.value[id] || null; }
-    async function sessToggle(id) {
-      const s = new Set(sessExpanded.value);
-      if (s.has(id)) { s.delete(id); sessExpanded.value = s; return; }
-      s.add(id); sessExpanded.value = s;
-      if (!sessDetails.value[id]) {
-        try { sessDetails.value = { ...sessDetails.value, [id]: prepDetail(await getJSON('/api/entry?id=' + encodeURIComponent(id))) }; }
-        catch (e) { ElMessage.error('详情加载失败：' + e.message); }
-      }
+      // project 传**原始写法**：服务端按 projKey 两边归一后比（projKey 幂等），两种写法都能命中
+      sessReq.value = { key, agent, project };
+      sessVisible.value = true;
     }
 
     // ---- R6 会话视图：按会话浏览 + 逐轮逐事件轨迹（view='sess'）----
@@ -2310,48 +727,14 @@ const app = createApp({
     // （反方向是安全的：不在 EVENT_AGENTS 的 agent 永远加载不到 events，告警照常显示。）
     const sessHasEvents = computed(() => Object.keys(sessEvRows.value).length > 0);
 
-    // 会话级的「相对时间」：列表里一眼看出哪个会话是刚跑过的
-    const fmtAgo = t => {
-      if (!t) return '—';
-      const d = Date.now() - t;
-      if (d < 60000) return '刚刚';
-      if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
-      if (d < 86400000) return Math.floor(d / 3600000) + ' 小时前';
-      if (d < 86400000 * 30) return Math.floor(d / 86400000) + ' 天前';
-      return new Date(t).toLocaleDateString('zh-CN');
-    };
-    // 合计 token 一律现算：/api/session 与它的 entries[] 只给 tin/tout/tcache，**没有** total 字段
-    // （服务端 sessionsAgg 是在返回前现算 total 的，这里跟它同一口径）。
-    const sumTok = o => ((o && o.tin) || 0) + ((o && o.tout) || 0) + ((o && o.tcache) || 0);
-
     // 会话列表跟着左侧筛选走：在会话视图里改 agent / 项目 / 时间范围，列表必须跟着收窄
     // （服务端 /api/sessions 与 /api/daily 同口径，传的就是这三个参数）。
     // 只在会话视图里重拉：日志视图下改筛选由 loadSnapshot 负责，这里再拉一次纯属浪费。
     watch([fAgent, fProject, fDates], () => { if (view.value === 'sess') loadSessions(); });
     // 切回会话视图时刷新一次（列表已经有数据才走到这里；第一次切过去由 switchView 拉，两条路径互斥）
     watch(view, () => { if (view.value === 'sess' && sessList.value.length) loadSessions(); });
-    // 聚合量（按天/整个范围）用的耗时格式：拿上面那个格式会算出「30089m41s」——200 天合计 501 小时，
-    // 分针读法到这儿就不可读了。单条卡片仍用 fmtDur（那里都是分钟级）。
-    const fmtDurBig = ms => {
-      if (!ms) return '—';
-      const h = ms / 3600000;
-      if (h >= 48) return (h / 24).toFixed(1) + '天';
-      if (h >= 1) return h.toFixed(1) + 'h';
-      return fmtDur(ms);
-    };
-    const fmtTime = t => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—';
     // 无模型条目的标题：trace 显示轨迹名；codebuddy/workbuddy 显示 ai-title 会话标题；
     // 旧格式无统计；claude 未收到回复的轮显示进行中
-    // 模型名一律先落成字符串再拼。原因：卡片标题就是 models.join(', ')，而 join 对非字符串一律调
-    // toString —— 只要数组里混进一个对象（某个 agent 的某个版本把 model 写成 {slug:…}），标题就会
-    // 变成「[object Object], [object Object]…」：日志本身没坏，看起来却像整张卡片乱了。
-    // 服务端已经统一强制过（见 agent-acta-server.mjs 的 modelName / modelList）；这里是页面侧第二道，
-    // 因为页面比服务端好更新——老服务端配新页面时也得能正常显示。
-    const modelText = list => (list || []).map(m => {
-      if (typeof m === 'string') return m.trim();
-      if (m && typeof m === 'object') return String(m.slug || m.id || m.model_id || m.name || '').trim();
-      return m == null ? '' : String(m);
-    }).filter(Boolean).join(', ');
     const titleOf = e => {
       const mt = modelText(e.models);
       if (mt) return mt;
@@ -2362,17 +745,7 @@ const app = createApp({
       if (e.agent === 'claude' && !e.calls && isLive(e.id)) return '(进行中)';
       return '(无模型信息)';
     };
-    // R20：工具名摘要收进「N 工具」旁的问号悬浮层（完整列表，不再截 5 个），详情仍展开完整工具列表。
-    const toolList = e => Object.entries(e.toolNames || {})
-      .filter(([n, c]) => n && c > 0)
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const agentLetter = a => ({ atomcode: 'A', codebuddy: 'C', workbuddy: 'W' })[a] || (String(a || '?')[0] || '?').toUpperCase();
-    // 上下文进度条的分子是「这一轮结束时的上下文占用」，**不是 Token 合计**——
-    // 合计（e.total）是轮内各次调用的累加，跑 80 轮能到千万级，拿它除以窗口会永远贴着 100%。
-    // atomcode 有真实末轮占用（e.ctxUsed = meta.total_tokens = 末轮 prompt+completion）；
-    // 其余 agent 只有累加值可近似，退回 e.total（原来就是这个行为，别改）。
-    const ctxUsed = e => e.ctxUsed != null ? e.ctxUsed : e.total;
-    const ctxPct = e => e.ctx ? Math.min(100, Math.round(ctxUsed(e) / e.ctx * 100)) : 0;
+
     const detailOf = id => details[id];
 
     // 项目名归一化（projNorm / projKey）与时间窗口起点（rangeDayStart）**不在本文件里** ——
@@ -2429,12 +802,6 @@ const app = createApp({
     const sideAgents = computed(() => [...new Set([...Object.keys(agentsMeta.value), ...Object.keys(agents.value)])].sort());
 
     // ----- 图标 / 颜色 -----
-    const agentColor = name => {
-      if (AGENT_COLORS[name]) return AGENT_COLORS[name];
-      let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-      return PALETTE[h % PALETTE.length];
-    };
-    const agentIcon = name => AGENT_ICONS[name] ? '/vendor/svg/' + AGENT_ICONS[name] : null;
     const isDisabled = name => { const m = agentsMeta.value[name]; return !!m && m.enabled === false; };
     const isMissing = name => { const m = agentsMeta.value[name]; return !!m && !!m.missing; };
     // R16：图标级 agent —— 只有图标、没有解析器，永远不会被自动发现（侧栏与「添加 agent」都要明示）
@@ -2442,39 +809,7 @@ const app = createApp({
     // 进行中的轮：只认「最新一条 + 服务端明确未结束 + 最近仍有活动」；trace 为一次性写入，不参与。
     const LIVE_STALE_MS = 5 * 60 * 1000;
     const isLive = id => liveIds.value.has(id);
-    // 前缀匹配表：模型名以这些前缀开头即命中（hy3/hy-t1→混元、seedance→豆包等），优先于子串匹配
-    const MODEL_PREFIX_ICONS = [
-      ['deepseek', 'deepseek-color.svg'],
-      ['qwen', 'qwen-color.svg'],
-      ['glm', 'zai.svg'], ['chatglm', 'chatglm-color.svg'], ['zhipu', 'zhipu-color.svg'],
-      ['doubao', 'doubao-color.svg'], ['seed', 'doubao-color.svg'], // seedance/seed1.6 等字节系→豆包
-      ['hy', 'hunyuan-color.svg'], ['hunyuan', 'hunyuan-color.svg'],
-      ['kimi', 'kimi.svg'], ['moonshot', 'moonshot.svg'],
-      ['gemini', 'gemini-color.svg'],
-      ['grok', 'grok.svg'],
-      ['claude', 'claude-color.svg'],
-      ['gpt', 'openai.svg'], ['o3', 'openai.svg'], ['o4', 'openai.svg'],
-      ['minimax', 'minimax-color.svg'], ['abab', 'minimax-color.svg'],
-      ['ernie', 'wenxin-color.svg'], ['wenxin', 'wenxin-color.svg'],
-      ['mimo', 'xiaomimimo.svg'],
-      ['pangu', 'huawei-color.svg'],
-      ['yuanbao', 'yuanbao-color.svg'],
-      ['mai-code', 'copilot.svg'], // 蚂蚁 mai-code 系模型（mai-code-xxx）借 GitHub Copilot 图标
-      ['muse', 'meta-color.svg'], // Muse 系模型（muse-xxx）
-      ['nemotron', 'nvidia-color.svg'], // Nemotron 系模型（nemotron-xxx）
-      ['ling-', 'antgroup-color.svg'], // 蚂蚁百灵 Ling 系模型（ling-xxx）
-    ];
-    const modelIcon = models => {
-      const list = models || [];
-      for (const m of list) {
-        const s = String(m).toLowerCase();
-        for (const [p, f] of MODEL_PREFIX_ICONS) if (s.startsWith(p)) return '/vendor/svg/' + f;
-      }
-      const joined = modelText(list).toLowerCase();   // 非字符串一律先落成字符串，否则 {slug:…} 会变成 "[object object]" 匹配不上任何前缀
-      for (const [k, f] of MODEL_ICONS) if (joined.includes(k)) return '/vendor/svg/' + f;
-      return null;
-    };
-    const iconOf = e => modelIcon(e.models) || agentIcon(e.agent);
+
     const pathTip = name => {
       const m = agentsMeta.value[name];
       if (!m) return '';
@@ -2552,82 +887,33 @@ const app = createApp({
       else if (command === 'trae-clear') clearTraeKey(name);
     }
     function openAdd() {
-      addForm.name = ''; addForm.path = ''; addError.value = ''; addTried.value = [];
-      addVisible.value = true;
+      addVisible.value = true;   // 表单重置在组件里（打开时清空）
     }
-    async function submitAdd() {
-      if (!addForm.name.trim()) { addError.value = '请填写 agent 名称'; return; }
-      addError.value = ''; addTried.value = []; addLoading.value = true;
-      try {
-        const j = await getJSON('/api/agents', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: addForm.name, path: addForm.path || undefined }),
-        });
-        if (!j.ok) { addError.value = j.error || '添加失败'; addTried.value = j.tried || []; return; }
-        ElMessage.success('已添加 ' + j.name + '（' + j.kind + ' 格式 · ' + (j.sessions || j.traces) + '）');
-        addVisible.value = false;
-        await Promise.all([loadAgents(), loadSnapshot()]);
-      } catch (e) { addError.value = e.message; }
-      finally { addLoading.value = false; }
+    // 组件加完 agent 的收尾：重拉列表与快照（改前这段在 submitAdd 里）
+    async function onAgentAdded() {
+      await Promise.all([loadAgents(), loadSnapshot()]);
     }
-    // ----- 环境诊断：列出每个候选 agent 的探测结果与未接入的原因 -----
-    const diag = reactive({ visible: false, loading: false, error: '', rows: [], platform: '', dataDir: '', port: '', version: '', build: '' });
-    async function openDiagnose() {
-      diag.visible = true;
-      diag.loading = true; diag.error = '';
-      try {
-        const j = await getJSON('/api/diagnose');
-        if (!j.ok) throw new Error(j.error || '诊断失败');
-        diag.rows = j.agents || [];
-        diag.platform = j.platform || '';   // 截图发回来时能自证是哪台机器（四平台验证靠它）
-        diag.dataDir = j.dataDir || ''; diag.port = j.port || '';
-        diag.version = j.version || ''; diag.build = j.build || '';
-      } catch (e) { diag.error = '诊断失败：' + e.message; }
-      finally { diag.loading = false; }
-    }
+    // ----- 环境诊断（R25 批 1 起是 page/dialog-diag.js 组件）-----
+    // 根只留开关：探测结果、加载态、错误都在组件里（改前那个 reactive 一并搬走了）。
+    const diagVisible = ref(false);
+    // getJSON 是组件们唯一需要从根借的东西：接口 404 要点亮顶部版本红条，那段判断只有根这一份。
+    // 谁去 fetch 都行，但错误口径不能各写一套（弹层里重写一遍 = 红条对弹层失效）。
+    provide('getJSON', getJSON);
 
     // ---- 上下文窗口表 ----
     // 只服务于 claude 卡片的进度条分母（别的 agent 自带窗口字段）。页面只管编辑，
     // 查表与重算都在服务端 —— 改完表要重算已经扫出来的条目，那是服务端的事（见 setCtxWindows）。
-    const ctxw = reactive({ visible: false, loading: false, saving: false, rows: [], unknown: [] });
-    const ctxUnfilled = ref(0);   // 侧栏徽章：日志里出现过、表里查不到窗口的模型数
-    async function loadCtxWindows(open) {
-      if (open) { ctxw.visible = true; ctxw.loading = true; }
+    // R25 批 1：表本身（rows/unknown/编辑态）搬进了 page/dialog-ctxw.js，根只留两样东西：
+    //   · visible —— 开关（侧栏项点开、弹层关闭时回写）
+    //   · ctxUnfilled —— 侧栏那枚「待填 N」徽章的数（弹层拉完/保存完上报，改动前也是同一份数）
+    const ctxwVisible = ref(false);
+    const ctxUnfilled = ref(0);
+    // 侧栏徽章用：只拉一次、失败静默（打开弹层时会再拉一次并上报）
+    async function refreshCtxUnfilled() {
       try {
         const j = await getJSON('/api/ctxwindows');
-        if (!j.ok) throw new Error(j.error || '读取失败');
-        ctxw.rows = (j.windows || []).map(r => ({ name: r.name, value: r.value, builtin: !!r.builtin }));
-        ctxw.unknown = j.unknown || [];
-        ctxUnfilled.value = ctxw.unknown.length;
-      } catch (e) {
-        if (open) ElMessage.error('读取上下文窗口表失败：' + e.message);
-      } finally { if (open) ctxw.loading = false; }
-    }
-    function openCtxWindows() { loadCtxWindows(true); }
-    function addCtxRow(model) {
-      if (ctxw.rows.some(r => r.name === model)) { ElMessage.info('这个模型已经在表里了'); return; }
-      ctxw.rows.push({ name: model, value: 200000, builtin: false });
-      ctxw.unknown = ctxw.unknown.filter(u => u.model !== model);
-    }
-    async function saveCtxWindows() {
-      ctxw.saving = true;
-      try {
-        // 整表提交：空名字的行丢掉，0/空 = 停用（照常提交，否则内置那条默认删不掉）
-        const windows = ctxw.rows
-          .map(r => ({ name: String(r.name || '').trim(), value: Number(r.value) > 0 ? Math.round(Number(r.value)) : 0 }))
-          .filter(r => r.name);
-        const j = await getJSON('/api/ctxwindows', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ windows }),
-        });
-        if (!j.ok) throw new Error(j.error || '保存失败');
-        ctxw.rows = (j.windows || []).map(r => ({ name: r.name, value: r.value, builtin: !!r.builtin }));
-        ctxw.unknown = j.unknown || [];
-        ctxUnfilled.value = ctxw.unknown.length;
-        ElMessage.success(j.changed ? '已保存，重算了 ' + j.changed + ' 张卡片' : '已保存');
-      } catch (e) {
-        ElMessage.error('保存失败：' + e.message);
-      } finally { ctxw.saving = false; }
+        if (j.ok) ctxUnfilled.value = (j.unknown || []).length;
+      } catch {}
     }
 
     async function toggleAgentUI(name, enabled) {
@@ -3003,9 +1289,17 @@ const app = createApp({
       let j = null; try { j = await r.json(); } catch {}
       if (!j || !j.build) return;
       const mine = PAGE_BUILD_OK ? PAGE_BUILD : '';
-      versionMismatch.value = (mine && j.build === mine) ? ''
-        : '服务在跑 ' + (j.version || '?') + '/' + j.build
+      if (!(mine && j.build === mine)) {
+        versionMismatch.value = '服务在跑 ' + (j.version || '?') + '/' + j.build
           + (mine ? '，这张页面来自 ' + mine : '，而这张页面没有版本标记（服务是旧版、没往页面里注入，或这页是浏览器缓存的旧副本）') + '。';
+        return;
+      }
+      // 服务版对上了，再看页面文件（html + /page/*.js + /page/style.css）：
+      // 编辑页面文件后没刷新、或浏览器里留着旧标签页时，这一枚会对不上 —— 提示刷新即可（不是错配事故）。
+      const mineFiles = PAGE_FILES_OK ? PAGE_FILES_BUILD : '';
+      versionMismatch.value = (j.pageBuild && mineFiles && j.pageBuild !== mineFiles)
+        ? '页面文件更新过（本页 ' + mineFiles + '，服务现在发的是 ' + j.pageBuild + '）—— 刷新一下即可。'
+        : '';
     }
 
     function applyRemove(ids, agentCounts, projectCounts) {
@@ -3037,7 +1331,16 @@ const app = createApp({
         // 老服务的 hello 里没有 build 字段 —— 那正是「旧服务在跑」，交给 checkVersion 去问清楚（别在这儿下结论）。
         if (j.build !== undefined && PAGE_SERVED) {
           const mine = PAGE_BUILD_OK ? PAGE_BUILD : '';
-          versionMismatch.value = (mine && j.build === mine) ? '' : '服务换成了 ' + j.build + '（本页来自 ' + (mine || '未知版本') + '），刷新一下即可。';
+          if (!mine || j.build !== mine) {
+            versionMismatch.value = '服务换成了 ' + j.build + '（本页来自 ' + (mine || '未知版本') + '），刷新一下即可。';
+          } else {
+            // build 一致才轮到页面文件指纹：BUILD 不哈希 page/ 下的文件（R25 批 0），
+            // 只改了页面文件的话 build 不变 —— 少了这一段，「编辑页面 + 重启服务」开着的老标签页永远发现不了。
+            const mineFiles = PAGE_FILES_OK ? PAGE_FILES_BUILD : '';
+            versionMismatch.value = (j.pageBuild && mineFiles && j.pageBuild !== mineFiles)
+              ? '页面文件更新过（本页 ' + mineFiles + '，服务现在发的是 ' + j.pageBuild + '）—— 刷新一下即可。'
+              : '';
+          }
         }
         return;
       }
@@ -3083,7 +1386,7 @@ const app = createApp({
     loadSnapshot();
     loadAgents();
     checkVersion();       // 与上面三条并行，不阻塞首屏
-    loadCtxWindows(false); // 只为侧栏那个「待填 N」徽章，失败静默（打开面板时会再拉一次）
+    refreshCtxUnfilled(); // 只为侧栏那个「待填 N」徽章，失败静默（打开弹层时会再拉一次并上报）
     // R6：首屏就带 #view=sess 打开时，视图在 restoreFromHash 里已经还原成 'sess' 了（那是第一份快照之前跑
     // 的 IIFE，那里只改状态、不发请求）。会话列表放在这一批启动请求之后拉：几个请求都是并行的、服务端
     // 统一 whenReady 等首扫就绪，谁先回来都不影响列表的正确性，但放在快照**之前**会让「还没就绪」的空
@@ -3101,23 +1404,19 @@ const app = createApp({
       URL.revokeObjectURL(a.href);
     }
 
-    // ----- 用量统计（C2） -----
+    // ----- 用量统计（C2；R25 批 1 起模板与统计逻辑全在 page/dialog-stats.js）-----
     // 数据来自 /api/daily：服务端在同一套筛选集（agent / 项目 / 时间范围）上按自然日分桶，
     // 且**不受「条/页」窗口限制**——所以这里的合计常常比列表标题那句「共 N 条」大，那不是 bug，
     // 是「统计口径不跟着显示档位变」的刻意选择（按天聚合要是被 2000 条窗口截断，换个档位数字就变，没法信）。
-    const stats = reactive({
-      visible: false, loading: false, error: '', label: '全部时间', filterText: '', days: [], totals: {}, withCache: true,
-      tab: 'day',   // 明细区一次只显示一屏：按天表格 / 按模型列表（同时摆出来每块只剩百来像素）
-      viewN: 7, viewEnd: null,   // 图表可视窗口：默认最近 7 天；viewEnd=null = 贴最新一侧
-      modelsLoading: false, modelError: '',   // 按模型跟着窗口重新取数（服务端聚合，前端切不了）
-      models: [], modelTotals: {}, noModel: 0, multi: 0,   // 按模型那一块（/api/models）
-    });
-    const hoverDay = ref('');
-    // 段高（%）超过它才在段之间留 2px 缝：约等于 5px（图表内容高 123px）。
-    // 比这矮的段本来就只有 3px 的显示下限，再挖掉 2px 缝隙就只剩一根 1px 的线了。
-    const ST_GAP = 4;
+    // 根只剩三样：开不开（statsVisible）、递什么（statsReq）、弹层里换 agent 走侧栏那条路（onStatsAgentChange）。
+    // 统计图与列表用的是**同一份**条目，只是聚合维度不同：统计里没有「状态 / 搜索」这两个**客户端**筛选
+    // （它们是「在当前窗口里挑」，不是「看某个东西的全部」），要按它们统计得先说清楚语义。
+    const statsVisible = ref(false);
+    const statsReq = ref(null);
+    let statsReqN = 0;   // 只用来给 req 一个身份：开着弹层换 agent 时 visible 不变，组件靠 n 变化重算
 
-    // 「统计的是哪一份数据」必须写清楚：用户刚在侧栏点过 agent / 项目，看到的数字得能对上他那一下点击
+    // 「统计的是哪一份数据」必须写清楚：用户刚在侧栏点过 agent / 项目，看到的数字得能对上他那一下点击。
+    // 留在根是因为它读的是侧栏那份活状态（含项目分组名）——组件那边没有 projectGroups。
     function statsFilterText() {
       const parts = [fAgent.value ? 'agent = ' + fAgent.value
         : (fAgents.value.length ? 'agent ∈ ' + fAgents.value.join(', ') : '全部 agent')]; // R10：多选态如实写进统计口径
@@ -3127,235 +1426,38 @@ const app = createApp({
       } else parts.push('全部项目');
       return parts.join(' · ');
     }
-    async function openStats(keepRange) {
-      // 切 agent 时保住手选的日期区间（keepRange）：同一段时间跨 agent 对比才有意义。
-      // 先记下日期（下标在新数据里会移位，日期不会），取回新数据后再按日期恢复（越界自动收进新范围）。
-      const prevRange = keepRange ? statsRange.value : null;
-      stats.visible = true;
-      stats.loading = true;
-      stats.error = '';
-      try {
-        // 按天桶一次取回**整个筛选集**（窗口在前端切，缩放/拖动不用回服务端）；
-        // 「按模型」是另一套聚合维度，前端没有 天×模型 明细，跟着窗口单独取（见 fetchModels）。
-        // R22：时间范围与列表同一区间（显式 from/to，customBounds 口径），统计跟随列表筛选，不再各自为政。
-        const qs = new URLSearchParams();
-        if (fDates.value) { qs.set('from', fDates.value[0]); qs.set('to', fDates.value[1]); }
-        // R10：多选态走 agents=/projects= 合集键（与单选互斥，同 snapUrl）
-        if (fAgent.value) qs.set('agent', fAgent.value);
-        else if (fAgents.value.length) qs.set('agents', fAgents.value.join(','));
-        if (fProject.value) qs.set('project', fProject.value);
-        else if (fProjects.value.length) qs.set('projects', fProjects.value.join(','));
-        const j = await getJSON('/api/daily?' + qs.toString());
-        if (!j.ok) throw new Error(j.error || '统计失败');
-        stats.days = j.days || [];
-        stats.totals = j.totals || {};
-        stats.label = j.label || '全部时间';
-        stats.daysCapped = j.daysCapped || 0;
-        stats.filterText = statsFilterText();   // 记下「这份数字是按什么筛出来的」，中途改筛选也不会让已显示的数字对不上
-        hoverDay.value = '';
-        stats.tab = 'day';
-        stats.viewN = 7; stats.viewEnd = null;
-        if (prevRange) setViewByDates(prevRange[0], prevRange[1]);
-        stats.modelError = '';
-        queueModels(true);
-      } catch (e) { stats.error = '统计失败：' + e.message; }
-      finally { stats.loading = false; }
-    }
-    // 弹窗里的 agent 下拉：与左侧栏是**同一个**筛选（改了它，背后的请求列表也跟着变），重算统计但保住日期区间
-    async function statsAgentChange(name) {
-      await pickAgent(name || '');
-      openStats(true);
-    }
-
-    // 柱高按「当前这一档里的最大值」归一，而不是跟另一档共用纵轴：
-    // 含缓存时缓存占 95%+，共用一个分母的话「输入+输出」那档会整片贴地看不见。
-    // 代价是两档的纵轴刻度不同 —— 所以每档都自带「峰值」说明，别跨档比柱高。
-    const stDenom = computed(() => {
-      const f = stats.withCache ? (d => d.tin + d.tout + d.tcache) : (d => d.tin + d.tout);
-      return Math.max(1, ...stats.days.map(f));
-    });
-    // 统计区间（= 图表可视窗）：默认最近 7 天，**只由日期选择器改** —— 区间驱动卡片/明细/按模型全部数字，
-    // 曾在图上支持滚轮缩放、拖动平移，结果随手一滚底下数字全跳，撤了。
-    // 归一分母用**全部天数**的最大值（stDenom），不切区间重标 —— 跨区间比柱高才成立。
-    const statsView = computed(() => {
-      const days = stats.days, T = days.length;
-      if (!T) return { days: [], start: 0, end: 0, total: 0 };
-      const n = Math.min(Math.max(3, stats.viewN), T);
-      const end = stats.viewEnd == null ? T : Math.min(Math.max(Math.round(stats.viewEnd), n), T);
-      return { days: days.slice(end - n, end), start: end - n, end, total: T };
-    });
-    const statsBars = computed(() => statsView.value.days.map(d => {
-      const p = v => Math.max(0, Math.min(100, v / stDenom.value * 100));
-      const total = d.tin + d.tout + d.tcache;
-      return {
-        ...d, short: d.day.slice(5).replace('-', '/'),
-        hIn: p(d.tin), hOut: p(d.tout), hCache: stats.withCache ? p(d.tcache) : 0,
-        tip: d.day + '　合计 ' + fmtN(total) + '（输入 ' + fmtN(d.tin) + ' / 输出 ' + fmtN(d.tout) + ' / 缓存 ' + fmtN(d.tcache)
-          + '）　' + d.count + ' 条 · ' + fmtDurBig(d.dur),
-      };
-    }));
-    // x 轴标签抽稀：太密全写会糊成一团（柱本身仍是一天一根，不合并）
-    const statsTickEvery = computed(() => Math.max(1, Math.ceil(statsView.value.days.length / 9)));
-    // 悬停读数：没悬停时落在可视窗内**最近一个有数据的天**，这样打开就能看见「今天」的数字
-    const statsReadout = computed(() => {
-      const v = statsView.value;
-      const d = (hoverDay.value && v.days.find(x => x.day === hoverDay.value))
-        || [...v.days].reverse().find(x => x.count);
-      if (!d) return '可视范围内没有条目';
-      const total = d.tin + d.tout + d.tcache;
-      return (d.day === hoverDay.value ? '' : '最近：') + d.day.slice(5).replace('-', '/') + '　合计 ' + fmtN(total)
-        + '（输入 ' + fmtN(d.tin) + ' / 输出 ' + fmtN(d.tout) + ' / 缓存 ' + fmtN(d.tcache) + '）　' + d.count + ' 条 · ' + fmtDurBig(d.dur);
-    });
-    // 卡片 / 概况 / 明细表的数字全部按**可视窗**现算：天桶里字段是全的，切片求和即可，不用回服务端。
-    // 选的区间就是统计口径 —— 卡片、图表、明细表、按模型，四块永远在说同一段时间。
-    const statsViewTotals = computed(() => {
-      const t = { count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0 };
-      for (const d of statsView.value.days) {
-        t.count += d.count; t.tin += d.tin; t.tout += d.tout; t.tcache += d.tcache;
-        t.dur += d.dur; t.calls += d.calls; t.tools += d.tools;
-      }
-      t.total = t.tin + t.tout + t.tcache;
-      return t;
-    });
-    // 「按模型」按可视窗从服务端现取。窗口每次变（选区间/滚轮/拖动）都重新取：
-    // 防抖 250ms + 序号作废旧响应，快速连滚不会打架。
-    let modelTimer = null, modelSeq = 0;
-    async function fetchModels() {
-      const v = statsView.value;
-      if (!v.days.length) { stats.models = []; stats.modelTotals = {}; stats.noModel = 0; stats.multi = 0; return; }
-      // 「按模型」跟着统计弹窗的**可视窗**走（显式 from/to 就是可视窗），不重复带左侧区间：
-      // 服务端 customBounds(from,to) 优先于 range，即使带了符号也是这个区间算，不如不传。
+    // 点击那一刻把「筛哪一份」拼成请求参数递给弹层（组件自己不认识侧栏状态）。
+    // keepRange：弹层里换 agent 时保住手选的日期区间（同一段时间跨 agent 对比才有意义）。
+    function openStats(keepRange) {
       const qs = new URLSearchParams();
-      qs.set('from', v.days[0].day);
-      qs.set('to', v.days[v.days.length - 1].day);
+      if (fDates.value) { qs.set('from', fDates.value[0]); qs.set('to', fDates.value[1]); }
+      // R22：时间范围与列表同一区间（显式 from/to，customBounds 口径），统计跟随列表筛选，不再各自为政。
       // R10：多选态走 agents=/projects= 合集键（与单选互斥，同 snapUrl）
       if (fAgent.value) qs.set('agent', fAgent.value);
       else if (fAgents.value.length) qs.set('agents', fAgents.value.join(','));
       if (fProject.value) qs.set('project', fProject.value);
       else if (fProjects.value.length) qs.set('projects', fProjects.value.join(','));
-      const my = ++modelSeq;
-      stats.modelsLoading = true;
-      try {
-        const m = await getJSON('/api/models?' + qs.toString());
-        if (my !== modelSeq) return;   // 窗口又变了，旧响应作废
-        if (!m.ok) throw new Error(m.error || '按模型统计失败');
-        stats.models = m.models || [];
-        stats.modelTotals = m.totals || {};
-        stats.noModel = m.noModel || 0;
-        stats.multi = m.multi || 0;
-        stats.modelError = '';
-      } catch (e) { if (my === modelSeq) stats.modelError = '按模型统计失败：' + e.message; }
-      finally { if (my === modelSeq) stats.modelsLoading = false; }
+      statsReq.value = { qs: qs.toString(), filterText: statsFilterText(), keepRange: !!keepRange, n: ++statsReqN };
+      statsVisible.value = true;
     }
-    function queueModels(immediate) {
-      clearTimeout(modelTimer);
-      if (immediate) { fetchModels(); return; }
-      modelTimer = setTimeout(fetchModels, 250);
+    // 弹层里的 agent 下拉与左侧栏是**同一个**筛选：改了它，背后的请求列表也跟着变，然后重算统计（保住日期区间）
+    async function onStatsAgentChange(name) {
+      await pickAgent(name || '');
+      openStats(true);
     }
-    // 统计区间 ↔ 日期选择器：picker 显示的就是当前区间；手选区间直接定位。
-    // days 是按自然日连续分桶的，用字符串比较就能换算下标。
-    function setViewByDates(from, to) {
-      const days = stats.days, T = days.length;
-      if (!T || !from || !to) return;
-      const i0 = days.findIndex(d => d.day >= from);
-      let i1 = days.findIndex(d => d.day > to);
-      if (i1 === -1) i1 = T;
-      const start = Math.max(0, i0 === -1 ? 0 : i0);
-      const end = Math.min(T, Math.max(i1, start + 1));
-      stats.viewN = end - start;
-      stats.viewEnd = end;
-      hoverDay.value = '';
-    }
-    const statsRange = computed({
-      get() {
-        const v = statsView.value;
-        return v.days.length ? [v.days[0].day, v.days[v.days.length - 1].day] : null;
-      },
-      set(val) {
-        if (!val) return;
-        setViewByDates(val[0], val[1]);
-        queueModels();
-      },
-    });
-    // 数据范围外的日期禁选（第一天之前 / 最后一天之后）
-    function statsDisabledDate(t) {
-      const days = stats.days;
-      if (!days.length) return false;
-      const s = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
-      return s < days[0].day || s > days[days.length - 1].day;
-    }
-    const statsShortcuts = ['近7天', '近30天', '近90天'].map((text, i) => ({
-      text,
-      value: () => {
-        const d = stats.days, T = d.length;
-        return T ? [d[Math.max(0, T - [7, 30, 90][i])].day, d[T - 1].day] : [new Date(), new Date()];
-      },
-    })).concat([{ text: '全部', value: () => { const d = stats.days; return d.length ? [d[0].day, d[d.length - 1].day] : [new Date(), new Date()]; } }]);
-    const statsTiles = computed(() => {
-      const t = statsViewTotals.value, all = t.total || 0;   // 卡片跟可视窗走，不看全量 totals
-      // 占比：小于 10% 的留一位小数 —— 输出占 0.4% 时四舍五入成「0%」会被读成「这个数没意义/坏了」
-      const pct = v => { const p = all ? v / all * 100 : 0; return all ? '占比 ' + (p >= 10 ? Math.round(p) : p.toFixed(1)) + '%' : ''; };
-      return [
-        { k: 'in', label: '输入（不含缓存）', color: 'var(--s-in)', value: t.tin || 0, sub: pct(t.tin || 0) },
-        { k: 'out', label: '输出', color: 'var(--s-out)', value: t.tout || 0, sub: pct(t.tout || 0) },
-        { k: 'cache', label: '缓存命中', color: 'var(--s-cache)', value: t.tcache || 0, sub: pct(t.tcache || 0) },
-        // 合计按三项现算（服务端就是这么给的）：四个数字必须自洽，不然又是「合计 < 输入」那种卡片（§12）
-        { k: 'total', label: '合计', value: all, sub: '= 输入 + 输出 + 缓存' },
-      ];
-    });
-    const statsTableRows = computed(() => [...statsView.value.days].reverse());   // 只列可视窗内的天，新 → 旧，和列表一个方向
 
-    // 按模型：条形长度用**绝对占比**（该模型合计 / 全部合计），不是按第一名归一 ——
-    // 「deepseek 占七成」这种结论要一眼看得出来，归一化会把长尾拉得一样长。
-    // 三个分段各自 = 该分量 / 全部合计，所以三段加起来正好等于这一行的占比。
-    const statsModels = computed(() => {
-      const tot = stats.modelTotals.total || 1;
-      const rows = (stats.models || []).map(m => {
-        const share = m.total / tot * 100;
-        return {
-          ...m, wIn: m.tin / tot * 100, wOut: m.tout / tot * 100, wCache: m.tcache / tot * 100,
-          shareText: (share >= 1 ? share.toFixed(1) : share.toFixed(2)) + '%',
-          tip: m.names.join(' / ') + '\n' + m.count + ' 条 · 输入 ' + m.tin.toLocaleString()
-            + ' · 输出 ' + m.tout.toLocaleString() + ' · 缓存 ' + m.tcache.toLocaleString()
-            + '\nagent：' + Object.entries(m.agents).map(([k, v]) => k + ' ' + v).join('、'),
-        };
-      });
-      // 没有模型记录的条目单列一行（token 恒为 0，条形是空的）——不列出来的话，
-      // 「各行条数之和」会比对话框顶上的「共 N 条」少一千多，看着像漏数据
-      if (stats.noModel) rows.push({
-        key: '__none__', none: true, label: '(无模型记录)', names: [], count: stats.noModel,
-        total: 0, wIn: 0, wOut: 0, wCache: 0, shareText: '0%',
-        tip: '这些条目的日志里没有模型字段（gemini 的 logs.json、读不到 Cursor IDE 会话库的 cursor 转录、atomcode 元信息缺失等）。\n本机实测它们的 token 恒为 0，所以只在「条数」上占位。',
-      });
-      return rows;
-    });
-    // 「耗时」这个量本机数据上是不干净的：一个挂机轮能占掉当天 95%（实测单轮 63 小时）。
-    // 与其把总耗时当工作量报出去，不如把这种天数出来 —— 用户要拿它做决定，得先知道哪几天不能信。
-    // 「最长单轮占一半以上」要再加一道下限（当天总耗时 ≥ 1 小时）才成立：只有 4 条、合计 2 分钟的一天，
-    // 随手一条就能占一半，那不是挂机、是样本太小 —— 不加下限的话 20 个标记里大半是这种噪声。
-    const isHeavyDay = d => !!d.count && d.dur >= 3600000 && d.maxDur * 2 > d.dur;
-    const statsHeavyNote = computed(() => {
-      const bad = statsView.value.days.filter(isHeavyDay);   // 只数可视窗里的天，跟表格看到的行一致
-      if (!bad.length) return '';
-      const list = bad.slice(-3).map(d => d.day.slice(5) + '（' + Math.round(d.maxDur / d.dur * 100) + '%）').join('、');
-      return '本次统计里有 ' + bad.length + ' 天的耗时由单个挂轮主导，别当工作量看：' + list + (bad.length > 3 ? ' 等' : '') + '。';
-    });
-
-    // 统计图与列表用的是**同一份**条目，只是聚合维度不同：统计里没有「状态 / 搜索」这两个**客户端**筛选
-    // （它们是「在当前窗口里挑」，不是「看某个东西的全部」），要按它们统计得先说清楚语义。
     return {
       all, booting, agents, versionMismatch, pageBuild: PAGE_BUILD_OK ? PAGE_BUILD : '', fAgent, fSearch, fProject, fDates, fStatus, fLimit, shown, STEP, showNoLLM, rangeTotal, failCount,
       renderMd, prettyJson, copyRaw, toolJsonFold, toggleJsonFold, callOpen, toggleCallOut, toolText, fullIds,
-      sessVisible, sessLoading, sessData, sessExpanded, openSession, sessDetailOf, sessToggle, fmtDurBig,
-      ana, loadAnalyze, locateEntry,
+      sessVisible, sessReq, openSession, fmtDurBig,
+      locateEntry,
       pickAgent, pickProject, pickRange, updateHash,
-      stats, openStats, hoverDay, statsBars, statsTickEvery, statsReadout, statsTiles, statsTableRows, statsHeavyNote, isHeavyDay, ST_GAP, TrendCharts,
-      statsModels, statsView, statsViewTotals, statsRange, statsDisabledDate, statsShortcuts, statsAgentChange,
+      statsVisible, statsReq, openStats, onStatsAgentChange, TrendCharts,
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
       clientLaunching, launchClient,
-      agentsMeta, addVisible, addForm, addError, addTried, addLoading, toggleLoading, capped,
+      agentsMeta, addVisible, toggleLoading, capped,
       // Trae 解密按钮（模板里 v-if / @command / :disabled 直接用了这几个名字）：漏在这儿的话
       // _ctx.isTraeKeyAgent 是 undefined，v-if 一调用就抛 TypeError，整个 app.mount 失败 —— 表现是**整页白屏**，
       // 而且是渲染期崩的，顶栏的版本错配提示也不会出现，别往缓存/旧进程上查。
@@ -3367,11 +1469,10 @@ const app = createApp({
       secs, toggleSec, collapseCard, cardMemo,
       fmtN, fmtDur, fmtTime, agentLetter, ctxUsed, ctxPct, detailOf, titleOf, modelText, toolList,
       isQoder, fmtCredits, fmtPct,
-      mainScroll, showTop, onMainScroll, scrollMainTop,
       agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isIconOnly, isLive,
-      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, submitAdd, removeAgentUI, toggleAgentUI, exportJSON,
-      diag, openDiagnose,
-      ctxw, openCtxWindows, loadCtxWindows, saveCtxWindows, addCtxRow, ctxUnfilled,
+      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, onAgentAdded, removeAgentUI, toggleAgentUI, exportJSON,
+      diagVisible,
+      ctxwVisible, refreshCtxUnfilled, ctxUnfilled,
       // R6 会话视图（view='sess'）：状态、派生量、以及那几个动作都要在这里露出去
       view, switchView, loadSessions, sessList, sessListLoading, sessListCapped, sessListError,
       sessSearch, sessSort, sessListFiltered, sessPick, pickSession, sessCur, sessCurLoading,
@@ -3388,6 +1489,21 @@ app.use(ElementPlus);
 if (ElementPlusIconsVue) {
   for (const [k, c] of Object.entries(ElementPlusIconsVue)) app.component(k, c);
 }
+// R25 批 1/2/3：组件注册一律在这儿做（方案 C 拍板）—— 根 script 最后执行，时序天然安全，
+// 组件之间互相引用（组件模板里再写组件标签）不需要各自的 components: 声明，也就没有
+// 「文件加载顺序错 → 引用到 undefined → prod 静默空白」这个坑。名字必须与组件文件的 name 一致
+// （test/page-components-test.mjs 两头对）。
+app.component('aa-dialog-diag', AACTA.DialogDiag);
+app.component('aa-dialog-add-agent', AACTA.DialogAddAgent);
+app.component('aa-dialog-ctxw', AACTA.DialogCtxw);
+app.component('aa-dialog-sess-timeline', AACTA.DialogSessTimeline);
+app.component('aa-dialog-stats', AACTA.DialogStats);
+app.component('aa-topbar', AACTA.Topbar);
+app.component('aa-sidebar', AACTA.Sidebar);
+app.component('aa-sess-view', AACTA.SessView);
+// 批 4：卡片先登记（aa-log-view 的模板里用它）—— 注册都在 app.mount 之前，解析时机安全
+app.component('aa-log-card', AACTA.LogCard);
+app.component('aa-log-view', AACTA.LogView);
 app.mount('#app');
 </script>
 </body>

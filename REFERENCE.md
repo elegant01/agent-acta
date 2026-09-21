@@ -186,7 +186,7 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
 atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQLCipher 库等）完整说明见 **LOGFORMATS.md**。
 
 - **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）
-- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes`
+- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax`
   在 `~/.<name>`、`%APPDATA%\<name>`、Application Support/<name>、`~/.config/<name>` 等位置自动嗅探，命中即注册（`source:auto`），目录消失自动摘除。
   注意 **zcode 是例外形态**：它的会话不在目录里，而在 SQLite 库 `~/.zcode/cli/db/db.sqlite`（只读）——所以「ZCode 聊了几轮、这里却扫不到」在 1.8.4 起不再发生
   **opencode 也是例外形态**：会话全在 `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，**不需要密钥**），
@@ -200,6 +200,8 @@ atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQL
   **hermes 也是例外形态**：会话全在 SQLite 库 `state.db`（Win=`%LOCALAPPDATA%\hermes`、mac/Linux=`~/.hermes`，`HERMES_HOME` 指到哪认到哪，只读打开），
   按页头 + `sessions`/`messages`/`session_model_usage` 三张表验明正身；但它**没有逐轮 token**（DB 只有会话聚合），
   真实用量从同目录 `logs/agent.log` 的 `API call #N` 行按轮窗口配对 —— 日志滚掉时该轮退回 0 token，口径见 LOGFORMATS.md 的 hermes 一节。
+   **minimax 也是例外形态**：会话在 `~/.minimax/v2/sessions/YYYY/MM/DD/<…-session_<id>>/messages.jsonl`（`v2/sessions` 要下探四层才到会话目录），
+   usage/model/stopReason 全在消息行的 `message` 里；token 口径是 `tin = input` 直接取（input 不含 cache），ctx 分母取同目录 `llm-call.json` 的 `maxTokens`，见 LOGFORMATS.md 的 minimax 一节。
 - **手动添加**：侧栏 Agent 标题右侧 `+`，填名字（留空路径自动探测）或直接指定 `sessions` / `projects` / `traces` 目录
 - 目录在但格式没认出来 → 用 `GET /api/diagnose`（侧栏「环境诊断」）逐条看原因
 
@@ -476,8 +478,10 @@ agentacta --stop && node <本目录>/agent-acta-server.mjs --ensure && curl http
 服务脚本内容一变就把在跑的重启成源码版）。判据取进程命令行，或比对 `GET /api/version` 的 `build`
 与两份脚本各自的 SHA1。
 
-服务只从**自己脚本所在的目录**读 `agent-acta-page.html` 和 `vendor/`，所以「服务跑哪份，页面就是哪份」。
-反过来：**改页面只要刷新浏览器**（页面是每个请求现读的），**改服务端才需要重启**。
+服务只从**自己脚本所在的目录**读 `agent-acta-page.html`、`page/`（页面拆出的 `style.css` 与各 `*.js`，2026-09-21 R25 批 0 起）和 `vendor/`，所以「服务跑哪份，页面就是哪份」。
+反过来：**改页面（含 `page/` 下的文件）只要刷新浏览器**（都是每个请求现读、`no-store`），**改服务端才需要重启**。
+⚠️ 只改了 `page/` 下的文件时 `build` 指纹**不变**（BUILD 只哈希服务脚本），页面顶部不会立刻报版本不一致；
+新开的标签页会拿到新文件，**开着的旧标签页等 SSE 重连时才会出现「页面文件更新过…刷新一下即可」的红条**（比对的是第二枚指纹 `pageBuild`）。
 
 ⚠️ 两个容易踩的坑：
 - `agentacta` 这个 npm shim 指向**全局安装副本**（`%APPDATA%\npm\node_modules\agent-acta\`，真拷贝）。

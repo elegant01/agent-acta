@@ -52,6 +52,7 @@ import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_N
 import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
 import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/opencode.mjs';
 import { scanHermes, hermesScanErr, hermesEntryContent } from './parsers/hermes.mjs';
+import { scanMavis, mavisEntryContent } from './parsers/minimax.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
@@ -129,6 +130,9 @@ const INDEX_DIR = path.join(DATA_DIR, 'index');
 // --stop 的兜底线索；判活仍以端口为准。按端口分文件：换 AGENT_LOG_PORT 起第二个实例时不会互相覆盖
 const PID_FILE = path.join(DATA_DIR, 'server-' + PORT + '.pid');
 const PAGE_FILE = path.join(ROOT, 'agent-acta-page.html');
+// R25 批 0：主页面拆出的静态文件（shared.js / style.css / 后续各组件）。路由见 '/page/' 分支，
+// 指纹见 pageBuild()，启动自检见 server.listen 回调。
+const PAGE_DIR = path.join(ROOT, 'page');
 // 桌面小卡片页（/widget）：与主页同一进程伺候、同一套指纹注入，但**不引共享片段**——
 // 卡片不做项目筛选，用不上 projKey；依赖越少，这张小页挂掉的面越小。
 const WIDGET_FILE = path.join(ROOT, 'agent-acta-widget.html');
@@ -153,6 +157,18 @@ const BUILD = (() => {
   try { return crypto.createHash('sha1').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex').slice(0, 12); }
   catch { return 'unknown'; }
 })();
+// 页面文件指纹（R25 批 0）= 主页面 html + page/ 下所有 .js/.css（按文件名排序，名字也进哈希 —— 改名同样算变）。
+// 与 BUILD 的分工：BUILD 只哈希服务端脚本，页面拆出 /page/ 之后「只改页面文件」不会让它变；
+// 页面侧比对 /api/version 里的这一枚，抓的是「浏览器里跑着旧页面、磁盘上已是新页面文件」。
+// 每次请求现算（几笔小文件，开销可忽略）：想让「编辑页面文件后 reload」立刻见效、且不改服务就不必重启。
+function pageBuild() {
+  try {
+    const parts = [fs.readFileSync(PAGE_FILE, 'utf8')];
+    for (const f of fs.readdirSync(PAGE_DIR).filter(n => /\.(js|css)$/.test(n)).sort())
+      parts.push(f + '\x00' + fs.readFileSync(path.join(PAGE_DIR, f), 'utf8'));
+    return crypto.createHash('sha1').update(parts.join('\x00')).digest('hex').slice(0, 12);
+  } catch { return 'unknown'; }
+}
 const SNAPSHOT_LIMIT = 2000;
 const DEFAULT_SCAN_MS = 3000;     // 前端可在 UI 上调；0 = 暂停定时扫描（手动刷新仍可用）
 const SCAN_CHOICES = [0, 1000, 2000, 3000, 5000, 10000];
@@ -183,7 +199,7 @@ const DEFAULT_AGENTS = {
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 // traework 与 trae 都在名单里：装在同一台机器上的两个产品（Trae CN / Trae Work / Trae SOLO）
 // 各自走 NAME_ALIASES 中的不同别名，被 sniffBase 区分成 tracecode 与 tracework 两个 kind。
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes'];
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'minimax'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
 
@@ -657,7 +673,9 @@ function discoverAgents() {
       }
       // source:auto 的 kind 可能因解析器升级而过时（如 codex 早期被当成 atomcode），重新嗅探自愈
       if (cur.source === 'auto' && cur.sessions) {
-        const base = cur.kind === 'copilot' ? cur.sessions : path.dirname(cur.sessions);
+        // copilot / minimax 的 sessions 本身就是「根目录」（copilot=session-state、minimax=v2/sessions），
+        // dirname 会爬到更上层导致重新嗅探认错成 atomcode —— 这两种直接拿 sessions 本身重嗅探。
+        const base = (cur.kind === 'copilot' || cur.kind === 'minimax') ? cur.sessions : path.dirname(cur.sessions);
         const re = sniffBase(base);
         if (re && (re.kind !== cur.kind || re.sessions !== cur.sessions)) {
           const old = cur.kind;
@@ -887,6 +905,8 @@ function scanBranch(conf) {
     case 'claude': return { kind: 'claude', list: conf.sessions };
     // doubao（豆包 Work 智能体）：list = .sessions 根，解析器内部枚举 <会话>/agents/<agent>/system/trajectory.jsonl
     case 'doubao': return { kind: 'doubao', list: conf.sessions };
+    // minimax（Mavis 本地运行时）：list = v2/sessions 根，解析器内部按 y/m/d/session_<id> 四层下探
+    case 'minimax': return { kind: 'minimax', list: conf.sessions };
     case 'generic-jsonl': return { kind: 'generic-jsonl', list: conf.sessions };
     case 'buddyjsonl': return { kind: 'buddyjsonl', list: conf.sessions };
     case 'codex': return { kind: 'codex', list: conf.sessions };
@@ -963,6 +983,9 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'opencode') scanOpencode(agent, b.list);
     // hermes（Hermes Agent）：会话全在 state.db（明文 SQLite），逐次用量在旁路 agent.log（见 parsers/hermes.mjs）
     else if (b.kind === 'hermes') scanHermes(agent, b.list);
+    // minimax（Mavis 本地运行时）：v2/sessions/YYYY/MM/DD/<session-id>/messages.jsonl，逐行 off 增量
+    // 续读；usage/model/stopReason 都在消息行内、不必依赖旁路日志（见 parsers/minimax.mjs）。
+    else if (b.kind === 'minimax') scanMavis(agent, b.list);
     // traedb：库优先 + 读不出来回退 renderer.log（两边的取舍见 scanTraeAgent）
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
     // kimi 可能有多个根（CLI 的 ~/.kimi-code + 桌面版的 runtime/kimi-code/home），逐个扫
@@ -1312,6 +1335,9 @@ function entryContent(id, full) {
     }
     // traedb：同 zcode —— 扫描时已把整轮（用户输入 / 正文 / 工具 / 逐次调用 / 事件流）解析进内存，直接读
     if (src.kind === 'traedb') return traeDbEntryContent(src, full);
+    // minimax（Mavis 本地运行时）：详情不走内存——重读 messages.jsonl 按 src.turn 过滤，
+    // 正文分段、工具按 toolCallId 回填、calls 逐次明细（usage 取 assistant 行 message.usage）。
+    if (src.kind === 'minimax') return mavisEntryContent(src, full);
     // tracecode / tracework：详情从 renderer.log 重解析指定 sessionId 的全部事件
     //（扫描只存了 entry 概要，详情页要逐事件展开；与 codearts/codex 同款「重读文件按 turn 过滤」）
     if (src.kind === 'tracecode' || src.kind === 'tracework') {
@@ -2141,7 +2167,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/version') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ ok: true, version: VERSION, build: BUILD, platform: process.platform, pid: process.pid }));
+    res.end(JSON.stringify({ ok: true, version: VERSION, build: BUILD, pageBuild: pageBuild(), platform: process.platform, pid: process.pid }));
     return;
   }
   if (u.pathname === '/') {
@@ -2152,6 +2178,7 @@ const server = http.createServer((req, res) => {
       // 页面文件里只有 __AGENT_LOG_SHARED__ 占位符、没有第二份实现 —— 两端漂移在结构上不可能。
       const html = fs.readFileSync(PAGE_FILE, 'utf8')
         .split('__AGENT_LOG_BUILD__').join(BUILD)
+        .split('__AGENT_LOG_PAGE_BUILD__').join(pageBuild())
         .split('__AGENT_LOG_SHARED__').join(SHARED_JS);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store'); // 本地服务，重取一次的开销可以忽略；缓存带来的错配代价大得多
@@ -2183,6 +2210,23 @@ const server = http.createServer((req, res) => {
       const buf = fs.readFileSync(fp);
       res.setHeader('Content-Type', MIME[path.extname(fp)] || 'application/octet-stream');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.end(buf);
+    } catch { res.statusCode = 404; res.end('not found'); }
+    return;
+  }
+  if (u.pathname.startsWith('/page/')) {
+    // R25 批 0：主页面拆出的静态文件。防穿越与 /vendor/ 同款（相对路径 + resolve 前缀比对）。
+    // MIME 连 charset 一起给：组件模板与注释里有大量中文，漏了 charset 在 Edge 上有乱码风险。
+    // Cache-Control 用 no-store（**不是** vendor 的 86400）：这些文件开发期高频变更，
+    // 与「页面本体 no-store、页面必须跟着服务端走」同一条纪律。
+    const rel = u.pathname.slice('/page/'.length);
+    const fp = path.resolve(PAGE_DIR, rel);
+    const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+    if (!fp.startsWith(PAGE_DIR + path.sep)) { res.statusCode = 404; res.end('not found'); return; }
+    try {
+      const buf = fs.readFileSync(fp);
+      res.setHeader('Content-Type', MIME[path.extname(fp)] || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'no-store');
       res.end(buf);
     } catch { res.statusCode = 404; res.end('not found'); }
     return;
@@ -2300,8 +2344,10 @@ const server = http.createServer((req, res) => {
       if (res.writableEnded) return;
       // scanning：中途连上来时立刻显示进度，不用干等下一个分段（冷启动第一段 ~1.5s）
       const scan = scanState && { done: scanState.done, total: scanState.total, agent: scanState.agent };
-      // build 一起带上：页面已经开着、服务在背后被重启过（新旧换班）时，这一条能让页面立刻发现自己配错了版本
-      sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, build: BUILD, agents: agentsList(), scanning: scan });
+      // build / pageBuild 一起带上：页面已经开着、服务在背后被重启过（新旧换班）时，这一条能让页面立刻发现自己配错了版本。
+      // 两个指纹都要：BUILD 只哈希服务脚本，改了 page/ 下任何文件页面的 BUILD 是不变的（2026-09-21 R25 批 0 拆出 page/），
+      // 只带 build 的话「编辑了页面文件 + 重启服务」这条最常见的情况页面看不见 —— 红条那条分支等于死代码。
+      sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, build: BUILD, pageBuild: pageBuild(), agents: agentsList(), scanning: scan });
     });
     return;
   }
@@ -2929,9 +2975,17 @@ server.listen(PORT, '127.0.0.1', () => {
   // R12 自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入机制的旧版/拷贝，
   // 浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
   try {
-    if (!fs.readFileSync(PAGE_FILE, 'utf8').includes('__AGENT_LOG_SHARED__'))
+    const pageSrc = fs.readFileSync(PAGE_FILE, 'utf8');
+    if (!pageSrc.includes('__AGENT_LOG_SHARED__'))
       console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
         '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
+    // R25 批 0 自检：页面文件指纹占位符 + 页面引用的每个 /page/ 文件都得在（少一个就是白屏/样式全丢）。
+    if (!pageSrc.includes('__AGENT_LOG_PAGE_BUILD__'))
+      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_PAGE_BUILD__ 占位符：' + PAGE_FILE + '\n' +
+        '  页面文件指纹将无法注入，红条不再能发现「旧页面配新页面文件」。页面文件被换成旧版了？');
+    for (const m of pageSrc.matchAll(/(?:src|href)="\/page\/([^"]+)"/g))
+      if (!fs.existsSync(path.join(PAGE_DIR, m[1])))
+        console.error('[agent-acta] ⚠ 页面引用的 /page/ 文件不存在：' + m[1] + '（应为 ' + path.join(PAGE_DIR, m[1]) + '）');
   } catch (e) {
     console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
   }
