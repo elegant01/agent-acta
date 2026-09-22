@@ -1236,9 +1236,13 @@ const app = createApp({
       // 收窄到某个 agent / 项目 / 时间范围时，窗口外的增量不进 all：all 的语义是「当前视图的窗口」，
       // 混进来会让「共 N 条」虚高，长时间挂着的标签页还会用窗口外的条目把本视图的老条目顶出上限。
       // 切回「全部」时整份重拉，这里丢掉的不影响正确性。
+      // R10 多选态同样要收窄（fAgents / fProjects 与单选互斥，单选为空时生效）—— 服务端 broadcast 对所有
+      // SSE 客户端推的是同一份全量脏条目，不认前端的筛选（首屏/刷新走 snapUrl 由服务端收窄，只有这里靠本地）。
       let list = entries;
       if (fAgent.value) list = (list || []).filter(e => e.agent === fAgent.value);
+      else if (fAgents.value.length) list = (list || []).filter(e => fAgents.value.includes(e.agent)); // R10 多选合集，与 filtered 同口径
       if (fProject.value) list = (list || []).filter(e => projKey(e.project) === fProject.value);
+      else if (fProjects.value.length) list = (list || []).filter(e => fProjects.value.includes(projKey(e.project))); // R10 多选合集
       if (fDates.value) list = (list || []).filter(e => rangeTest(e.time));
       if (!list || !list.length) return;
       const map = new Map(all.value.map((x, i) => [x.id, i]));
