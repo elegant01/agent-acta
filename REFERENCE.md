@@ -56,6 +56,11 @@ npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），�
 | `agentacta --install-hooks [--dry] [--agent atomcode,claude]` | 把 hook 写进 atomcode / claude 的配置 |
 | `agentacta --uninstall-hooks` | 移除上面写入的 hook |
 | `agentacta --where` | 打印自身安装路径 + 两段可直接抄的 hook 命令 |
+| `agentacta --doctor` | 自检一次，输出一段可粘贴的病历（配置 / 目录 / 索引 / 端口版本 / 页面文件 / 归档），退出码 0 无失败、1 有失败。**只读**，不改数据也不改配置。口径见「自检」一节 |
+| `agentacta --archive` | 归档一次：把「已结束、且早于今天 0 点」的条目连**详情快照**冻进 `~/.agent-acta/archive/`。服务在跑时会每天自动跑一次，这条是手动补跑/排查用 |
+| `agentacta --archive --list` | 只打印归档清单（几个 agent / 几个日期文件 / 多少条 / 多大），不做归档。**只许配 `--archive` 用**，单独敲会报错并退 2 |
+| `agentacta --archive --dry` | 只报要给哪些日期文件写多少条，不落盘 |
+| `agentacta-mcp` | **第二个命令名**（不是 `agentacta` 的开关）：以 MCP server 身份跑，stdio 传输、六个只读工具，给 Claude / Cursor / Qoder 当工具用。独立进程直读日志与索引，**不连 14570、不写任何文件**，口径见「作为 MCP server 接入（R31）」一节 |
 | `agentacta --version`（`-v`） | 打印版本号 + 服务脚本指纹（就是 `--where` 里那行「版本/指纹」，用来判断端口上跑的是不是这一版） |
 | `agentacta --help`（`-h`） | 打印用法（内容取的就是服务脚本开头的注释，不存在两份会各改各的用法） |
 
@@ -162,6 +167,23 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     **不假装有时间轴**。界面据 `/api/sessions` 的 `hasTimeline` 判断，页面**不硬编码 agent 名单**。
   - 失败/被中断的调用（没有 `stream[]`）画成**细占位条 + `?`**，不编造时长。
   - 卡片页脚的 session 链接仍然打开原来的会话时间线弹层（那是「一轮一行」的旧视图，两者并存）。
+- **历史归档**（侧栏第 4 项，R28）：浏览 `~/.agent-acta/archive/` 里被冻结的历史条目。
+  左侧是 agent → 日期文件的树（带条数与最近归档日），每个 agent 前的箭头单独管**折叠/展开**
+  （点整行才是「筛到这个 agent」，顺手展开它 —— 18 个 agent 全展开是 214 行，不给折叠就只能一路滚）；
+  **每次打开都回到全展开**（收起只属于本次浏览 —— 弹层内容不随关闭销毁，不显式清就会跨次记忆，
+  变成「一打开全都收起」）；
+  右侧是该范围的条目列表（可关键词搜索、可翻页），
+  点开某条看**归档当时冻下来的**用户输入 / AI 输出 / 工具 / 调用明细 —— 产品把源日志删了也照样打得开。
+  **刻意不跟随**左侧的 agent / 项目 / 时间筛选（它读的是归档目录，不是扫描出来的条目），
+  是**只读旁路**、不并入主列表。左下的**归档开关**是这个弹层唯一的「写」入口：每个已启用的 agent
+  一个开关，写 `config.archive.skip`（见下一节）。加载失败**不清场**：已拉到的树与列表留在原地，错误只占一条横幅带「重试」，
+  且网络层失败（服务重启/瞬断）会自动重试一次 —— 整层换成红条会让人以为归档数据没了。
+  口径与边界见「历史归档（R28）」一节。
+- **磁盘占用**（侧栏第 6 项，R30）：按 agent 列「日志 / 归档 / 合计」谁最大（合计带占比条、列头可点排序），
+  下面另列 `index/` 分片与 `~/.agent-acta` 顶层构成。**只统计、不删除**，也不给「一键清理」——
+  删日志不可逆（想留历史该走归档）。四件事在页面上都露出来：库根连 `-wal`/`-shm` 一起算、索引片单列不与
+  agent 行相加、共用同一目录的两个 agent 打「共用目录」且总数只算一次、遍历超预算时打「统计到一半」。
+  口径与预算见「磁盘占用（R30）」一节。
 - **用量统计**（工具栏那个折线图标）：按天聚合 token 与耗时，跟随当前的 agent / 项目 / 时间范围
   - 顶部四格 = 输入（不含缓存）/ 输出 / 缓存命中 / 合计，**合计 = 三者之和**（自洽，不会出现「合计 < 输入」）
   - 图上的柱子一天一根（宽度上限 48px，所以「今天」就只有一根柱子，不会拉成整条色块），悬停看当天明细；「输入 + 输出 / 含缓存」可切换 —— 缓存通常占 95% 以上，
@@ -259,6 +281,17 @@ GET  /vendor/<file>        静态资源（本地化，无 CDN）；品牌图标�
 GET  /api/ping             存活探测
 GET  /api/agents           列出 agent 配置
 GET  /api/diagnose         环境诊断：每个候选 agent 每条候选路径的探测结果与未识别原因
+GET  /api/usage?force=1    磁盘占用（R30，见下面「磁盘占用」一节）。一次遍历三处：agent 的日志根、
+                           index/ 分片、archive/ 清单。返回
+                           {at, cached, dataDir, port, partial, budget{maxFiles,maxMs,visited},
+                            agents[{agent,kind,enabled,roots[],logBytes,logFiles,partial,sharedBy,
+                                    archiveBytes,archiveDays,archiveCount,totalBytes,entries}],
+                            indexShards[{kind,bytes,rev,persisted}], archive{root,agents,days,count,bytes},
+                            dataItems[{name,dir,bytes,files,partial,link}],
+                            totals{logBytes,logBytesRows,archiveBytes,indexBytes,dataBytes,agents,logFiles}}
+                           结果缓存 60s（?force=1 绕开）；archiveCount=-1 表示 manifest 没记这条日期文件
+                           （手工拷进来的），条数未知、页面显示 ?；sharedBy 非空 = 该 agent 与另一个 agent
+                           指向同一份目录，行内各报各的、totals.logBytes 只算一次
 POST /api/agents           {name, path?} 添加
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
@@ -344,7 +377,102 @@ POST /api/shutdown         优雅关闭（落盘索引后退出；--stop 用的�
 GET  /api/version          {version, build, pid}；build = 服务脚本内容的 SHA1 前 12 位。
                            --ensure 用它判断「端口上跑的是不是我这版」，页面用它判断「我这张页面配不配得上服务」。
                            刻意**不走 whenReady**：首扫阻塞事件循环时，ensure 恰恰要尽快拿到答案
+GET  /api/archive/index    归档清单 {root, days[{agent,day,count,bytes}], agents[{agent,days,count,bytes,lastDay,unknown?}],
+                           totals{agents,days,count,bytes}, skip[], configAgents[]}
+                           skip = `config.archive.skip` 的原样回显；configAgents = **已启用**的 agent 名
+                           （开关列表要用它管到「还没有任何归档」的 agent —— 那些在清单里是查不到的）
+                           清单每次读盘都与目录 readdir 对账：手工删掉的日期文件会消失，
+                           目录里多出来的未知文件以 count=-1（页面显示「?」）出现，不会被静默吞掉
+POST /api/archive/skip     改 `config.archive.skip`：body {agent, skip:true|false} → {ok, skip[]}。
+                           即改即落盘、立刻影响下一轮归档（不用重启，与 --archive 共用同一份配置）。
+                           agent 必须是**已配置**的，否则 400（拼错的名字不能进 config）。
+                           只停未来的归档，绝不删已冻好的文件。
+GET  /api/archive/entries  归档条目列表 {list[], total, scanned, offset, limit}
+                           ?agent= / ?day= 至少给一个（页面点树给）；?q= 关键词对
+                           preview/user/assistant/session/models/工具名 做**包含**匹配（与主列表同口径，不分词不正则）；
+                           ?limit 默认 200（夹在 1..2000）/ ?offset 翻页。
+                           **list 里的条目不含 detail**，只有 hasDetail 标记 —— 详情要单条去取，
+                           否则「全部 agent」一页 200 条会把几百 KB 正文一起塞进响应。
+                           注：total 是**扫完所有匹配的日期文件**才得出的，所以不传 ?day= 时耗时随归档总量线性增长
+                           （本机 195 个文件 / 5022 条实测 ~0.6s）
+GET  /api/archive/entry    单条冻结的详情快照 {entry}；agent/day/id 任一查不到 → 404 {ok:false,error:"not found"}
+                           返回的是**归档当时冻下来的那份**，与源日志在不在无关 —— 这正是归档的意义
 ```
+
+## 历史归档（R28）
+
+**解决的问题**：有些 agent 自己会删历史（CodeArts 只留约 30 天 `User/logs`，本机历史月已出现空档）。
+日志没了，页面上的统计和详情就永久缺一块 —— 这是**不可逆**的，只能靠提前冻一份来对抗。
+
+**冻什么（条目级，不是压原文）**：每个「已结束、且发生在今天 0 点之前」的条目落一条 JSONL 记录：
+
+- 统计字段逐个显式列出（agent/project/session/time/day/dur/status/tin/tout/tcache/total/ctx/rounds/tools/calls/
+  models/preview/finished/aborted/toolNames/rev/kind）—— 不用 `{...e}` 整对象摊开，
+  免得将来 entry 里多出内部字段被悄悄冻进去、以后想删都删不掉；
+- **详情快照**：归档那一刻走一遍实时详情那条路（`entryContent`），把用户输入 / AI 输出 /
+  工具 / 逐次调用 / 事件一起冻下来 —— 原文没了也照样打得开。
+  截断口径与非 full 的页面一致（正文 800 字），且每类**最多 40 项**，被砍掉的只记个数（`detailMore`），
+  页面明说「另有 N 项未入库」而不是假装完整；
+- `rev` = 归档时该 kind 的 `PARSER_REV`。**归档不随口径升级重放**（源文件可能已被产品删了），
+  这个字段只用来在页面上标「这份是什么口径冻的」，不是重算的依据。
+
+**为什么不做「按天压日志」**：压原文要靠各 agent 的解析器事后重读，而详情本来就是懒加载的 ——
+真按天压，冻下来的只是一坨无法自证的原始文本，还得信任「以后解析器认得出它」。
+条目级冻结换来两件事：① 详情与统计一起冻，源文件删了也能看；② **天然幂等**（见下）。
+
+**幂等靠「合并不重建」**：每次归档都**读回当天的日期文件、按 id 合并增量**，绝不拿内存里的 `entries` 重建整天文件。
+这条是硬约束 —— 内存里的条目是 LRU 上限 20000 的，第 20001 条会把最老的挤掉；
+真按内存重建，昨天已归档的历史会在某天被静默抹掉一大截，而且**看起来一切正常**。
+副作用是「已经冻过且当时取到了详情」的条目直接跳过（`已是最新`），所以复跑很快：
+本机 5022 条首跑 1m22s，复跑 3.7s / 写入 0 个文件。
+
+**什么时候跑**：
+
+- **服务内每日自动**：服务跑着的时候每 3 小时检查一次，跨过 0 点后跑一轮（`AGENT_LOG_ARCHIVE_DELAY_MS`
+  可覆盖首次延迟，测试用）；单轮最多 4000 条（`maxPerRun`），剩下的下一轮继续。
+  关掉：`config.archive.enabled = false` —— **只影响自动轮，`agentacta --archive` 手动跑不受影响**。
+- **`agentacta --archive [--list] [--dry]`**：手动补跑/排查，不启 HTTP、不占端口。
+  ⚠️ 手动跑完会直接退出，**不落盘索引**（索引本来就有 5s 延迟写盘的定时器，进程先退了），
+  所以它跟「重启后再看」是两件事——这符合预期（归档读的是内存里已扫出来的条目，不动索引）。
+
+**按 agent 关掉归档**（`config.archive.skip = ["cursor", "trae"]`）：有的 agent 日志本来就不值得留
+（量小 / 没正文 / 临时跑跑），逐个关比整机关自动轮实用。语义钉死两条：**只停未来的归档**，
+已经冻好的日期文件**一个字都不动** —— 它是省磁盘的开关，不是删数据的入口（要清已有归档用 `maxDays`/`maxMB`，
+或者自己去归档目录删）。
+**页面上就能开关**：`config.archive.skip` 是唯一一个「手改 config 不如点一下」的配置 —— 服务端加了
+`POST /api/archive/skip`（`{agent, skip}`，写入即 `saveConfig()` 落盘，**立刻生效、不用重启** ——
+它和 `agentacta --archive` / 服务内自动轮读的是同一份 `archiveCfg`），页面「历史归档」左下的
+**归档开关**列表就是它的编辑口（名单来自已启用的 agent，**包括还没有任何归档的那些** ——
+树里根本没有它们，而这是唯一能给它们开关的地方）。
+被跳过的条目会在 `agentacta --archive` 的输出里报一行条数，`--list` 也会跟着打一行「已排除（config.archive.skip…）」，
+页面的开关列表表头则显示「已关 N 个」—— 不然「清单里怎么少了个 agent」会变成一次排障。
+`POST` 只收**已配置**的 agent 名（拼错的名字会被拒 400，否则会永久躺在 config 里查不出出处）。
+**配置只在服务启动时读一次**：手改 `config.json` 后，在跑的那个服务要重启才认（`agentacta --stop` 再 `--ensure`）；
+只想马上看效果就直接敲一次 `agentacta --archive`（它每次都重新读配置）。
+
+**保留策略：默认永久**。归档的意义就是对抗产品删日志，自动删归档等于又制造一次空档。
+要限量的机器给 `config.json` 的 `archive.maxDays`（按日期保留最近 N 天）/ `archive.maxMB`（整目录上限，
+超了从最老的日期文件开始删）。**删除只针对整天文件**，不做单条裁剪 —— 归档的价值在「那天发生过什么」，
+留半天的残卷没意义。
+
+**存哪**：`~/.agent-acta/archive/<agent>/<YYYY-MM-DD>.jsonl` + `manifest.json`
+（`{v, updatedAt, agents:{<agent>:{<day>:{count,bytes}}}}`）。agent 名做 `[^A-Za-z0-9._-] → _` 归一后当目录名。
+
+**边界（刻意不做的事，别当缺陷）**：
+
+- **不并入主列表**：归档是**只读旁路**，只在「历史归档」弹层里看。主列表的扫描/查询链路一律不碰归档目录 ——
+  一旦接进去，「归档」就变成了第二份数据源，两边口径打架时没人说得清谁对。
+- **不收进行中的轮**：冻结时要 `finished !== false`。半截数据（token 还没累完）没意义，它下一轮扫就会补齐。
+- **events 只在非空时存**：只有 dsh / zcode / traedb 这类解析器会给 `events[]`，其余 agent 不存这个键。
+- **容量量级**：本机 5022 条 → 195 个日期文件 ≈ 47.8MB（约 9.5KB/条）。
+  按这个密度，一年全量归档约 **190MB 量级**；重活是 atomcode / claude / codebuddy 三家（各 10MB+），
+  codearts 这类文本日志最轻（约 1.2KB/条）。
+
+**回归测试**：`node test/archive-test.mjs` —— 隔离 profile 起真服务，四条不变式各钉一条：
+① 详情确实冻住（删源文件后仍读得到）、② 复跑逐字节幂等、③ 合并不重建（删源+删索引后历史仍在）、
+④ 保留策略只删整天文件；另带 `config.archive.skip` 五条（报跳过条数 + 已冻文件不动 + 归档目录不被创建 +
+去掉开关能恢复 + 端点回显 skip）、三个端点、服务内自动归档（`AGENT_LOG_ARCHIVE_DELAY_MS`）、
+`--archive --list` 输出与「`--list` 单敲必须退 2」。
 
 ## 数据与配置
 
@@ -369,8 +497,15 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
     其余 agent 的窗口来自各自源头（atomcode 的 `.meta`、cursor 的 `composerData`），不由这张表决定。
   - `traeKey`（可选）：Trae CN 的 SQLCipher 库密钥（64 位十六进制）。**不配也能用**——trae 自动回退
     `renderer.log` 骨架；配置后才读库（有完整用户输入与逐调用明细）。获取办法见「Trae 的 SQLCipher 库」一节。
+  - `archive`（可选，R28）：`{enabled, maxDays, maxMB, skip}`。默认 `{enabled:true, maxDays:0, maxMB:0, skip:[]}`
+    = 自动归档开、**全 agent 参与**、**永久保留**。
+    `enabled:false` 只关自动轮（`agentacta --archive` 手动跑不受影响）；`maxDays`/`maxMB` > 0 才限量，
+    超了从最老的**整天文件**开始删；`skip`（agent 名数组）**按 agent 停掉归档**，
+    **只停未来、绝不删已冻的文件**（写 `["cursor","trae"]` 这样）。与出厂默认同值的写法不会落盘。
+    口径详见「历史归档（R28）」一节。
 - 索引：`~/.agent-acta/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
   - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
+- 归档：`~/.agent-acta/archive/<agent>/<YYYY-MM-DD>.jsonl` + `manifest.json`（R28，条目级冻结；默认永久保留）
 - 端口：`AGENT_LOG_PORT` 环境变量可覆盖，默认 `14570`
 - pid 文件：`~/.agent-acta/server-<端口>.pid`（`--stop` 的兜底线索；判活仍以端口为准，
   被强杀过的进程留下的陈旧文件不会误导它）
@@ -379,7 +514,137 @@ GET  /api/version          {version, build, pid}；build = 服务脚本内容的
   自停只是退出进程，配置与索引都在，下次开会话会被 hook 的 `--ensure` 重新拉起。
   临时调试可用 `AGENT_LOG_IDLE_MS=60000` 覆盖阈值（不落盘）
 
+## 磁盘占用（侧栏「磁盘占用」/ `GET /api/usage`，R30）
+
+**解决的问题**：占用散在三处 —— 各 agent 自己的日志目录、`~/.agent-acta/index/` 的分片、`archive/` 的日期文件，
+没有任何一处能一次看全。「要清磁盘」时就只能 `du` 来 `du` 去，还得记得 trae 的库要连 `-wal` 一起算。
+
+**页面**（侧栏「磁盘占用」）：按 agent 一行，列 日志 / 归档 / 内存条目 / 合计（合计带占比条，列头可点排序）；
+下面两块是索引分片与 `~/.agent-acta` 顶层构成。**只读** —— 这一页不删任何东西，删都要自己动手。
+
+四条口径（服务端刻意这么定的）：
+
+| 口径 | 为什么 |
+| --- | --- |
+| 索引片**单列**，不并进 agent 行 | 一片按 kind 存、可能同时供好几个 agent（traedb 用的就是 tracecode 那片），并进行里相加就是重复计数 |
+| 库类根连 `-wal` / `-shm` 一起算 | 那两个常常比主文件还大，只算主文件会把占用报小一半 |
+| 两个 agent 指同一份目录时：行内各报各的，`totals.logBytes` 只算一次（`logBytesRows` 才是各行相加） | 这一页要回答「要清多少地方」，重复计数的那个数不能当总数用；页面上那行带「共用目录」标记 |
+| 遍历**带预算**（默认最多 6 万个目录项 / 4 秒），走不完标 `partial` | 整个服务只有一个线程，扫描与 SSE 都在这上面；宁可写「统计到一半」也不给一个看似完整的假数。截断按目录**轮转**摊到每个根，避免「只有第一行有数、其余全 0」把排名带偏 |
+
+临时调预算用环境变量（不落盘）：`AGENT_LOG_USAGE_MAX_FILES` / `AGENT_LOG_USAGE_MAX_MS`。
+结果缓存 60 秒，页脚「刷新（用缓存）」走缓存、「重新统计」带 `?force=1` 绕开。
+
+## 自检（`agentacta --doctor`，R29）
+
+输出一段**可粘贴的病历**：排障第一步跑它，把整段贴出来，省掉「你那边是哪一版 / 有没有改过配置」这类来回。
+与页面上的「环境诊断」分工不同 —— 诊断页回答「**能不能发现路径**」（目录在不在、认成什么格式、没认出来是为什么），
+`--doctor` 回答「**已经攒下的这些东西还可不可用**」。
+
+查这些，判据全部取自服务端真正在用的那套（不另编一套判据，否则体检结果与真实行为会分家）：
+
+| 检查 | 判据 | 说明 |
+|---|---|---|
+| 配置能不能解析 | `config.json` 的 JSON + 版本号 | 解析失败＝`[fail]`：服务会**静默回落成默认预置**，手工加的 agent 与 `traeKey` 全丢 |
+| 配置指向的目录还在不在 | `confAvailable()`（库类 kind 认文件，其余认目录） | `source:auto` 的会自动摘掉；手工项会一直留着，确认卸载了就删 |
+| `kind` 还有没有解析器 | `scanBranch()` 的兜底分支 | 认不出会**按原子码式目录扫**（有目录也扫得出东西，只是字段少一截）——静默，所以必须点出来 |
+| generic-jsonl 的 rules | `validateGenericRules()` | 坏规则会被回落成禁用，点名是哪条 rule、坏在哪 |
+| dsh 的 zstd | `DSH_ZSTD_OK` | Node < 22.15 解不开 zstd，目录在也一条都出不来（升级 Node，不是路径问题） |
+| 索引片 | `index/<kind>.json` 能否解析、`rev` 与 `PARSER_REV` 是否一致 | 坏片/旧口径片会在启动时整片丢弃重扫（源日志还在就只是慢一轮，数据不丢） |
+| 端口上跑的是不是这一版 | `/api/version` 的 `build` 指纹 | 不一致＝`[fail]`，典型症状「页面是新的、接口是旧的」 |
+| 页面文件 | 两个占位符 + `/page/` 资源齐不齐 | 缺了就是白屏（这条自检原本只写进服务日志，用户看不到） |
+| 归档现状 | `manifest.json` + 归档目录实况 | 只报多大、几天、多少条、跳过了谁 |
+
+- **只读**：不搬家、不改配置、不动索引。跑体检本身不该改变被诊断的状态 —— 否则「跑一下就好了」这件事
+  永远说不清原因。所以它不调 `loadConfig()` / `loadIndex()`（那两个会做 v1→v2 迁移、把旧配置/旧索引改名、
+  把 `rulesHash` 落盘），配置与索引都是自己按只读方式读一遍。测试里对这一点有逐字节断言
+  （`test/doctor-test.mjs`）。
+- **退出码**：`0` 没有失败项 / `1` 有失败项。`[warn]` 不拦脚本（它多半会自己好，或需要人判断）。
+- **在源码目录里跑，会必然报一条「端口上跑的是另一版」——这是对的**：那份指纹取的是**当前这个文件**，
+  而端口上常驻的通常是全局 npm 包那份（内容不同版号相同）。要验装出来的那版就敲 `agentacta --doctor`。
+- **不上色**：这段输出是给人粘贴的，ANSI 转义一贴就成乱码。级别用 `[ok]`/`[info]`/`[warn]`/`[fail]` 前缀表达。
+  级别口径：`[fail]` = 现在就已经是坏的（有东西在静默地少）；`[warn]` = 会自己好、或需要人判断；
+  `[info]` = 正常但值得知道（还没跑过服务、还没归档）。
+
+## 作为 MCP server 接入（`agentacta-mcp`，R31）
+
+面板只能「看」，而看的前提是人已经知道要看哪一列。复盘类的提问天然是问句（"我上周最慢的一轮是哪一轮"
+"哪个项目 token 涨得最凶"），拿界面去答就得人肉翻筛子。`agentacta-mcp`（随包发的第二个 bin，`mcp-server.mjs`）
+把这套查询面包成 MCP server，claude / cursor / qoder 之类的客户端可以直接问。
+
+### 三条硬边界
+
+- **只读**。数据全部来自 `agent-acta-server.mjs` 导出的 `LIBRO`（**只读库模式**：同一个文件被 `import` 而不是
+  作为入口跑起来时，落索引 / 写配置 / 搬数据 / 起 HTTP / 挂定时器这五处全部短路，写盘只剩三个入口
+  ——`saveConfig`、`saveIndex`、`loadConfig`/`loadIndex` 里的一次性改名，都各自带了门）。
+  所以常驻服务在不在跑都能用，两个进程也不会互相踩文件；`test/mcp-test.mjs` 里对"跑前跑后整棵树逐字节相同"
+  有断言，不是"看着像只读"。
+- **不新增网络出口**。传输只有 stdio：客户端 fork 本进程，我们只往 stdout 写协议消息。stdout 是协议通道，
+  所以一行诊断都不许往那儿打（服务端的 `console.log` 在只读模式下已整体改道 stderr）。
+- **不美化口径**。六个工具调的就是页面/HTTP 接口用的那批函数（`filterEntries` / `dailyAgg` / `modelAgg` /
+  `analyzeAgg` / `sessionsAgg` / `entryContent`），bin 里不另算第二套数字；截断与上限都在返回里如实标注。
+
+### 接入
+
+命令路径填 `agentacta --where` 打出来的那份（全局包），或源码目录里的 `mcp-server.mjs`：
+
+```json
+{ "mcpServers": { "agent-acta": { "command": "node", "args": ["C:\\Users\\<你>\\AppData\\Roaming\\npm\\node_modules\\agent-acta\\mcp-server.mjs"] } } }
+```
+
+- **Claude Code**：`claude mcp add agent-acta -- node "…\\mcp-server.mjs"`（或写进项目根的 `.mcp.json`，键名同上）
+- **Cursor**：Settings → MCP，或 `~/.cursor/mcp.json` 里加上面那一段
+- **Qoder**：MCP 设置里新增一个 server，command 填 `node`，args 填那个绝对路径
+
+各客户端的键名/入口略有差异，但都要的是"`command` + `args` 两个字符串"；stdio 传输不需要端口，也不需要先起服务。
+
+### 六个工具
+
+| 工具 | 参数 | 返回 |
+|---|---|---|
+| `overview` | — | 版本/指纹/数据目录、每个 agent 的条数与是否缺目录、项目 Top30，外加三条"读法提醒" |
+| `search_entries` | 筛选 + `text` / `status` / `slowest` / `limit`（默认 50，上限 500） | 轮次列表：`id at agent project session dur status models tin tout tcache total calls tools preview` |
+| `get_entry` | `id`（必填）、`full` | 这一轮的详情：用户输入、助手正文、工具调用入参出参、逐次 LLM 调用，附源文件路径 |
+| `list_sessions` | 筛选 + `limit`（默认 30） | 会话级汇总：几轮、首末时间、合计 token/耗时、模型、是否有时间轴 |
+| `usage_stats` | 筛选 + `by=day\|model`、`last`（默认 90 天）、`top`（默认 20 个模型） | 逐日序列（含空天）或按模型汇总 + `totals` |
+| `slowest_turns` | 筛选 + `topN`（默认 10） | 最慢 N 轮 + `matched/p50/p95/maxDur` |
+
+公共筛选键（除 `overview`、`get_entry` 外都吃）：`agent`、`project`、`range`（`today`/`7d`/`30d`）、
+`from`/`to`（`YYYY-MM-DD` 本地自然日，同给时优先于 `range`）、`refresh`。
+
+### 行为细节（会以为是 bug 的地方）
+
+- **第一次握手慢**：进程起来要先全量扫一遍本机日志（本机实测 18 个 agent / 5405 条 ≈ 2.2s）。这期间 stdin
+  由内核缓冲，消息不会丢，所以是"问第一句要等一下"，不是卡住。
+- **最多滞后 15 秒**：超过这个年龄才补扫一轮（`AGENT_LOG_MCP_TTL_MS` 可改）。刚产生的日志问不到就显式传
+  `refresh: true`。
+- **响应有上限**（默认 22 万字符，`AGENT_LOG_MCP_MAX_CHARS` 可改）：超了会削行数组并在 `truncated` 里说明削了谁。
+  宁可不给全，也不给一个被客户端掐掉的 JSON。`get_entry` 的 `full: true` 是唯一故意放大的口子。
+- **`text` 不是全文检索**：只在"用户输入摘要"（前 300 字）里做子串匹配，助手正文与工具输出不在索引里。
+- **token 为 0 不等于没消耗**：qoder 走 `credits`、cursor 的转录里没有 usage 字段。这些键只在该条真有值时才出现。
+- **v1 不吃归档**：内存窗口有条数上限（LRU 淘汰最旧、每个 agent 至少保留最近 200 条），窗口外的历史只有页面
+  「历史归档」能查。工具面暂时没这条，`overview` 的提醒里写明了。
+
+### 不装客户端怎么验
+
+```
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"overview","arguments":{}}}' | node mcp-server.mjs
+```
+
+stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-test.mjs`（协议/工具面/容错/只读/新鲜度/stdout 纯净六段）。
+
 ## 常见问题
+
+**先跑 `agentacta --doctor`**
+它一次列出配置 / 目录 / 索引 / 端口版本 / 页面文件 / 归档的现状，带 `[fail]`/`[warn]` 的行就是该看的地方，
+整段贴出来也省得来回问版本。下面这些症状大多能先在它那几行里看出方向。
+
+**想知道哪个 agent 最占磁盘、清理该动哪里**
+侧栏「磁盘占用」（口径见上面「磁盘占用」一节）。它把散在三处的占用合成一张表：各 agent 的日志根
+（库类连 `-wal`/`-shm`）、`index/` 分片、`archive/` 日期文件，外加 `~/.agent-acta` 的顶层构成
+（桌面卡片那份 Electron 运行时经常是最大的一项）。**这一页只统计不删除**，删哪一处自己判断；
+如果它标了「统计到一半」，说明目录大到超了遍历预算，那行的数只当参考。
 
 **页面打不开 / 一直「重连中…」**
 先 `curl http://127.0.0.1:14570/api/ping`。无响应说明服务没起来：跑一次 `agentacta --ensure`

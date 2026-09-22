@@ -41,7 +41,7 @@
          组件发 $emit('update:no-llm') —— Vue 的 emit 在精确名之外还会按 camelize 兜底找监听器，两边对得上
          （已在真浏览器里双向量过：点勾选改根状态、改根状态变勾选）。 -->
     <aa-sidebar :view="view" @switch-view="switchView"
-      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-heatmap="heatmapVisible = true" @open-add="openAdd"
+      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-heatmap="heatmapVisible = true" @open-archive="archiveVisible = true" @open-usage="usageVisible = true" @open-add="openAdd"
       :f-agent="fAgent" :all-count="all.length" @pick-agent="pickAgent"
       :side-agents="sideAgents" :agents="agents" :agents-meta="agentsMeta"
       :is-disabled="isDisabled" :is-icon-only="isIconOnly" :is-missing="isMissing" :path-tip="pathTip"
@@ -117,6 +117,15 @@
        所以根只递「开不开」，不像统计弹层那样递 req。 -->
   <aa-dialog-heatmap :visible="heatmapVisible" @update:visible="heatmapVisible = $event"></aa-dialog-heatmap>
 
+  <!-- R28 历史归档弹层（模板与请求逻辑全在 page/dialog-archive.js）。读的是 ~/.agent-acta/archive 下
+       被冻结的条目 —— 只读旁路，不并入主列表（数据源是归档文件，不是扫描出来的 entries）。
+       所以根只递「开不开」与 getJSON，跟热力图一样不递筛选。 -->
+  <aa-dialog-archive :visible="archiveVisible" @update:visible="archiveVisible = $event"></aa-dialog-archive>
+
+  <!-- R30 磁盘占用弹层（模板与请求逻辑全在 page/dialog-usage.js）。拉的是 /api/usage：走一遍磁盘
+       把「日志目录 / 索引片 / 归档」的占用合成一张表，与侧栏筛选无关，所以根同样只递「开不开」。 -->
+  <aa-dialog-usage :visible="usageVisible" @update:visible="usageVisible = $event"></aa-dialog-usage>
+
   <!-- R6 会话时间线弹层：同一 session 的全部轮次按时间正序串起来，逐轮懒加载详情。
        R25 批 1 起了个组件（page/dialog-sess-timeline.js）：轮的正文/展开态都在它自己肚子里，
        根只递「开哪一个」（:req，卡片页脚点击时写）。 -->
@@ -166,6 +175,8 @@ __AGENT_LOG_SHARED__
 <script src="/page/dialog-sess-timeline.js"></script>
 <script src="/page/dialog-stats.js"></script>
 <script src="/page/dialog-heatmap.js"></script>
+<script src="/page/dialog-archive.js"></script>
+<script src="/page/dialog-usage.js"></script>
 <script src="/page/topbar.js"></script>
 <script src="/page/sidebar.js"></script>
 <script src="/page/sess-view.js"></script>
@@ -1458,6 +1469,10 @@ const app = createApp({
 
     // R27 活跃热力图：根只管开不开（侧栏项与弹层关闭按钮都要动它），数据与聚合全在组件里
     const heatmapVisible = ref(false);
+    // R28 历史归档：同上（数据源是归档文件，连筛选都不跟随）
+    const archiveVisible = ref(false);
+    // R30 磁盘占用：同上（自己拉 /api/usage，走一遍磁盘的只读统计）
+    const usageVisible = ref(false);
 
     return {
       all, booting, agents, versionMismatch, pageBuild: PAGE_BUILD_OK ? PAGE_BUILD : '', fAgent, fSearch, fProject, fDates, fStatus, fLimit, shown, STEP, showNoLLM, rangeTotal, failCount,
@@ -1467,6 +1482,8 @@ const app = createApp({
       pickAgent, pickProject, pickRange, updateHash,
       statsVisible, statsReq, openStats, onStatsAgentChange, TrendCharts,
       heatmapVisible,
+      archiveVisible,
+      usageVisible,
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
@@ -1513,6 +1530,8 @@ app.component('aa-dialog-ctxw', AACTA.DialogCtxw);
 app.component('aa-dialog-sess-timeline', AACTA.DialogSessTimeline);
 app.component('aa-dialog-stats', AACTA.DialogStats);
 app.component('aa-dialog-heatmap', AACTA.DialogHeatmap);
+app.component('aa-dialog-archive', AACTA.DialogArchive);
+app.component('aa-dialog-usage', AACTA.DialogUsage);
 app.component('aa-topbar', AACTA.Topbar);
 app.component('aa-sidebar', AACTA.Sidebar);
 app.component('aa-sess-view', AACTA.SessView);

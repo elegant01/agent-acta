@@ -29,8 +29,16 @@ AACTA.Sidebar = {
       <div class="nav-item" @click="$emit('open-heatmap')">
         <el-icon><Calendar></Calendar></el-icon>活跃热力
       </div>
+      <!-- R28：历史归档弹层（读 ~/.agent-acta/archive 下的冻结条目，只读旁路、不跟随筛选） -->
+      <div class="nav-item" @click="$emit('open-archive')">
+        <el-icon><Box></Box></el-icon>历史归档
+      </div>
       <div class="nav-item" @click="$emit('open-diag')">
         <el-icon><Monitor></Monitor></el-icon>环境诊断
+      </div>
+      <!-- R30：磁盘占用弹层（走一遍磁盘的只读统计，与筛选无关，所以也是独立弹层） -->
+      <div class="nav-item" @click="$emit('open-usage')">
+        <el-icon><Coin></Coin></el-icon>磁盘占用
       </div>
       <div class="nav-item" @click="$emit('open-ctxw')">
         <el-icon><data-line></data-line></el-icon>上下文窗口
@@ -89,7 +97,7 @@ AACTA.Sidebar = {
     pathTip: { type: Function, required: true },
     isTraeKeyAgent: { type: Function, required: true },
   },
-  emits: ['switch-view', 'open-diag', 'open-ctxw', 'open-heatmap', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
+  emits: ['switch-view', 'open-diag', 'open-usage', 'open-ctxw', 'open-heatmap', 'open-archive', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
   setup() {
     return { agentColor, agentIcon };
   }

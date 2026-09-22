@@ -1,0 +1,190 @@
+# claude-step.md —— agent-acta 服务/CLI 拆分实施单
+
+> 来源：`DSH-PLUGIN-REVIEW.md`（I11 / DSH 插件化评审）§5 的动作 2–4。
+> 状态：**待开工**。本文是可直接照着做的实施单，含行号锚点、判据、回滚点。
+> 写于 2026-09-22。行号基于当时的 `agent-acta-server.mjs`（3543 行）——动手前请先核对锚点是否漂移。
+
+---
+
+## 0. 为什么做这件事
+
+评审判定 I11（把 agent-acta 做成 DSH 插件）方向成立、价值高，但**打回了方案**，主要理由：
+
+方案的硬约束 1 要求 `agent-acta-server.mjs` **内容指纹不变**，同时要求插件壳「`import` 同一套核心」。
+**这两件事不能同时成立**：
+
+- `:81` `const ARGV = process.argv.slice(2)` —— 模块顶层无条件读宿主进程的 argv
+- `:3521` `server.listen(PORT, '127.0.0.1', ...)` —— 模块顶层无条件起服务
+- 没有 `import.meta.main` 守卫、没有导出的 `startCore()`
+
+插件壳一旦 `import` 它，结果是在 DSH 进程里再起一个 14570 服务 + 拿 DSH 的 argv 跑 agent-acta 的 CLI 分发。
+
+方案自己给的退路是「插件壳另写一份装配代码」，而 `legacy-cli-guard.mjs` 又要求老文件字节指纹不变
+—— 两者叠加 = 插件载体从第一天起就是个**必然腐烂的 fork**，而且守卫会把唯一正确的修法标红。
+
+**本次要做的**：把服务侧抽成可被两个载体共用的 `core/service.mjs`，CLI 退化为薄入口。
+**判据从「字节不变」改为「行为不变」** —— 这才是能长期守住的约定。
+
+---
+
+## 1. 目标 / 非目标
+
+**目标**
+
+- `agent-acta-server.mjs` 退化为薄 CLI 入口；服务侧搬进 `core/service.mjs`
+- 服务侧暴露 `start(opts)` / `stop(reason)`，**老 CLI 行为零变化**
+- 新增**行为版**守卫 + 全量测试 runner，替代原方案的字节指纹守卫
+
+**非目标**（本次明确不做，别顺手扩）
+
+- 不闭包化状态、不拆细 `core/*`、不动路由表结构、不动解析口径（`PARSER_REV` 无需 bump）
+- 不动 `package.json` 的 `private` / `license` / `engines`（那是插件打包的事）
+- 不写 `legacy-cli-guard.mjs` 的字节指纹版（评审已判它方向错误）
+- 插件壳与客户端垫片不在本文范围（属 Step 3/4）
+- **不用 `tsc` / `npx`**（`AGENTS.md:24` 明令禁止）
+
+---
+
+## 2. 关键风险：三个 `import.meta.url` 派生值
+
+「纯搬家」会**静默**改掉这三个值的含义。这是本次最容易出事的地方。
+
+| 值 | 位置 | 搬家后会变成 | 后果 | 处理 |
+|---|---|---|---|---|
+| `ROOT` | `:136` | `core/` 而非包根 | `PAGE_FILE`/`PAGE_DIR`/`VENDOR_DIR`/`WIDGET_FILE`（`:155-162`）全派生自它 → **页面与 vendor 全 404** | 搬进 core 时显式取包根：`path.join(dir, '..')`，或由 `start(opts)` 传入 |
+| `SELF_PATH` | `:2778` | `core/service.mjs` | `runHooks` 把**这个路径**写进 atomcode（`:2825`）与 claude（`:2837`）的 hook 配置 → **所有用户的 hook 全部指错文件**；`--where`（`:2908`/`:2921`）、`--status`（`:3271`）、`--doctor`（`:3314`）也都会报错路径 | 钉死在 **CLI 入口**上，按同一个包根算法推 |
+| `BUILD` | `:179-182` | 只哈希 `core/service.mjs` | 换班护栏瞎掉一半：只改 CLI 壳时指纹不变，「端口上是另一版」（`:3513`）不再报警 | **口径改为哈希整个服务面**（`agent-acta-server.mjs` + 全部 `core/*.mjs`，按文件名排序、名字也进哈希）——照 `pageBuild()`（`:187-194`）现成的做法 |
+
+- 第 3 条是**行为变化**，不是搬家：必须在 Step 1 同一次提交里改掉，否则 `--status`/`--doctor` 报的指纹会静默变得不可信。
+- 第 1 条 `pack-smoke.mjs` 能兜住（它逐条探 `/page/`、`/vendor/` 资源）。
+- 第 2 条**目前没有任何测试覆盖**（`--where` 的输出形状），所以 Step 0 的守卫必须先把它罩住。
+
+---
+
+## 3. Step 0 —— 行为守卫 + 全量 runner（先立网，再动刀）
+
+### 3.1 新增 `test/cli-behavior-guard.mjs`
+
+- **隔离手法**照抄 `test/doctor-test.mjs:24-50`：覆写 `USERPROFILE` / `HOME` / `APPDATA` / `LOCALAPPDATA` / `HERMES_HOME`
+  （HERMES_HOME 是用户级变量，光隔离 HOME 拦不住，`archive-test` 踩过一次）+ `AGENT_LOG_PORT` 挑端口
+- **断言风格**照抄 `test/pack-smoke.mjs`：`ok(name, cond, extra)` + `fail` 计数 + `process.exit(fail ? 1 : 0)`
+
+**判据是「退出码 + 输出形状」，不是逐字节输出**。后者会把守卫变成第二个指纹陷阱 —— 任何文案微调都假红，
+红了三次之后大家就开始无视它。
+
+断言清单：
+
+1. **CLI 契约**：`--help` / `--version` / `-v` / `--where` / `--status` / `--doctor` / `--archive --list`
+   各自断言退出码 + 关键标记：
+   - `--help` 必须仍列出 `KNOWN_FLAGS`（`:111`）里的**全部**旗标
+   - `--where` 必须打印出真实存在的 CLI 入口路径
+   - `--version` 输出必须与 `package.json` 的 version 对得上
+2. **零副作用不变量**：`--help` / `--version` 跑完后断言数据目录**没被创建/没被改动**（逐字节比对）、
+   没写 pid 文件、没占端口。`:3468` 的注释把这条当承诺写死了：「纯查询，不能有任何副作用」
+   —— 一次搬家最容易破坏的恰恰是它
+3. **参数校验**：未知旗标 → 退出码 2；`--list` 不配 `--archive` → 退出码 2（`:118-132`）
+4. **doctor 只读不变量**：照 `doctor-test.mjs` 的做法，配一份故意留了「`loadConfig` 一定会顺手写掉」的东西
+   （v1 老格式 / 缺 rulesHash / 老文件名），跑完逐字节比对，且不许出现 `.bak` / 改名（`:3298` 的两条硬约束）
+5. **路由表可达性**：真起服务，对固化的路由清单逐条断言**不是 404**。
+   清单存 `test/routes.expected.json`（24 条 `/api/*` + `/` + `/page/*` + `/vendor/*`）
+6. **`--where` 路径断言**（对应 §2 第 2 行风险）：断言打印出的路径 `fs.existsSync` 为真、
+   且**就是** `agent-acta-server.mjs`
+
+### 3.2 新增 `test/run-all.mjs`
+
+串行跑 `test/*.mjs`，汇总红绿。现在 `package.json` 没有 `scripts`，35 个测试得手敲；
+`AGENTS.md` 也没记发布前必跑清单。需标注哪些测试依赖外部环境（sqlite / zstd / 特定 agent 装在机器上）默认跳过。
+
+### 3.3 非空验证（必做）
+
+故意把某个旗标从 `--help` 里删掉、故意把某条路由改成 404，**确认守卫变红**。
+
+> `pack-smoke.mjs` 里反复出现这类注释：「这正是『检查被削弱』最典型的样子：不报错，只是不再拦任何东西」。
+> 本项目自己就吃过这个亏 —— 守卫必须当场证明它不是摆设。
+
+---
+
+## 4. Step 1 —— 纯搬家（零逻辑改动）
+
+服务段（约 `:47–2760`）→ `core/service.mjs`；CLI 段（约 `:2772–3543`）+ argv 解析（`:81–131`）留原地。
+
+- 边界**就用文件里现成的 `// ----------------` 分段注释**，不重新划分
+- 照 `parsers/` 那次拆分的做法（`:50` 注释：「2026-09-17 从本文件拆出，**纯搬家零逻辑改动**」）——
+  同样的手术在本项目做过一次，命名与注释风格跟着它走
+- **`import` 面很小**（已核过）：
+
+  | CLI 函数 | 实际依赖 |
+  |---|---|
+  | `runStatus` | `VERSION` / `BUILD` / `PORT` / `probeVersion` |
+  | `runStop` | `PORT` |
+  | `runEnsure` | `VERSION` / `BUILD` / `PORT` / `probeVersion` |
+  | `runDoctor` | 路径常量 / `PARSER_REV` / `SELF_PATH` / `probeVersion`（刻意不调 `loadConfig`/`loadIndex`，见 `:3298`） |
+
+  → **不需要为 CLI 反向注入服务状态**。这几个命令几乎只依赖「常量 + 前向查询函数」。
+- `PARSER_REV` 已在 `parsers/shared.mjs:120`，不受影响
+- `package.json` 的 `files` 数组加 `"core/"`（漏了会装不出来；pack-smoke 会红但报得不够直白）
+- **同一次提交里改掉 `BUILD` 口径**（见 §2 第 3 行）
+
+---
+
+## 5. Step 2 —— 副作用收口
+
+实测只有 4 处（比评审 §3 那张表估的小，以这里为准）：
+
+| 位置 | 现状 | 改法 |
+|---|---|---|
+| `:1622` `initArchive({...})` | 模块级，import 即装配 | 移进 `start()`。它本来就是**注入式**设计（`archive.mjs` 不反向 import，避免循环依赖），搬迁零摩擦 |
+| `:2302` `if (!ENSURE) setInterval(...)` | **服务代码直接读 CLI flag `ENSURE`** —— 唯一真正的泄漏 | 改为 `start({ keepAlive })`；`ENSURE` 只留在 CLI 入口 |
+| `:2763` `setInterval(saveIndex, 60000)` | 在 `startScanning()` 内 | 随手启动，已受控，只需登记到 `stop()` 清理 |
+| `:3542` `setInterval(checkIdle, 30000)` | 在 `listen` 回调内 | 随 `start()` 走；hosted 模式不挂 |
+
+外加三处必须一起做：
+
+1. **`shutdown()`（`:2275-2290`）拆成 `stop(reason)` + 退出策略注入**
+   现在它内部直接 `process.exit(0)`（`:2289`）、删 `PID_FILE`（`:2288`）。
+   老 CLI 传「退出进程」，hosted 模式传「只停循环」。
+   这正是评审 §3.1 指出的 **`/api/shutdown` 会杀掉宿主 DSH** 的根因
+2. **把 `http.createServer(handler)`（`:2328`）里的 handler 提成具名函数** ——
+   宿主内插件不要 server 对象，只要 handler。改动很小，但它是 hosted 模式的门
+3. **`start(opts)` / `stop()` 的形状**：状态**保持模块级单例，不做闭包化**。
+   理由：闭包化会把「搬家」变成「重写」，正是评审反对的大爆炸。单例足够满足插件载体
+   （插件与 CLI 天然不同进程）。闭包化列为后续可选，本次不做
+
+**`start()`** 承接现在默认分支里的 `:3502-3506`（`migrateDataDir` / `mkdir` / `loadConfig` / `loadModelDisplayMap`）
+与 `:3521-3543`（页面自检 / pid / `checkIdle`）。
+**`stop()`** 承接 `shutdown()`。
+
+---
+
+## 6. 验证（每一步都必须跑，缺一步不算过）
+
+1. `node --check agent-acta-server.mjs`（及新文件）
+2. `node test/cli-behavior-guard.mjs` —— **Step 1 之前先跑一次，确认它在现网代码上是绿的**（证明它非空）
+3. `node test/run-all.mjs` —— 全量回归
+4. `node test/pack-smoke.mjs` —— 打包冒烟（覆盖页面 / vendor / 路由是否随包发出，最接近「装出来能不能跑」）
+5. 手工：`agentacta --ensure` 起服务 → curl 关键接口 →
+   **浏览器 MCP 量 `#app` 子节点数**确认页面没白屏
+   （按既有约定：用 MCP 量 DOM，**不截图**；量之前**先 reload**，那个 tab 常缓存旧 HTML）
+6. **`--where` 输出路径指向 `agent-acta-server.mjs`**（SELF_PATH 回归，专用断言）
+7. **`--doctor` 前后配置与索引逐字节不变**
+
+---
+
+## 7. 回滚点
+
+**Step 1 与 Step 2 各自独立提交、各自可回滚。每步全绿才进下一步。**
+
+不要两步压进同一个提交 —— 那正是评审反对的「大爆炸式重写 3543 行」。
+
+---
+
+## 8. 后续（不在本文范围，供衔接）
+
+- **Step 3（隔壁）**：插件壳 `createService` + hosted 模式 + `sidebar.panellist` / `main` 客户端垫片。
+  宿主面板入口已复核通过，证据见 `DSH-PLUGIN-REVIEW.md` §7。
+  注意：硬约束 2 需改写为「面板本体零重写（iframe 承载），插件含**最小客户端垫片**」——
+  React 那几十行躲不掉，宿主要求面板由插件自己渲染。
+- **Step 4（隔壁）**：重写 `agent-log-ideas.md` 的 I11 条目 → 按流程立 R 号。
+  条目要补：装配层不复用、`/api/shutdown` 与生命周期语义冲突、双载体争用规则、
+  客户端半包 + 构建步骤、成本改「中–高」。
+- 顺手修：`agent-log-ideas.md:125` 与 `:126` 是一字不差的重复行，删一条。

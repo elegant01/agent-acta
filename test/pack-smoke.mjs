@@ -72,6 +72,37 @@ const get = async p => {
 let fail = 0;
 const ok = (name, cond, extra = '') => { if (!cond) fail++; console.log((cond ? '  ✓ ' : '  ✗ ') + name + (extra ? '  ' + extra : '')); };
 
+// R31 的 MCP 入口：解包那份真握一次手。只看文件在不在不够 —— 客户端拿到的报错是
+// 「spawn agentacta-mcp ENOENT」或「连上就没响应」，前者查得出、后者要跑一遍才知道。
+async function mcpProbe(file) {
+  const e = { ...env };
+  delete e.AGENT_LOG_PORT;    // MCP 不起服务、不抢端口，这个变量与它无关
+  const child = spawn(process.execPath, [file], { env: e, stdio: ['pipe', 'pipe', 'pipe'] });
+  let buf = '', listed = null, err = '';
+  child.stderr.on('data', d => { err += d.toString(); });
+  child.stdout.on('data', d => {
+    buf += d.toString();
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      let m; try { m = JSON.parse(line); } catch { err += '\nstdout 非 JSON 行：' + line.slice(0, 60); continue; }
+      if (m.id === 2) listed = m;
+    }
+  });
+  const w = ms => new Promise(r => setTimeout(r, ms));
+  // 三条消息一次性写进去：子进程在读侧挂 handler 之前要先扫一轮（首扫真目录要几秒），
+  // 这期间 stdin 由内核缓冲，不会丢 —— 顺序还是 initialize → initialized → tools/list。
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'pack-smoke', version: '1' } } }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+  for (let i = 0; i < 60 && !listed; i++) await w(500);
+  try { child.stdin.end(); } catch {}
+  try { child.kill(); } catch {}
+  const names = (listed?.result?.tools || []).map(t => t.name);
+  return { hit: names.length >= 6, note: names.length + ' 个工具：' + (names.join(' ') || ('没回包 / ' + err.slice(-200))) };
+}
+
 try {
   for (let i = 0; i < 30; i++) { try { if ((await get('/api/ping')).body === 'ok') break; } catch {} await sleep(500); }
   ok('/api/ping', (await get('/api/ping')).body === 'ok');
@@ -126,6 +157,11 @@ try {
   ok('/api/models', models.ok === true && models.totals.count > 0, '模型 ' + models.models.length + ' 个 / 有模型 ' + (models.totals.count - models.noModel) + ' 条');
   const diag = JSON.parse((await get('/api/diagnose')).body);
   ok('/api/diagnose', diag.ok === true && Array.isArray(diag.agents), diag.agents.length + ' 项');
+  // R30 磁盘占用：新接口 + 新组件文件，最容易「源码里有、包里忘了带」（page/ 整目录都在 files 里，
+  // 所以这一条盯的是**路由在不在**，页面文件由下面的「page/ 目录随包发出」一起管）
+  const usage = JSON.parse((await get('/api/usage')).body);
+  ok('/api/usage', usage.ok === true && Array.isArray(usage.agents) && usage.totals && usage.budget.maxFiles > 0,
+    (usage.agents || []).length + ' 个 agent / 日志 ' + usage.totals.logBytes + 'B / 走了 ' + usage.budget.visited + ' 项');
   // 上下文窗口表：新接口最容易「源码里有、包里忘了带」—— 但它就是服务脚本本身，漏不掉；
   // 真正要盯的是**默认表在不在**（内置默认空了，claude 卡片的进度条就全没了）
   const ctxw = JSON.parse((await get('/api/ctxwindows')).body);
@@ -160,6 +196,33 @@ try {
   ok('页面包含「按会话浏览」视图', pageBundle.includes('sv-main') && pageFile.includes('<aa-sess-view')
     && pageBundle.includes("$emit('switch-view', 'sess')"));
   ok('页面包含 R6 的概览条与事件行', pageBundle.includes('sv-mtrack') && pageBundle.includes('sessEvRows'));
+
+  // ---- R28 归档三接口（2026-09-22）----
+  // 隔离 profile 里没有归档（不发 --archive 就没有），所以只断言「路由在、形状对」——
+  // 旧包里根本没有这三条路由，会落到 404 兜底，这里就红。
+  const aix = JSON.parse((await get('/api/archive/index')).body);
+  ok('/api/archive/index', aix.ok === true && !!aix.totals && aix.totals.count === 0 && Array.isArray(aix.skip),
+    'totals.count=' + ((aix.totals || {}).count) + ' / skip=' + JSON.stringify(aix.skip));
+  const aes = JSON.parse((await get('/api/archive/entries?agent=__none__')).body);
+  ok('/api/archive/entries', aes.ok === true && Array.isArray(aes.list) && aes.list.length === 0);
+  const ae1 = await get('/api/archive/entry?agent=__none__&day=1970-01-01&id=x');
+  ok('/api/archive/entry 查不到 → 404', ae1.status === 404 && JSON.parse(ae1.body).ok === false, 'status=' + ae1.status);
+  // 归档模块是根级新文件，**不在 package.json 的 files 里就会漏发**（2026-09-22 打 2.6.0 时实际踩到）——
+  // 漏了服务会直接起不来，上面 /api/ping 那条会先红，但那条不告诉你「少了哪个文件」。
+  ok('archive.mjs 随包发出', fs.existsSync(path.join(pkgDir, 'package', 'archive.mjs')));
+
+  // ---- R31 MCP 入口（2026-09-22）----
+  // 第二个 bin 是「源码里有、包里忘了带」最容易复发的那处（archive.mjs 当初漏发的就是 files 少一行）；
+  // 漏了的症状是同事装完 `agentacta-mcp` 根本不存在，而 MCP 客户端只会说 spawn ENOENT。
+  const mcpFile = path.join(pkgDir, 'package', 'mcp-server.mjs');
+  ok('mcp-server.mjs 随包发出', fs.existsSync(mcpFile));
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package', 'package.json'), 'utf8'));
+  ok('两个 bin 都在包里', !!(pkgJson.bin && pkgJson.bin.agentacta && pkgJson.bin['agentacta-mcp']),
+    Object.keys(pkgJson.bin || {}).join(' / '));
+  // 真跑一遍（用的是本冒烟的隔离 profile，里面 junction 了真机 .claude/projects）：
+  // 只查「进程起得来 + tools/list 回得出六个工具」，功能断言在 test/mcp-test.mjs。
+  const mcp = await mcpProbe(mcpFile);
+  ok('MCP 握手 + tools/list（解包那份）', mcp.hit, mcp.note);
 
   // ---- 版本指纹链路（升级后旧进程占端口那一类事故的护栏，见 server 里 BUILD 的注释）----
   const ver = JSON.parse((await get('/api/version')).body);

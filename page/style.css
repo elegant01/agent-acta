@@ -612,3 +612,116 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .hm-tip-1 b{color:var(--text)}
 .hm-tip-1 span{margin-left:auto;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
 .hm-tip-2{color:var(--placeholder);font-size:12px;margin-top:2px;white-space:nowrap}
+
+/* ---- R28 历史归档弹层（page/dialog-archive.js）----
+   左树（agent → 日期文件）固定宽、自己滚；右侧列表与详情一块滚。列表里 `.arc-pv` 是弹性列，
+   其余 kv 列 flex:none —— 预览再长也只截它自己，不会把 token/工具这些挤没。
+   颜色刻意不用品牌绿做「有详情」的强调：绿在这个页面里已经被「进行中」占住了。 */
+.arc-dialog .el-dialog__body{max-height:76vh;overflow:hidden;padding-top:10px}
+.arc-wrap{display:flex;gap:14px;height:min(66vh,620px)}
+.arc-side{flex:none;width:216px;border:1px solid var(--border-light);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
+.arc-sum{padding:10px 12px;border-bottom:1px solid var(--border-light);background:var(--panel);font-size:12.5px;color:var(--secondary)}
+.arc-sum b{color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
+.arc-sum-2{margin-top:2px;color:var(--placeholder)}
+/* 已排除的 agent（config.archive.skip）：暖色小字，与 .arc-nod 同一族色 —— 都是「不是错误、但要知道」 */
+.arc-skip{margin-top:6px;padding-top:6px;border-top:1px dashed var(--border-light);font-size:11.5px;color:#c26a1b;line-height:1.4;word-break:break-all}
+.arc-tree{flex:1;overflow-y:auto;padding:4px}
+.arc-node{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;font-size:12.5px;color:var(--regular);cursor:pointer}
+.arc-node:hover{background:var(--panel)}
+.arc-node.active{background:var(--green-bg);color:var(--green);font-weight:600}
+.arc-node.lv0{font-weight:600;color:var(--text)}
+.arc-node.lv2{padding-left:26px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.arc-node.lv2.active{color:var(--green)}
+.arc-ico{width:14px;height:14px;flex:none;object-fit:contain}
+.arc-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.arc-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arc-ct{flex:none;font-size:11.5px;color:var(--placeholder);font-variant-numeric:tabular-nums}
+.arc-main{flex:1;min-width:0;display:flex;flex-direction:column;overflow-y:auto}
+.arc-bar{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.arc-scope{margin-left:auto;font-size:12px;color:var(--placeholder);font-variant-numeric:tabular-nums}
+.arc-list{flex:none;max-height:44vh;overflow-y:auto;border:1px solid var(--border-light);border-radius:10px}
+.arc-row{display:flex;align-items:center;gap:10px;padding:6px 12px;font-size:12.5px;cursor:pointer;border-bottom:1px solid var(--border-light)}
+.arc-row:last-child{border-bottom:none}
+.arc-row:hover{background:var(--panel)}
+.arc-row.open{background:var(--green-bg)}
+.arc-row.err .arc-pv{color:var(--red)}
+.arc-t{flex:none;width:132px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.arc-pv{flex:1;min-width:0;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arc-tag{flex:none;font-size:11px;color:var(--placeholder);border:1px solid var(--border-light);border-radius:4px;padding:0 4px}
+.arc-kv{flex:none;font-size:11.5px;color:var(--secondary);font-variant-numeric:tabular-nums}
+/* 「无详情」= 归档那会儿源文件就读不到了（不是加载失败），用暖色跟「错误」的红区分开 */
+.arc-nod{flex:none;font-size:11px;color:#c26a1b;background:#fdf3e7;border-radius:4px;padding:0 5px}
+.arc-arrow{flex:none;color:var(--placeholder)}
+/* 左树每行 agent 前面的折叠箭头（点它只收起/展开，点整行才是筛选） */
+.arc-caret{flex:none;width:12px;text-align:center;font-size:10px;color:var(--placeholder);cursor:pointer;user-select:none}
+.arc-caret:hover{color:var(--text)}
+.arc-caret.open{color:var(--secondary)}
+/* 加载失败横幅：不清场，只占一条；树和列表原样留着（服务重启/瞬断时最容易被误读成「数据没了」） */
+.arc-errbar{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px 10px;border:1px solid var(--red);border-radius:8px;background:rgba(220,38,38,.06);font-size:12.5px;color:var(--red)}
+.arc-errmsg{flex:1;min-width:0;word-break:break-all}
+/* per-agent 归档开关（左栏底部）：它是这个弹层唯一的「写」入口，所以单独一块、默认展开 */
+.arc-cfg{flex:none;border-top:1px solid var(--border-light);display:flex;flex-direction:column;max-height:44%}
+.arc-cfg-h{display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:12.5px;font-weight:600;color:var(--text);cursor:pointer}
+.arc-cfg-h:hover{background:var(--panel)}
+.arc-cfg-n{margin-left:auto;font-weight:400;font-size:11.5px;color:var(--placeholder)}
+.arc-cfg-body{overflow-y:auto;padding:0 10px 8px}
+.arc-cfg-tip{font-size:11px;color:var(--placeholder);line-height:1.5;margin-bottom:6px}
+.arc-cfg-row{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:12.5px;color:var(--regular)}
+.arc-none{padding:36px;text-align:center;color:var(--placeholder);font-size:12.5px}
+.arc-more{padding-top:8px;text-align:center}
+.arc-detail{flex:none;margin-top:10px;border-top:1px solid var(--border);padding-top:10px}
+.arc-derr{color:var(--red);font-size:12.5px;padding:6px 0}
+.arc-dhead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px;font-size:12px;color:var(--secondary)}
+.arc-dtime{font-size:13px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.arc-dmeta{color:var(--placeholder)}
+.arc-ev{display:flex;gap:10px;padding:3px 0;font-size:12px;border-bottom:1px dashed var(--border-light)}
+.arc-ev-t{flex:none;color:var(--placeholder);font-variant-numeric:tabular-nums}
+.arc-ev-n{flex:none;font-weight:600;color:var(--text)}
+.arc-ev-x{flex:1;min-width:0;color:var(--secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arc-then{margin-top:8px;font-size:12px;color:#c26a1b}
+.arc-foot{margin-right:auto;max-width:620px;font-size:12px;line-height:1.5;color:var(--placeholder);text-align:left}
+
+/* ---------------- R30 磁盘占用弹层（page/dialog-usage.js） ---------------- */
+.us-hint{font-size:12px;color:var(--secondary);line-height:1.6;margin-bottom:10px}
+.us-hint code,.us-foot code{background:var(--panel);padding:1px 4px;border-radius:4px;font-size:11.5px}
+.us-err{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #f3c5cd;background:#fdf0f2;border-radius:8px;color:var(--red);font-size:12.5px}
+.us-errmsg{flex:1;min-width:0}
+.us-sum{padding:9px 12px;border:1px solid var(--border-light);border-radius:9px;background:var(--panel);font-size:12.5px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.us-sum b{color:var(--text);font-size:14px}
+.us-sum i{font-style:normal;color:var(--placeholder);margin:0 7px}
+.us-sum-2{margin-top:3px;font-size:11.5px;color:var(--placeholder)}
+.us-warn{margin-top:8px;padding:7px 10px;border-radius:8px;background:#fff7e6;border:1px solid #f5d9a8;color:#a2650b;font-size:12px;line-height:1.5}
+.us-cap{margin:14px 0 5px;font-size:12px;font-weight:600;color:var(--text)}
+.us-cap-note{font-weight:400;color:var(--placeholder);font-size:11.5px;margin-left:6px}
+/* 列宽固定、表头与行共用同一组 flex 规则 —— 手写 div 表格（本页没有 el-table）就靠这个对齐 */
+.us-head,.us-row{display:flex;align-items:center;gap:10px;padding:6px 10px;font-size:12.5px}
+.us-head{border-bottom:1px solid var(--border);color:var(--placeholder);font-size:11.5px;user-select:none}
+.us-head .us-c{cursor:pointer}
+.us-head .us-c.on{color:var(--primary);font-weight:600}
+.us-head .us-c i{font-style:normal;width:10px;display:inline-block}
+.us-c.nm{flex:1;min-width:0;display:flex;align-items:center;gap:7px}
+.us-c.num{flex:none;width:104px;text-align:right;font-variant-numeric:tabular-nums}
+.us-c.num.tot{width:132px;position:relative;padding-bottom:9px}
+.us-c.num .us-sub{display:block;font-style:normal;font-size:11px;color:var(--placeholder)}
+.us-list{border:1px solid var(--border-light);border-radius:9px;max-height:46vh;overflow-y:auto}
+.us-row{border-bottom:1px dashed var(--border-light)}
+.us-row:last-child{border-bottom:none}
+.us-row:hover{background:var(--panel)}
+.us-row.off{color:var(--placeholder)}
+.us-row.off .us-nm{text-decoration:line-through}
+.us-ico{width:14px;height:14px;flex:none;object-fit:contain}
+.us-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.us-nm{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.us-row.off .us-nm{color:var(--placeholder)}
+.us-kind{font-size:11px;color:var(--placeholder);flex:none}
+.us-tag{flex:none;font-size:10.5px;padding:1px 5px;border-radius:5px;background:#eef0f4;color:var(--secondary)}
+.us-tag.part{background:#fff7e6;color:#a2650b}
+/* 占比条：相对「最大那一行」画，行底一条细线，不额外占高度 */
+.us-bar{position:absolute;left:0;bottom:2px;height:3px;border-radius:2px;background:var(--primary);opacity:.55}
+.us-shards{display:flex;flex-wrap:wrap;gap:6px}
+.us-shard{font-size:11.5px;color:var(--secondary);background:var(--panel);border:1px solid var(--border-light);border-radius:6px;padding:2px 7px;font-variant-numeric:tabular-nums}
+.us-shard b{color:var(--text);font-weight:600}
+.us-shard i{font-style:normal;color:#a2650b;margin-left:4px}
+.us-shard.orphan{border-style:dashed;color:var(--placeholder)}
+.us-none{padding:14px;text-align:center;color:var(--placeholder);font-size:12px;flex:1;width:100%}
+.us-foot{margin-right:auto;max-width:560px;font-size:11.5px;line-height:1.5;color:var(--placeholder);text-align:left}

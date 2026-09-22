@@ -13,12 +13,27 @@
 //   agentacta --stop             停掉已在跑的服务（优雅关闭，先落盘索引；拿不到响应才按 pid 强杀）
 //   agentacta --status           查状态：服务在不在跑、端口上那版和本包是否一致、悬浮卡片开着没。
 //                                退出码给脚本用：0 在跑且与本版一致 / 1 在跑但版本不一致或问不出 / 2 没在跑
+//   agentacta --doctor           自检：一次体检输出一段**可粘贴的病历** —— 配置能不能解析、配置指向的目录
+//                                还在不在、索引片有没有损坏 / 口径跟当前代码对不对得上、端口上跑的是不是
+//                                这一版、页面文件齐不齐、归档现在多大。**只读**：不搬数据、不改配置
+//                                （体检本身不该改变被诊断的状态）。退出码：0 无失败项 / 1 有失败项
 //   agentacta --where            打印自身安装路径 + 两段可直接抄的 hook 命令
 //   agentacta --version, -v      打印版本号 + 服务脚本指纹（用来判断端口上跑的是不是这一版）
 //   agentacta --help, -h         打印这段用法
 //   agentacta --install-hooks    把「会话启动时 --ensure」写进 atomcode / claude 的 hook 配置
 //   agentacta --uninstall-hooks  移除上面写入的 hook
 //      上面两条可加 --agent atomcode,claude 限定目标，加 --dry 只报不改
+//   agentacta --archive          归档一次：把「已结束、且早于今天」的条目连详情快照冻进
+//                                ~/.agent-acta/archive/（有些 agent 自己删日志，不冻就永久没了）。
+//                                服务在跑时也会每天自动归档一次；这条命令是手动补跑/排查用的
+//                                策略全在 config.json 的 archive 段：enabled / skip（**按 agent 关掉归档**，
+//                                只停未来、不删已冻的）/ maxDays / maxMB（限量保留，只删整天文件）；
+//                                skip 也能在页面「历史归档」里逐个 agent 开关（POST /api/archive/skip）
+//      加 --list 打印归档清单，加 --dry 只报要写什么、不落盘
+//   agentacta-mcp                以 MCP server 的身份跑（stdio，给 Claude/Cursor/Qoder 这类客户端当工具用）：
+//                                六个只读工具 overview / search_entries / get_entry / list_sessions /
+//                                usage_stats / slowest_turns。独立进程**直读**日志与索引，不连 14570、
+//                                不写任何文件（只读门在本服务端里，两条入口共享），所以常驻服务在不在跑都可用
 //   认不出来的参数直接报错退出——不会默默变成「起一个前台服务」占住端口和终端
 //   代码位置随意（自定位）；用户数据（config/index/pid）固定在 ~/.agent-acta/，与任何 agent 的安装目录无关
 //   —— 2.0.0 起从 ~/.agent-log/ 搬过来（再往前是 ~/.atomcode/agent-log/，两条老位置都认），下次启动服务时自动搬
@@ -32,6 +47,9 @@ import crypto from 'node:crypto';
 import { spawn, execSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+
+// ---------------- 归档（历史条目冻结，见 archive.mjs 开头的三条硬设计） ----------------
+import { initArchive, archiveRun, archiveIndex, archiveEntries, archiveEntry, pruneArchive, archiveRoot, fmtBytes } from './archive.mjs';
 
 // ---------------- 解析器（parsers/，2026-09-17 从本文件拆出，纯搬家零逻辑改动） ----------------
 import { files, entries, srcs, pidCwd, dirty, removedIds, agentNotices, kindDirty, sorted,
@@ -78,7 +96,26 @@ const STOP = ARGV.includes('--stop');                    // 停掉已在跑的�
 const CLIENT = ARGV.includes('--client');                // 起桌面悬浮卡片（Electron 壳，首跑自动装运行时）
 const SHOW_VERSION = ARGV.includes('--version') || ARGV.includes('-v');
 const STATUS = ARGV.includes('--status');                // 纯查询：服务/卡片现在是什么状态（见 runStatus）
+const DOCTOR = ARGV.includes('--doctor');                // 纯查询：一次体检（见 runDoctor）
+const ARCHIVE = ARGV.includes('--archive');              // 手动归档一次（--list 打印清单；服务内另有每日自动归档）
+const ARCHIVE_LIST = ARGV.includes('--list');            // 只配 --archive 用：打印归档清单，不做归档
 const HELP = ARGV.includes('--help') || ARGV.includes('-h');
+
+// ---------------- 只读库模式（R31：给同目录的 mcp-server.mjs import 用） ----------------
+// 本文件被 **import** 而不是作为入口脚本跑时，它只是一份「日志内存 + 查询函数」的库：
+// 绝不能有服务侧副作用 —— 常驻服务正在同一个 DATA_DIR 上写 `index/` 与 `config.json`，
+// 第二个进程跟着写就是互相覆盖丢条目（谁后落盘谁赢，前一份白扫）。
+// 判据用「是不是入口脚本」而不是加一个环境变量开关：常驻那条路（直接跑 / npm bin）argv[1] 就是本文件，
+// 天然不受影响；而漏设标志的失败方向是「静默双写」，正是要防的那类事故，不能留给人记住。
+const SELF_MODULE = path.resolve(fileURLToPath(import.meta.url));
+const sameModule = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+const LIB = !sameModule(path.resolve(process.argv[1] || ''), SELF_MODULE);
+if (LIB) {
+  // 只读库模式下日志一律改道 stderr：importer 的 stdout 是**协议通道**（MCP over stdio），
+  // 混进一行「[index] loaded 1234 states」就是一条解析不了的坏消息。扫描/解析里的 console.log 不少，
+  // 与其要求每处都记得判断模式，不如在这里一次性收口（console.error 本来就是 stderr）。
+  console.log = (...a) => console.error(...a);
+}
 const AGENT_FILTER = (() => {                            // --agent atomcode,claude
   const i = ARGV.indexOf('--agent');
   if (i < 0) return null;
@@ -91,10 +128,11 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 // 而使用者以为自己只是在查个版本。--version / --help 恰是最常被敲的两个参数，以前连它们都在这个坑里。
 // 校验必须早于任何副作用（建数据目录 / 抢端口 / 写 hook），所以放在这里而不是 dispatch 里。
 // 退出码用 2：跟「跑起来了但失败」（1）分开，脚本好分辨是参数写错了还是执行错了。
-const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--status', '--install-hooks', '--uninstall-hooks',
-  '--dry', '--agent', '--client', '--version', '--help', '-v', '-h'];
+const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--status', '--doctor', '--install-hooks', '--uninstall-hooks',
+  '--dry', '--agent', '--client', '--version', '--help', '-v', '-h', '--archive', '--list'];
 const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不算「未知参数」，别误报
-{
+if (!LIB) {
+  // 只读库模式下整段跳过：这时 ARGV 是**入口脚本**（mcp-server.mjs）的参数，服务这套 CLI 校验管不着它。
   const unknown = [];
   for (let i = 0; i < ARGV.length; i++) {
     if (FLAGS_WITH_VALUE.includes(ARGV[i])) { i++; continue; }
@@ -103,6 +141,12 @@ const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不�
   if (unknown.length) {
     console.error('[agent-acta] 不认识的参数：' + unknown.join(' '));
     console.error('[agent-acta] 支持的参数见：agentacta --help');
+    process.exit(2);
+  }
+  // --list 只配 --archive 用。不拦的话 `agentacta --list` 会一路落到默认分支＝前台起服务占住端口，
+  // 而敲它的人以为自己只是想看个清单（同「typo 变成起服务」那个坑）。
+  if (ARGV.includes('--list') && !ARGV.includes('--archive')) {
+    console.error('[agent-acta] --list 只配合 --archive 用：agentacta --archive --list');
     process.exit(2);
   }
 }
@@ -183,6 +227,14 @@ const MAX_ENTRIES = 20000;        // 内存条目上限（LRU 淘汰最旧）
 const EVICT_BATCH = 2000;         // 触发淘汰时一次降到上限 - EVICT_BATCH
 const KEEP_MIN_PER_AGENT = 200;   // 淘汰时每个 agent 至少保留的最近条数
 
+// 归档（见 archive.mjs）：这里只放「服务内自动跑」的两条策略 —— 开关与保留上限，都是用户意图、
+// 随 config 落盘。默认永久保留：归档本身就是对抗产品删日志，自动清理等于自己又制造一次空档。
+// skip 是**按 agent** 的开关（名字数组）：有些 agent 的日志本来就不值得留，冻了纯占地方。
+// 语义只说一半会被误解，这里写死：**只停未来的归档，绝不删已冻好的文件** ——
+// 想清已有归档用 maxDays / maxMB（也是删整天文件），或自己去归档目录删。
+const ARCHIVE_DEFAULT = { enabled: true, maxDays: 0, maxMB: 0, skip: [] };
+let archiveCfg = { ...ARCHIVE_DEFAULT, skip: [] };
+
 // 默认 agent（原"内置"）：全部走 config，可禁用、可覆盖路径；builtin:true 不可删除只能禁用
 //   kind=atomcode:   sessions/<hash>/*.meta + *.jsonl
 //   kind=trace:      sessions/<pid>.json + traces/<pid>/trace_*.json
@@ -237,7 +289,35 @@ function agentsList() {
 
 let configMissingWithLegacy = false; // 见 loadConfig 里的保险丝说明；saveConfig 据此拒绝落盘
 
+// 归档配置：坏值一律回落默认（同 scanMs 的白名单思路）—— maxDays: "abc" 或 -1 不能被当成
+// 「保留 -1 天」而把归档全删了，认不出的值等于没设。
+// skip 是 agent 名数组：只收非空字符串、去重、按名排序（落盘后 diff 稳定，不会因为顺序抖动反复重写配置）。
+function loadArchiveCfg(j) {
+  if (!j || typeof j !== 'object') return;
+  const pos = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const skip = Array.isArray(j.skip)
+    ? [...new Set(j.skip.map(s => String(s == null ? '' : s).trim()).filter(Boolean))].sort()
+    : [];
+  archiveCfg = { enabled: j.enabled !== false, maxDays: pos(j.maxDays), maxMB: pos(j.maxMB), skip };
+}
+
+// 页面上的 per-agent 归档开关（POST /api/archive/skip 的后端）：只认**已配置**的 agent 名 ——
+// 页面将来要是传了个拼错的名字进来，那种名字会永久躺在 config.json 里，以后排查看不出出处。
+// 语义与 config.archive.skip 完全一致：只停未来的归档，不删已冻好的文件。
+function setArchiveSkip(agent, skip) {
+  const name = String(agent == null ? '' : agent);
+  if (!name || !agentConfs.has(name)) return { ok: false, error: '没有这个 agent：' + (name || '(空)') };
+  const set = new Set(archiveCfg.skip);
+  if (skip) set.add(name); else set.delete(name);
+  archiveCfg = { ...archiveCfg, skip: [...set].sort() };
+  saveConfig();
+  return { ok: true, skip: archiveCfg.skip };
+}
+
 function saveConfig() {
+  // 只读库模式：一个字节都不写（R31 的 MCP 进程与常驻服务共用 DATA_DIR，双写就是互相覆盖）。
+  // 内存里的 agentConfs 照改不误 —— 本进程要用它；只是不落盘，下次启动重新发现，代价几毫秒。
+  if (LIB) return;
   // 保险丝：本次一条配置都没读到，而老配置还躺在旧位置 —— 说明数据目录没搬完（或搬岔了）。
   // 这时落盘 = 把默认预置写成用户的配置：手工加的 agent、traeKey、ctxWindows 全被顶掉，
   // 用户刻意删掉的 agent 还会复活（loadConfig 开头那条红线）。宁可这一次不落盘。
@@ -273,6 +353,10 @@ function saveConfig() {
     // 空表干脆不写这个键，免得用户没改过窗口表、配置文件里却凭空多出一行
     const cfg = { v: 3, scanMs, idleExitMs, agents };
     if (Object.keys(ctxUser).length) cfg.ctxWindows = ctxUser;
+    // 归档默认值不写盘（同 ctxWindows）：用户没改过就别让配置文件凭空多出一行，
+    // 以后改默认值时也不会被旧配置压住。
+    if (archiveCfg.enabled !== ARCHIVE_DEFAULT.enabled || archiveCfg.maxDays || archiveCfg.maxMB || archiveCfg.skip.length)
+      cfg.archive = { ...archiveCfg };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2));
   } catch (e) { console.error('[config] save failed', e.message); }
 }
@@ -396,7 +480,8 @@ function loadConfig() {
     try {
       const old = path.join(DATA_DIR, LEGACY_CONFIG_NAME);
       j = JSON.parse(fs.readFileSync(old, 'utf8'));
-      try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
+      // 改名是**写**：只读库模式只读不改名（不改名的后果只是下次还走这条回退，几毫秒）
+      if (!LIB) try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
     } catch {}
   }
   // 保险丝（见 saveConfig 开头）：读到配置就一切照常；一条都没读到、而老配置还在旧位置 → 禁止落盘。
@@ -412,6 +497,7 @@ function loadConfig() {
     if (SCAN_CHOICES.includes(j.scanMs)) scanMs = j.scanMs;
     if (IDLE_CHOICES.includes(j.idleExitMs)) idleExitMs = j.idleExitMs;
     loadCtxWindows(j.ctxWindows); // 上下文窗口表：模型名（或前缀）-> 容量，认不出的留 0
+    loadArchiveCfg(j.archive);    // 归档开关与保留上限（见 archive.mjs）
     for (const [n, c] of Object.entries(j.agents || {})) {
       // builtin 仅作展示标记（预置项），不再决定能否删除
       const isPreset = Object.prototype.hasOwnProperty.call(DEFAULT_AGENTS, n);
@@ -637,6 +723,160 @@ function diagnose() {
   return { home: HOME, platform: process.platform, port: PORT, dataDir: DATA_DIR, version: VERSION, build: BUILD, known: KNOWN_AGENTS, agents: rows };
 }
 
+// ---------------- 磁盘占用（/api/usage，R30） ----------------
+// 回答的是「哪个 agent 的日志 / 索引 / 归档最占地方，清理时该动谁」——这些数散在三个地方
+// （源日志目录、index/ 分片、archive/ 清单），没有任何一处能一次看全。
+//
+// 遍历必须**带预算**：整个服务只有一个线程，扫描与 SSE 推送都在上面，而日志目录动辄几万个文件
+// （本机 .claude/projects 一个项目就 86 个会话文件）。所以一次请求最多走 USAGE_MAX_FILES 个目录项、
+// 最多花 USAGE_MAX_MS 毫秒，超了就返回已统计的部分并标 partial（页面上明说「统计到一半」，
+// 不假装是完整数字 —— 报小了比报不出来更坏）。
+const USAGE_MAX_FILES = Number(process.env.AGENT_LOG_USAGE_MAX_FILES || 60000);
+const USAGE_MAX_MS = Number(process.env.AGENT_LOG_USAGE_MAX_MS || 4000);
+const USAGE_TTL_MS = 60000;   // 结果缓存：磁盘占用不是要实时的数，反复点开别把机器走一遍
+let usageCache = { at: 0, data: null };
+
+// 一个文件有多大。Dirent 自己**没有** statSync（Node 到 v23 才挂上懒取属性），必须按路径 stat；
+// 早先在这里写 e.statSync() 会静默抛错，被 catch 吞掉的结果是整棵目录树报 0 字节（test/usage-test.mjs 拦这条）。
+function sizeOfEnt(base, name) {
+  try { return fs.statSync(path.join(base, name)).size; } catch { return -1; }
+}
+
+// 一次统计**一批根**，返回与入参同序的 [{bytes,files,dirs,links,partial}]。
+// 三条要紧的做法：
+//   · **按目录轮转**（队列广度优先，不是走完一个根再走下一个）：预算不够时每个根都分到一点，
+//     表上不会出现「只有第一行有数、其余全 0」—— 那种截断会把「谁最占地方」的排名彻底带偏。
+//   · **不跟随符号链接 / junction**：把日志根链到别处是常见做法（测试环境就这么造），跟着走要么
+//     重复计数、要么直接转圈。
+//   · 库文件根（zcode / traedb / opencode / hermes 的 sessions 是 .db 路径）连 WAL / SHM 一起算 ——
+//     那两个常常比主文件还大，只算主文件会把占用报小一半。
+function rootsUsage(roots, budget) {
+  const outs = roots.map(() => ({ bytes: 0, files: 0, dirs: 0, links: 0, partial: false }));
+  const queue = [];
+  roots.forEach((r, i) => {
+    if (isFile(r)) {
+      for (const s of [r, r + '-wal', r + '-shm']) {
+        try { const st = fs.statSync(s); if (st.isFile()) { outs[i].bytes += st.size; outs[i].files++; } } catch {}
+      }
+      return;
+    }
+    queue.push([r, i]);
+  });
+  const out = () => { for (const [, i] of queue) outs[i].partial = true; };   // 还在排队的都是没走完的
+  while (queue.length) {
+    const [dir, i] = queue.shift();
+    if (budget.visited >= USAGE_MAX_FILES || Date.now() > budget.until) { outs[i].partial = true; out(); break; }
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      // 先判后加：写成 `budget.visited++ >= MAX` 会让**被拒的那一次**也计进 visited，
+      // 报出来的「走了多少个目录项」就比预算还大一个（页面把它当账目展示，账必须对得上）
+      if (budget.visited >= USAGE_MAX_FILES || Date.now() > budget.until) { outs[i].partial = true; out(); queue.length = 0; break; }
+      budget.visited++;
+      if (e.isSymbolicLink()) { outs[i].links++; continue; }
+      const base = e.path || dir;
+      if (e.isDirectory()) { outs[i].dirs++; queue.push([path.join(base, e.name), i]); continue; }
+      if (!e.isFile()) continue;
+      const sz = sizeOfEnt(base, e.name);
+      if (sz < 0) continue;
+      outs[i].bytes += sz; outs[i].files++;
+    }
+  }
+  return outs;
+}
+
+function usageReport(force) {
+  if (!force && usageCache.data && Date.now() - usageCache.at < USAGE_TTL_MS)
+    return { ...usageCache.data, cached: true };
+  const budget = { visited: 0, until: Date.now() + USAGE_MAX_MS };
+  const cnt = counts().agents;   // 一次算好：counts() 是遍历全部条目的，别在循环里调
+  const arch = archiveIndex();
+  const archBy = {};
+  for (const a of arch.agents) archBy[a.agent] = a;
+
+  const rows = [];
+  // 同一份目录被两个 agent 指着是可能的（手工加了 codex、又留着 copilot 的旧配置指向同一处）。
+  // 行内照实各报各的（这一行回答的是「这个 agent 的根有多大」），但**合计去重** ——
+  // 不然 totals 比磁盘上真实占的还大，而这一页的存在理由恰恰是「要清多少地方」。
+  const normRoot = p => { try { return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p); } catch { return String(p); } };
+  const rootOwner = new Map();
+  let logBytesDedup = 0;
+  for (const [agent, conf] of agentConfs) {
+    const roots = [...rootsOf(conf), conf.traces].filter(Boolean);
+    let bytes = 0, files = 0, partial = false, sharedBy = '';
+    const us = rootsUsage(roots, budget);
+    roots.forEach((r, ri) => {
+      const u = us[ri], key = normRoot(r);
+      bytes += u.bytes; files += u.files; partial = partial || u.partial;
+      if (rootOwner.has(key)) sharedBy = sharedBy || rootOwner.get(key);
+      else { rootOwner.set(key, agent); logBytesDedup += u.bytes; }
+    });
+    const a = archBy[agent] || { days: 0, count: 0, bytes: 0 };
+    rows.push({
+      agent, kind: conf.kind || 'atomcode', enabled: conf.enabled !== false, roots,
+      logBytes: bytes, logFiles: files, partial, sharedBy,
+      indexKind: OFF_KINDS.has(conf.kind) ? conf.kind : null,   // 索引按 kind 分片，见下面 indexShards
+      archiveBytes: a.bytes, archiveDays: a.days, archiveCount: a.unknown ? -1 : a.count,
+      entries: cnt[agent] || 0,
+    });
+  }
+  rows.forEach(r => { r.totalBytes = r.logBytes + r.archiveBytes; });
+  rows.sort((a, b) => b.totalBytes - a.totalBytes || a.agent.localeCompare(b.agent));
+
+  // 索引片单独一列：一片可能同时供好几个 agent（traedb 的 agent 用的是 tracecode.json），
+  // 塞进 agent 行里相加就是重复计数。
+  const indexShards = [];
+  let indexBytes = 0;
+  try {
+    for (const fn of fs.readdirSync(INDEX_DIR).filter(n => n.endsWith('.json')).sort()) {
+      let st = null; try { st = fs.statSync(path.join(INDEX_DIR, fn)); } catch {}
+      const kind = fn.slice(0, -5);
+      indexShards.push({ kind, bytes: st ? st.size : 0, rev: PARSER_REV[kind] == null ? null : PARSER_REV[kind], persisted: PARSER_REV[kind] != null });
+      indexBytes += st ? st.size : 0;
+    }
+  } catch {}
+
+  // 数据目录构成：清理残留时要能一句句报出来（widget-runtime 那份 Electron 运行时就能占 ~100MB）。
+  // 与上面同样一次 rootsUsage：目录之间轮转，预算截断时每项都分到一点，而不是第一项吃完其余全 0。
+  const dataItems = [];
+  let dataBytes = 0;
+  try {
+    const items = [];
+    for (const e of fs.readdirSync(DATA_DIR, { withFileTypes: true })) {
+      if (e.isSymbolicLink()) { items.push({ name: e.name, path: path.join(DATA_DIR, e.name), skip: true }); continue; }
+      items.push({ name: e.name + (e.isDirectory() ? '/' : ''), path: path.join(DATA_DIR, e.name), dir: e.isDirectory() });
+    }
+    const us2 = rootsUsage(items.map(i => i.path), budget);
+    items.forEach((it, i) => {
+      const u = us2[i];
+      // 顶层的链接项不跟随（也不 stat），但要在构成里露出来 —— 看不见就会以为「这里怎么少了东西」
+      if (it.skip) { dataItems.push({ name: it.name, dir: false, bytes: 0, files: 0, partial: false, link: true }); return; }
+      dataItems.push({ name: it.name, dir: it.dir, bytes: u.bytes, files: u.files, partial: u.partial });
+      dataBytes += u.bytes;
+    });
+    dataItems.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
+  } catch {}
+
+  const data = {
+    ok: true, at: Date.now(), dataDir: DATA_DIR, port: PORT,
+    budget: { maxFiles: USAGE_MAX_FILES, maxMs: USAGE_MAX_MS, visited: budget.visited },
+    partial: rows.some(r => r.partial) || dataItems.some(i => i.partial),   // 以「哪一段真被截断」为准，不看 visited
+    agents: rows,
+    indexShards,
+    archive: { root: arch.root, agents: arch.totals.agents, days: arch.totals.days, count: arch.totals.count, bytes: arch.totals.bytes },
+    dataItems,
+    totals: {
+      // logBytes 去重、logBytesRows 是各行相加：两个数不等就说明确有 agent 共用目录（页脚说明白）
+      logBytes: logBytesDedup, logBytesRows: rows.reduce((s, r) => s + r.logBytes, 0),
+      archiveBytes: arch.totals.bytes, indexBytes, dataBytes,
+      agents: rows.length, logFiles: rows.reduce((s, r) => s + r.logFiles, 0),
+    },
+  };
+  usageCache = { at: data.at, data };
+  return { ...data, cached: false };
+}
+
+
 // 自动发现：KNOWN_AGENTS 名单逐个探测；已注册的 source:auto 条目目录消失/被他人占用则自动摘除（不报错）
 // 同一份日志目录只允许一个 agent 扫：用户手工加的 codeart 和自动发现的 codearts 指向同一个
 // codearts-agent 目录，两个都注册会重复扫/重复灌条目，自动发现这边让位（手工配置优先）
@@ -827,9 +1067,14 @@ function loadIndex() {
   try {
     const legacy = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'agent-log-index.json'), 'utf8'));
     if (legacy.v === 2) { restore(legacy.files); kindDirty.add('jsonl'); kindDirty.add('claude'); kindDirty.add('buddyjsonl'); kindDirty.add('codearts'); }
-    fs.renameSync(path.join(DATA_DIR, 'agent-log-index.json'), path.join(DATA_DIR, 'agent-log-index.json.bak'));
-    console.log('[index] migrated legacy single-file index');
+    // 改名是写盘：只读库模式照样**读**这份旧索引（不读就少一半数据），但不替常驻服务改名
+    if (!LIB) {
+      fs.renameSync(path.join(DATA_DIR, 'agent-log-index.json'), path.join(DATA_DIR, 'agent-log-index.json.bak'));
+      console.log('[index] migrated legacy single-file index');
+    }
   } catch {}
+  if (LIB && kindDirty.size) kindDirty.clear();   // 只读进程不去补这次迁移，别把脏标记留着让人以为有东西要写
+
   try {
     for (const fn of fs.readdirSync(INDEX_DIR)) {
       if (!fn.endsWith('.json')) continue;
@@ -844,6 +1089,7 @@ function loadIndex() {
 let saveTimer = null;
 function scheduleSave() { if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; saveIndex(); }, 5000); }
 function saveIndex() {
+  if (LIB) return;   // 只读库模式：索引分片只有常驻服务那一份写者（见 setSaveHook 与 saveConfig 同一条理由）
   if (!kindDirty.size) return;
   try {
     fs.mkdirSync(INDEX_DIR, { recursive: true });
@@ -858,7 +1104,8 @@ function saveIndex() {
 }
 
 // 解析器统一走 shared 的 markKind（shared 里 no-op），这里把「该落盘了」接回主文件的调度：
-setSaveHook(scheduleSave);
+// 只读库模式挂空函数：markKind 照常往 kindDirty 里记（内存口径不变），但没人去落盘。
+setSaveHook(LIB ? () => {} : scheduleSave);
 // trace 解析器需要读 agentConfs 拿 sessions 目录（resolveCwd）
 setAgentConfs(agentConfs);
 
@@ -1400,6 +1647,99 @@ function customBounds(from, to) {
 }
 // 按天分桶用**同一套本地自然日**口径（否则「今天」这个桶会跨到昨天去，柱状图与范围筛选对不上）
 const dayKey = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+
+// ---------------- 归档（调度与 CLI 入口，核心在 archive.mjs） ----------------
+// 装配：entries / srcs 是扫描链的共享 Map，dayKey 与 entryContent 都在本文件（详情要回读源文件），
+// 由这里注入 —— archive.mjs 不反向 import 主文件，避免循环依赖。
+initArchive({ dataDir: DATA_DIR, entries, srcs, entryContent, dayKey, parserRev: PARSER_REV });
+
+// 服务内的每日自动归档。为什么不是「每天定时那一下就完」：
+//   1) 服务可能一天被拉起很多次（hook 每次开会话都 --ensure），所以判据是「今天跑过没」而不是「距上次多久」；
+//   2) 首次跑要在首扫之后 —— 归档冻的是内存里的条目，扫描还没把源文件读进来时跑等于白跑。
+// 失败不抛：归档是附加能力，出错不能把扫描/服务带下水。
+// maxPerRun：后台轮一次最多 4000 条（entryContent 要逐条回读源文件），跑不完下次接着跑，
+// 免得一台积压几万条历史的机器上，第一次自动归档把事件循环占上几分钟。
+const ARCHIVE_AUTO_LIMIT = 4000;
+const ARCHIVE_AUTO_DELAY_MS = 90000;      // 首扫通常几秒内完成，留 90s 缓冲
+// AGENT_LOG_ARCHIVE_DELAY_MS：临时覆盖首次自动归档的延迟（不落盘），调试/测试用 ——
+// 不然验一次「服务会不会自己归档」要等 90 秒（与 AGENT_LOG_IDLE_MS 同一套理由）。
+const ARCHIVE_AUTO_DELAY_ENV = Number(process.env.AGENT_LOG_ARCHIVE_DELAY_MS || 0) > 0 ? Number(process.env.AGENT_LOG_ARCHIVE_DELAY_MS) : 0;
+const ARCHIVE_AUTO_CHECK_MS = 3 * 3600e3; // 每 3h 看一眼「今天跑过没」（一天最多真正跑一次）
+let archiveAutoDay = '';                  // 本次进程内已自动归档过的自然日
+let archiveRunning = false;
+
+async function autoArchiveTick(force) {
+  const today = dayKey(Date.now());
+  if (!force && archiveAutoDay === today) return null;
+  if (archiveRunning) return null;
+  archiveRunning = true;
+  archiveAutoDay = today;   // 先记账再跑：跑失败了也不该每 3h 重试一次（手动 --archive 随时能补）
+  try {
+    const stat = await archiveRun({ maxPerRun: ARCHIVE_AUTO_LIMIT, skip: archiveCfg.skip, log: m => console.log('[archive] ' + m) });
+    if (stat.failed) console.error('[archive] 有 ' + stat.failed + ' 个日期文件写失败（详见上方日志）');
+    if (stat.archived || stat.updated) {
+      console.log('[archive] 自动归档：新冻 ' + stat.archived + ' 条 / 更新 ' + stat.updated +
+        ' 条' + (stat.capped ? '（本轮有截断，下次接着跑）' : '') + '，写入 ' + fmtBytes(stat.bytes));
+    }    if (archiveCfg.maxDays || archiveCfg.maxMB) pruneArchive({ maxDays: archiveCfg.maxDays, maxMB: archiveCfg.maxMB, log: m => console.log('[archive] ' + m) });
+    return stat;
+  } catch (e) { console.error('[archive]', e.message); return null; }
+  finally { archiveRunning = false; }
+}
+
+function scheduleAutoArchive() {
+  if (!archiveCfg.enabled) return;   // 关掉自动归档只影响这里；--archive 手动跑不受影响
+  const delay = ARCHIVE_AUTO_DELAY_ENV || ARCHIVE_AUTO_DELAY_MS;
+  setTimeout(() => { autoArchiveTick(false); setInterval(() => autoArchiveTick(false), ARCHIVE_AUTO_CHECK_MS); }, delay);
+}
+
+// `agentacta --archive [--list] [--dry]`：不启 HTTP、不占端口，走和默认分支同一套「先搬家 → 读配置 →
+// 读索引 → 扫一轮 → 归档」。必须真的扫一轮：归档只冻内存里的条目，不扫就没有条目可冻。
+async function runArchiveCli() {
+  await migrateDataDir();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  loadConfig();
+  loadModelDisplayMap(QODER_RUNS_DIR);
+  if (ARCHIVE_LIST) { printArchiveList(); return 0; }
+  try { loadIndex(); } catch (e) { console.error('[index]', e.message); }
+  scanAll(true);
+  const stat = await archiveRun({ dry: DRY_RUN, skip: archiveCfg.skip, log: m => console.log('[archive] ' + m) });
+  const pruned = (!DRY_RUN && (archiveCfg.maxDays || archiveCfg.maxMB))
+    ? pruneArchive({ maxDays: archiveCfg.maxDays, maxMB: archiveCfg.maxMB, dry: DRY_RUN, log: m => console.log('[archive] ' + m) })
+    : { removed: 0 };
+  if (stat.skipped) console.log('[archive] 按 config.archive.skip 跳过 ' + stat.skipped + ' 条（' + archiveCfg.skip.join(', ') + '）');
+  console.log('[archive] ' + (DRY_RUN ? '试运行（未落盘）：' : '') +
+    '扫到 ' + stat.scanned + ' 条可归档条目，本次处理 ' + stat.processed +
+    ' 条 → 新冻 ' + stat.archived + ' / 更新 ' + stat.updated + ' / 已是最新 ' + stat.unchanged +
+    (stat.noDetail ? ' / 无详情 ' + stat.noDetail : '') +
+    (DRY_RUN ? '，涉及 ' + stat.days + ' 个日期文件' : '，写入 ' + stat.days + ' 个日期文件 ' + fmtBytes(stat.bytes)) +
+    (stat.failed ? '，失败 ' + stat.failed : ''));
+  if (stat.capped) console.log('[archive] 本轮只处理了最老的 ' + stat.processed + ' 条：再跑一次接上（或等服务内自动轮继续）');
+  if (pruned.removed) console.log('[archive] 保留策略删除 ' + pruned.removed + ' 个日期文件 ' + fmtBytes(pruned.bytes));
+  return stat.failed ? 1 : 0;
+}
+
+function printArchiveList() {
+  const ix = archiveIndex();
+  // 被 skip 关掉的 agent 要明说：不然「清单里怎么没有 cursor」会变成一次排障。
+  // 注意它只影响**未来**的归档 —— 关之前冻下的文件仍列在上面，不会被这个开关删掉。
+  const skipLine = archiveCfg.skip.length
+    ? '  已排除（config.archive.skip，不再归档新条目；已有归档保留）：' + archiveCfg.skip.join(', ')
+    : '';
+  if (!ix.totals.days) {
+    console.log('[archive] 还没有归档（' + ix.root + '）—— 跑 agentacta --archive 生成');
+    if (skipLine) console.log(skipLine);
+    return;
+  }
+  console.log('[archive] ' + ix.root);
+  console.log('  共 ' + ix.totals.agents + ' 个 agent / ' + ix.totals.days + ' 个日期文件 / ' +
+    ix.totals.count + ' 条 / ' + fmtBytes(ix.totals.bytes));
+  for (const a of ix.agents) {
+    console.log('  ' + a.agent.padEnd(12) + a.days + ' 天  ' + (a.unknown ? '≥' : '') + a.count + ' 条  ' +
+      fmtBytes(a.bytes) + '  最近 ' + a.lastDay);
+  }
+  if (skipLine) console.log(skipLine);
+}
+
 
 // R10：合并单值键与多值键 —— agents= / projects=（逗号分隔合集）优先；没传多值键时回落单值 agent= / project=（语义不变）。
 const multiParam = (u, single, multi) => {
@@ -1990,8 +2330,8 @@ function checkIdle() {
 }
 
 // 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client
-// （--ensure 模式不挂任何常驻定时器，否则事件循环不空、进程退不掉）
-if (!ENSURE) setInterval(() => {
+// （--ensure 模式与只读库模式都不挂任何常驻定时器，否则事件循环不空、进程退不掉）
+if (!ENSURE && !LIB) setInterval(() => {
   for (const res of [...sseClients]) { try { res.write(': ping\n\n'); } catch { sseClients.delete(res); } }
 }, 25000);
 
@@ -2045,11 +2385,73 @@ const server = http.createServer((req, res) => {
     runClient().catch(err => console.error('[client] 唤起悬浮卡片失败：' + (err && err.message)));
     return;
   }
+  // 归档三接口（页面「历史归档」视图专用）：**独立只读数据源**，与实时条目完全不混 ——
+  // 归档条目只在这里出现，不进 /api/snapshot、不进按天聚合、不进会话视图（见 archive.mjs 的设计约束 1）。
+  // 不吃 whenReady：归档在磁盘上，与「首扫完了没」无关，页面一打开就能查。
+  if (u.pathname === '/api/archive/index') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    // skip 由服务端补进来（归档模块只管冻，不知道 config）：页面拿它解释「这个 agent 怎么没在树里」
+    // configAgents = 已启用的 agent 名单：开关要能管到**还没有任何归档**的 agent（树里根本没有它），
+    // 光靠清单列不出「以后也永远不会有」的那些。
+    try {
+      res.end(JSON.stringify({
+        ok: true, skip: archiveCfg.skip,
+        configAgents: [...agentConfs].filter(([, c]) => c.enabled !== false).map(([n]) => n).sort(),
+        ...archiveIndex(),
+      }));
+    } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    return;
+  }
+  // per-agent 归档开关的写口（页面「历史归档」左下的开关列表）。写入即落盘 config.archive.skip，
+  // 与 `agentacta --archive` / 服务内自动轮共用同一份 archiveCfg —— 不用重启就立刻生效。
+  if (u.pathname === '/api/archive/skip' && req.method === 'POST') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+    readBody(req, body => {
+      let out;
+      try { const j = JSON.parse(body || '{}'); out = setArchiveSkip(j.agent, !!j.skip); }
+      catch (e) { out = { ok: false, error: e.message }; }
+      res.statusCode = out.ok ? 200 : 400;
+      res.end(JSON.stringify(out));
+    });
+    return;
+  }
+  if (u.pathname === '/api/archive/entries') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      res.end(JSON.stringify({ ok: true, ...archiveEntries({
+        agent: u.searchParams.get('agent'), day: u.searchParams.get('day'),
+        q: u.searchParams.get('q'), limit: u.searchParams.get('limit'), offset: u.searchParams.get('offset'),
+      }) }));
+    } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    return;
+  }
+  if (u.pathname === '/api/archive/entry') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const rec = archiveEntry(u.searchParams.get('agent') || '', u.searchParams.get('day') || '',
+        u.searchParams.get('id') || '');
+      if (!rec) { res.statusCode = 404; res.end(JSON.stringify({ ok: false, error: 'not found' })); return; }
+      res.end(JSON.stringify({ ok: true, entry: rec }));
+    } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    return;
+  }
   if (u.pathname === '/api/diagnose') {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       try { res.end(JSON.stringify({ ok: true, ...diagnose() })); }
+      catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    });
+    return;
+  }
+  // 磁盘占用：走磁盘、可能几秒，所以只读 + 缓存 + 预算（见 usageReport 上方注释）。
+  // 与 /api/diagnose 一样挂在 whenReady 上：agentConfs 要等首轮配置加载完才有内容。
+  if (u.pathname === '/api/usage') {
+    whenReady(() => {
+      if (res.writableEnded) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      try { res.end(JSON.stringify(usageReport(u.searchParams.get('force') === '1'))); }
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
@@ -2391,6 +2793,7 @@ function startScanning() {
   markReady();
   scheduleNextScan();
   setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
+  scheduleAutoArchive();         // 每日自动归档（默认开；见 scheduleAutoArchive）
 }
 function markReady() {
   scanReady = true;
@@ -2919,77 +3322,285 @@ async function runStatus() {
   return same ? 0 : 1;
 }
 
-if (HELP) {          // 放在所有分支最前：--help 就该是「什么都不干，只回答」
-  printUsage();
-  process.exit(0);
-}
-if (SHOW_VERSION) {  // 同上：纯查询，不能有任何副作用（以前它会真的起一个前台服务）
-  console.log('agent-acta ' + VERSION + ' (' + BUILD + ')');
-  process.exit(0);
-}
-if (SHOW_WHERE) {
-  printWhere();
-  process.exit(0);
-}
-if (STATUS) {
-  process.exit(await runStatus());
-}
-if (STOP) {
-  process.exit(await runStop());
-}
-if (INSTALL_HOOKS || UNINSTALL_HOOKS) {
-  process.exit(runHooks(INSTALL_HOOKS));
-}
-if (CLIENT) {
-  process.exit(await runClient());
-}
-if (ENSURE) {
-  await runEnsure();
-  process.exit(0);
+// ---------------- --doctor 自检 ----------------
+// 诊断页（/api/diagnose）回答的是「**能不能发现路径**」，这条命令回答的是「**已经攒下的这些东西还可不可用**」：
+// 索引片有没有坏、它的口径跟当前代码对不对得上、配置指向的目录还在不在、端口上伺候你的是不是这一版。
+// 排障入口从「问人」变成「跑一条命令，把整段贴出来」。
+//
+// 两条硬约束：
+//   1) **只读**。不搬家（migrateDataDir 会移目录）、不调 loadConfig()（它会做 v1→v2 迁移、旧配置改名、
+//      rulesHash 落盘、预置项迁移）。跑一条体检命令却顺手把配置改了，会让「跑完就好了」这件事再也说不清
+//      原因 —— 所以配置与索引都由本函数自己按只读方式读一遍，宁可多写几行。同理不调 loadIndex()：它会把
+//      旧单文件索引改名成 .bak。
+//   2) **不上色**。这段输出是给人**粘贴**的病历，ANSI 转义一贴就是乱码（--status 那几颗彩球是给人当场看的，
+//      场景不同）。级别用 [ok]/[info]/[warn]/[fail] 前缀表达，别加颜色也别加框线。
+const DOCTOR_TAG = { ok: '[ok]  ', info: '[info]', warn: '[warn]', fail: '[fail]' };
+// 级别选择的口径：fail = 现在就是坏的（有东西已经在静默地少、或者根本起不来）；warn = 会自己好、或需要人判断；
+// info = 正常但值得知道（没跑过服务、还没归档）；ok = 明确正常。只有 fail 影响退出码，warn 不拦脚本。
+async function runDoctor() {
+  let warn = 0, fail = 0;
+  const doc = (level, label, text) => {
+    if (level === 'warn') warn++; else if (level === 'fail') fail++;
+    console.log(DOCTOR_TAG[level] + ' ' + label + '：' + text);
+  };
+  console.log('[agent-acta] 本地包 ' + VERSION + ' (' + BUILD + ') @ ' + SELF_PATH);
+  console.log('[agent-acta] 平台 ' + process.platform + ' / ' + process.version + ' / 数据目录 ' + DATA_DIR);
+  console.log('');
+
+  // ---- ① 数据目录与配置 ----
+  if (!isDir(DATA_DIR)) {
+    const legacy = legacyWithConfig();
+    if (legacy) doc('warn', '数据目录', '还没有 ' + DATA_DIR + '，但老位置仍有一份配置（' + legacy + '）—— 下次启动服务会自动搬过来（本命令不搬，免得体检本身动了数据）');
+    else doc('info', '数据目录', '还没有 ' + DATA_DIR + '（这台机器上还没跑过服务）—— agentacta --ensure 启动时会自动建，配置也会在那时生成');
+  }
+  let cfg = null;
+  let cfgRaw = '';
+  try { cfgRaw = fs.readFileSync(CONFIG_FILE, 'utf8'); } catch {}
+  if (!cfgRaw) {
+    if (isFile(path.join(DATA_DIR, LEGACY_CONFIG_NAME)))
+      doc('warn', '配置', '只有老文件名 ' + LEGACY_CONFIG_NAME + '，没有 config.json —— 下次启动服务时会自动改名');
+    else if (isDir(DATA_DIR))
+      doc('warn', '配置', 'config.json 不存在 —— 服务会拿内置预置项从零开始（手工加的 agent 与 traeKey 都没有）');
+  } else {
+    try {
+      cfg = JSON.parse(cfgRaw);
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('顶层不是对象');
+    } catch (e) {
+      cfg = null;
+      // 这条是 fail 而不是 warn：loadConfig 读不动它会**静默回落成默认预置**，用户手工加的 agent / traeKey
+      // 全都不见，而服务照样起得来 —— 属于「一启动就已经错了」的那种损坏。
+      doc('fail', '配置', CONFIG_FILE + ' 解析失败：' + e.message +
+        ' —— 服务读不动它会回落成默认预置（手工加的 agent 与 traeKey 全丢）。先备份这个文件再修 JSON，别让服务带着坏配置先起来');
+    }
+  }
+  if (cfg) {
+    const agents = (cfg.agents && typeof cfg.agents === 'object') ? cfg.agents : {};
+    const names = Object.keys(agents);
+    doc('ok', '配置', CONFIG_FILE + ' 可解析（v' + (cfg.v == null ? '?' : cfg.v) + '，' + names.length + ' 个 agent）');
+    if (cfg.v === 1) doc('warn', '配置', '还是 v1 老格式 —— 下次启动服务时会就地迁成 v2（本命令不动它）');
+    else if (cfg.v !== 2 && cfg.v !== 3) doc('warn', '配置', '认不出的版本号 v' + cfg.v + ' —— 服务会当成「没有配置」，用预置项跑（手工项会消失）');
+    for (const [name, c] of Object.entries(agents)) {
+      const probs = [];
+      // kind 认不出时 scanBranch 兜底成 atomcode（老配置常见）。这条是**静默**的：目录在、也扫得出东西，
+      // 只是字段少一截，所以必须说出来 —— 静默正是这个功能要消灭的东西。
+      const br = scanBranch({ kind: c.kind });
+      if (br.kind === 'atomcode' && c.kind !== 'atomcode')
+        probs.push(['warn', (c.kind == null ? '缺 kind 字段' : 'kind=' + c.kind + ' 没有对应解析器') + ' —— 会按原子码式目录扫，检查是不是写错了']);
+      if (c.kind === 'generic-jsonl') {
+        const errs = validateGenericRules(c.rules);
+        if (errs.length) probs.push(['fail', 'generic-jsonl 的 rules 校验不过（服务会把它回落成禁用）：' +
+          errs.map(e => e.rule + '：' + e.msg).join('；')]);
+      }
+      if (c.kind === 'dsh' && !DSH_ZSTD_OK)
+        probs.push(['fail', 'dsh 的会话是 zstd 压缩的，当前 ' + process.version + ' 的 zlib 里没有 zstdDecompressSync（需 Node 22.15+）—— 升级 Node 即可，不是路径或格式问题']);
+      const root = c.sessions || c.traces || '';
+      if (c.enabled === false) doc('info', 'agent ' + name, '已禁用，不参与扫描');
+      else if (!confAvailable(c)) doc('warn', 'agent ' + name, '根不存在：' + (root || '(空)') +
+        (c.source === 'auto' ? ' —— 下次启动服务时会自己摘掉' : ' —— 手工项会一直留着（确认是卸载了就删掉它）'));
+      else doc('ok', 'agent ' + name, c.kind + ' · ' + root +
+        (Array.isArray(c.sessionsExtra) && c.sessionsExtra.length ? '（另有 ' + c.sessionsExtra.length + ' 个额外根）' : ''));
+      for (const [lv, t] of probs) doc(lv, 'agent ' + name, t);
+    }
+  }
+
+  // ---- ② 索引（只读通读：不调 loadIndex，它会顺手把旧单文件索引改名） ----
+  if (!isDir(INDEX_DIR)) {
+    doc('info', '索引', '还没有 ' + INDEX_DIR + '（服务从没扫过盘）—— 首次启动会全量扫一遍');
+  } else {
+    let names = [];
+    try { names = fs.readdirSync(INDEX_DIR); } catch (e) { doc('warn', '索引', '目录读不动：' + e.message); }
+    const shards = names.filter(n => n.endsWith('.json'));
+    const tmps = names.filter(n => n.endsWith('.tmp'));
+    if (!shards.length && !tmps.length) doc('info', '索引', '目录是空的（还没落过盘）');
+    for (const fn of shards) {
+      const kind = fn.slice(0, -5);
+      const fp = path.join(INDEX_DIR, fn);
+      let j = null;
+      try { j = JSON.parse(fs.readFileSync(fp, 'utf8')); } catch (e) {
+        // 这片坏了不等于要立刻修：启动时会忽略它、这些文件全量重扫（源日志还在就只是慢一轮）。
+        // 说清楚后果，免得看到 fail 就以为数据丢了。
+        doc('fail', '索引 ' + kind, fn + ' 解析失败：' + e.message + ' —— 启动时这片会被忽略；这些文件会全量重扫（源日志还在，数据不会丢，只是慢一轮）');
+        continue;
+      }
+      const arr = Array.isArray(j?.files) ? j.files : [];
+      let moved = 0, gone = 0;
+      for (const [p, f] of arr) {
+        let st; try { st = fs.statSync(p); } catch { gone++; continue; }
+        if (!f || st.mtimeMs !== f.m || st.size !== f.s) moved++;
+      }
+      let bytes = 0; try { bytes = fs.statSync(fp).size; } catch {}
+      const need = PARSER_REV[kind];
+      if (need == null) doc('warn', '索引 ' + kind, fn + '：这个 kind 在当前版本不再落盘索引（解析器改名/删过了？）—— 文件可删，这 ' + arr.length + ' 条记录不会再用到');
+      else if (j.rev !== need) doc('warn', '索引 ' + kind, '口径已变：索引记的是 rev=' + j.rev + '，当前是 ' + need +
+        ' —— 启动时这 ' + arr.length + ' 条会被整片丢弃重扫（这是有意的：老口径的字段会静默少一截，留着比丢了更糟）');
+      else doc('ok', '索引 ' + kind, arr.length + ' 个文件状态 · ' + fmtBytes(bytes) +
+        (moved || gone ? '（' + moved + ' 个源文件已变化、' + gone + ' 个已不在 —— 下一轮扫描会重新核对）' : ''));
+    }
+    if (tmps.length) doc('warn', '索引', tmps.length + ' 个 .tmp 残留（上次落盘被打断）：' + tmps.join(', ') + ' —— 可删');
+  }
+  if (isFile(path.join(DATA_DIR, 'agent-log-index.json')))
+    doc('warn', '索引', '旧单文件索引 agent-log-index.json 还在 —— 下次启动服务时会迁成 .bak（内容不丢，本命令不动它）');
+
+  // ---- ③ 服务 / 端口 / pid 文件 ----
+  // 判活以端口为准、pid 文件只当线索（跟 --stop 同一条红线）：pid 文件是被强杀过的进程留下的常见残留，
+  // 而「端口上跑的是另一版」才是真正会让人查半天的那个状态。
+  const pid = readPidFile();
+  if (!(await portOpen(600))) {
+    if (pid) doc('warn', '服务', '端口 ' + PORT + ' 空闲，但 pid 文件还在（记着 pid ' + pid + '）—— 多半是被强杀过；agentacta --ensure 会重新拉起并覆盖它');
+    else doc('info', '服务', '没在跑（端口 ' + PORT + ' 空闲）—— agentacta --ensure 拉起来');
+  } else {
+    const p = await probeVersion();
+    if (!p) doc('warn', '服务', '端口 ' + PORT + ' 被占用但问不出 /api/version（可能正卡在首扫，也可能是别的程序占了端口）—— 监听 pid: ' + (listenerPids().join(',') || '未知'));
+    else if (p.old) doc('fail', '服务', '端口上是个没有 /api/version 的旧版（pid ' + pid + '）—— 页面与接口互相不认识，agentacta --ensure 换班');
+    else if (p.build !== BUILD || p.version !== VERSION) doc('fail', '服务', '端口上跑的是另一版：' + p.version + ' (' + p.build +
+      ') ，本包 ' + VERSION + ' (' + BUILD + ') —— 典型症状是「页面是新的、接口是旧的」；agentacta --ensure 换班');
+    else doc('ok', '服务', '在跑 ' + p.version + ' (' + p.build + ')，与本包一致 · pid ' + pid);
+  }
+
+  // ---- ④ 页面文件（与启动自检同一把尺子，但那边的输出只进了服务日志，用户看不到） ----
+  try {
+    const src = fs.readFileSync(PAGE_FILE, 'utf8');
+    const refs = [...src.matchAll(/(?:src|href)="\/page\/([^"]+)"/g)].map(m => m[1]);
+    const missing = refs.filter(n => !fs.existsSync(path.join(PAGE_DIR, n)));
+    const noShared = !src.includes('__AGENT_LOG_SHARED__'), noBuild = !src.includes('__AGENT_LOG_PAGE_BUILD__');
+    if (noShared || noBuild) doc('fail', '页面', PAGE_FILE + ' 缺少占位符（' +
+      [noShared && '__AGENT_LOG_SHARED__', noBuild && '__AGENT_LOG_PAGE_BUILD__'].filter(Boolean).join(' / ') +
+      '）—— 页面被换成不走注入机制的旧版了，浏览器里会白屏');
+    else if (missing.length) doc('fail', '页面', '/page/ 资源缺失：' + missing.join(', ') + ' —— 页面会白屏或样式全丢，重装这个包');
+    else doc('ok', '页面', '主页面 + ' + refs.length + ' 个 /page/ 资源齐、占位符在（指纹 ' + pageBuild() + '）');
+  } catch (e) {
+    doc('fail', '页面', '读不到 ' + PAGE_FILE + '：' + e.message);
+  }
+
+  // ---- ⑤ 归档（只读：读 manifest + 数目录，不写） ----
+  const ix = archiveIndex();
+  const archSkip = Array.isArray(cfg?.archive?.skip) ? cfg.archive.skip : [];
+  const archOn = cfg?.archive?.enabled !== false;
+  if (!ix.totals.days) doc('info', '归档', '还没有归档（' + ix.root + '）—— ' + (archOn
+    ? 'agentacta --archive，或等服务内每日自动轮'
+    : '而且 config.archive.enabled=false，自动归档是关着的'));
+  else doc(archOn ? 'ok' : 'info', '归档', ix.totals.agents + ' 个 agent / ' + ix.totals.days + ' 个日期文件 / ' +
+    ix.totals.count + ' 条 · ' + fmtBytes(ix.totals.bytes) +
+    (archSkip.length ? ' · 已关掉 ' + archSkip.join(', ') + '（只停未来，已冻文件保留）' : '') +
+    (archOn ? '' : ' · 自动归档已关（enabled=false）'));
+
+  const parts = [];
+  if (fail) parts.push(fail + ' 项失败');
+  if (warn) parts.push(warn + ' 项提醒');
+  console.log('');
+  console.log('[agent-acta] 体检结论：' + (parts.length ? parts.join('、') : '一切正常') +
+    (parts.length ? '（带 [fail]/[warn] 的行就是要处理的地方；把上面这一段整体贴出来即可）' : ''));
+  return fail ? 1 : 0;
 }
 
-// 老数据搬家。放在这里（默认前台分支）而不是放到最上面的分支派发前，有两个理由：
-//   1) --help / --version 必须零副作用，--stop 可能正被用来停一个旧实例、更不能搬；
-//   2) 端口被别的实例占着时绝不搬（旧实例下一次落盘会把旧目录重建出来，见 migrateDataDir 的说明）。
-await migrateDataDir();
-fs.mkdirSync(DATA_DIR, { recursive: true });
-loadConfig();
-// 从 qoder-cn 的 qodercli.log 提取模型名映射（key → display_name），供 modelName 使用。
-loadModelDisplayMap(QODER_RUNS_DIR);
-server.on('error', async e => {
-  // 幂等：已在运行则静默退出（hook / 自启每次会话都会拉起）
-  if (e.code === 'EADDRINUSE') {
-    // 但「已在跑的那个是别的版本」绝不能静默：直接跑 node agent-acta-server.mjs 的人会看到「服务在跑」
-    // 却始终用不上新代码，然后去查页面上的怪现象。这里只报不改 —— 想换班请用 --ensure/--open（它会自动重启）。
-    const p = await probeVersion(1500);
-    if (p && (p.build !== BUILD || (p.version && p.version !== VERSION))) {
-      console.error('[agent-acta] 端口 ' + PORT + ' 上的服务是另一版（在跑 ' + (p.version || '?') + '/' + (p.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），本次未启动。');
-      console.error('[agent-acta] 换班请跑：agentacta --stop 然后 agentacta --open（或直接 agentacta --open，它会自动重启旧服务）');
-    } else console.log('[agent-acta] already running, exit');
+// ---------------- CLI 派发 + 服务本体（R31：被 import 时整段不跑） ----------------
+// 抽成函数的唯一理由是「只读库模式」：常驻那条路（直接跑 / npm bin）argv[1] 就是本文件，照旧一路跑到底，
+// 行为与搬家前逐字一致；被 mcp-server.mjs import 时 LIB 为真，这个函数根本不调用 —— 于是数据搬家、
+// 落盘、抢端口、写 pid、空闲自停定时器全都不会发生（写路径的门在 saveConfig / saveIndex / setSaveHook）。
+async function runCli() {
+  if (HELP) {          // 放在所有分支最前：--help 就该是「什么都不干，只回答」
+    printUsage();
     process.exit(0);
   }
-  console.error('[agent-acta]', e.message); process.exit(1);
-});
-server.listen(PORT, '127.0.0.1', () => {
-  console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
-  // R12 自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入机制的旧版/拷贝，
-  // 浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
-  try {
-    const pageSrc = fs.readFileSync(PAGE_FILE, 'utf8');
-    if (!pageSrc.includes('__AGENT_LOG_SHARED__'))
-      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
-        '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
-    // R25 批 0 自检：页面文件指纹占位符 + 页面引用的每个 /page/ 文件都得在（少一个就是白屏/样式全丢）。
-    if (!pageSrc.includes('__AGENT_LOG_PAGE_BUILD__'))
-      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_PAGE_BUILD__ 占位符：' + PAGE_FILE + '\n' +
-        '  页面文件指纹将无法注入，红条不再能发现「旧页面配新页面文件」。页面文件被换成旧版了？');
-    for (const m of pageSrc.matchAll(/(?:src|href)="\/page\/([^"]+)"/g))
-      if (!fs.existsSync(path.join(PAGE_DIR, m[1])))
-        console.error('[agent-acta] ⚠ 页面引用的 /page/ 文件不存在：' + m[1] + '（应为 ' + path.join(PAGE_DIR, m[1]) + '）');
-  } catch (e) {
-    console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
+  if (SHOW_VERSION) {  // 同上：纯查询，不能有任何副作用（以前它会真的起一个前台服务）
+    console.log('agent-acta ' + VERSION + ' (' + BUILD + ')');
+    process.exit(0);
   }
-  // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在上面已退出，不会走到这
-  try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}
-  setInterval(checkIdle, 30000); // 空闲自停检查（阈值最短 30min，30s 精度够；没开启时直接返回）
-});
+  if (SHOW_WHERE) {
+    printWhere();
+    process.exit(0);
+  }
+  if (STATUS) {
+    process.exit(await runStatus());
+  }
+  if (DOCTOR) {         // 纯查询，但会连端口问一句「你是谁」；与 --status 一样零副作用
+    process.exit(await runDoctor());
+  }
+  if (STOP) {
+    process.exit(await runStop());
+  }
+  if (INSTALL_HOOKS || UNINSTALL_HOOKS) {
+    process.exit(runHooks(INSTALL_HOOKS));
+  }
+  if (CLIENT) {
+    process.exit(await runClient());
+  }
+  if (ARCHIVE) {
+    process.exit(await runArchiveCli());
+  }
+  if (ENSURE) {
+    await runEnsure();
+    process.exit(0);
+  }
+
+  // 老数据搬家。放在这里（默认前台分支）而不是放到最上面的分支派发前，有两个理由：
+  //   1) --help / --version 必须零副作用，--stop 可能正被用来停一个旧实例、更不能搬；
+  //   2) 端口被别的实例占着时绝不搬（旧实例下一次落盘会把旧目录重建出来，见 migrateDataDir 的说明）。
+  await migrateDataDir();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  loadConfig();
+  // 从 qoder-cn 的 qodercli.log 提取模型名映射（key → display_name），供 modelName 使用。
+  loadModelDisplayMap(QODER_RUNS_DIR);
+  server.on('error', async e => {
+    // 幂等：已在运行则静默退出（hook / 自启每次会话都会拉起）
+    if (e.code === 'EADDRINUSE') {
+      // 但「已在跑的那个是别的版本」绝不能静默：直接跑 node agent-acta-server.mjs 的人会看到「服务在跑」
+      // 却始终用不上新代码，然后去查页面上的怪现象。这里只报不改 —— 想换班请用 --ensure/--open（它会自动重启）。
+      const p = await probeVersion(1500);
+      if (p && (p.build !== BUILD || (p.version && p.version !== VERSION))) {
+        console.error('[agent-acta] 端口 ' + PORT + ' 上的服务是另一版（在跑 ' + (p.version || '?') + '/' + (p.build || '无版本接口') + '，本版 ' + VERSION + '/' + BUILD + '），本次未启动。');
+        console.error('[agent-acta] 换班请跑：agentacta --stop 然后 agentacta --open（或直接 agentacta --open，它会自动重启旧服务）');
+      } else console.log('[agent-acta] already running, exit');
+      process.exit(0);
+    }
+    console.error('[agent-acta]', e.message); process.exit(1);
+  });
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
+    // R12 自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入机制的旧版/拷贝，
+    // 浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
+    try {
+      const pageSrc = fs.readFileSync(PAGE_FILE, 'utf8');
+      if (!pageSrc.includes('__AGENT_LOG_SHARED__'))
+        console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
+          '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
+      // R25 批 0 自检：页面文件指纹占位符 + 页面引用的每个 /page/ 文件都得在（少一个就是白屏/样式全丢）。
+      if (!pageSrc.includes('__AGENT_LOG_PAGE_BUILD__'))
+        console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_PAGE_BUILD__ 占位符：' + PAGE_FILE + '\n' +
+          '  页面文件指纹将无法注入，红条不再能发现「旧页面配新页面文件」。页面文件被换成旧版了？');
+      for (const m of pageSrc.matchAll(/(?:src|href)="\/page\/([^"]+)"/g))
+        if (!fs.existsSync(path.join(PAGE_DIR, m[1])))
+          console.error('[agent-acta] ⚠ 页面引用的 /page/ 文件不存在：' + m[1] + '（应为 ' + path.join(PAGE_DIR, m[1]) + '）');
+    } catch (e) {
+      console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
+    }
+    // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在上面已退出，不会走到这
+    try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}
+    setInterval(checkIdle, 30000); // 空闲自停检查（阈值最短 30min，30s 精度够；没开启时直接返回）
+  });
+}
+
+if (!LIB) await runCli();
+
+// ---------------- 只读库模式的对外面（R31，给 mcp-server.mjs） ----------------
+// 刻意只给「读」：open() 之外全是纯查询，配置增删 / 改设置 / trae 密钥抓取 / 归档写入一个入口都没暴露 ——
+// 少一个入口，就少一处「MCP 进程改坏常驻数据」的可能。
+// open() 的次序与 runCli 的默认分支一致（读配置 → 模型名映射 → 恢复索引 → 扫一轮），
+// 差别是它不搬家、不落盘、不起服务、不挂任何定时器；扫描本身要读源文件，这是它唯一的成本。
+export const LIBRO = {
+  version: VERSION, build: BUILD, dataDir: DATA_DIR, port: PORT,
+  async open() {
+    loadConfig();
+    loadModelDisplayMap(QODER_RUNS_DIR);
+    loadIndex();
+    const t0 = Date.now();
+    scanAllSync();
+    return { ok: true, scanMs: Date.now() - t0, entries: entries.size, agents: agentConfs.size, dataDir: DATA_DIR, version: VERSION };
+  },
+  // 长驻的 MCP 进程要靠它取新日志（客户端不会自己重开进程）：只扫一轮，不落盘（saveHook 已是空函数）。
+  refresh() { const t0 = Date.now(); scanAllSync(); return { ok: true, scanMs: Date.now() - t0, entries: entries.size }; },
+  agentsList, counts, filterEntries, dailyAgg, modelAgg, analyzeAgg, sessionsAgg, sessionAgg, entryContent,
+  entry: id => entries.get(id) || null,
+  srcOf: id => srcs.get(id) || null,
+  agentConf: name => agentConfs.get(name) || null,
+};
