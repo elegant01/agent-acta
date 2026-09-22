@@ -41,7 +41,7 @@
          组件发 $emit('update:no-llm') —— Vue 的 emit 在精确名之外还会按 camelize 兜底找监听器，两边对得上
          （已在真浏览器里双向量过：点勾选改根状态、改根状态变勾选）。 -->
     <aa-sidebar :view="view" @switch-view="switchView"
-      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-add="openAdd"
+      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-heatmap="heatmapVisible = true" @open-add="openAdd"
       :f-agent="fAgent" :all-count="all.length" @pick-agent="pickAgent"
       :side-agents="sideAgents" :agents="agents" :agents-meta="agentsMeta"
       :is-disabled="isDisabled" :is-icon-only="isIconOnly" :is-missing="isMissing" :path-tip="pathTip"
@@ -112,6 +112,11 @@
     :req="statsReq" :f-agent="fAgent" :f-agents="fAgents" :side-agents="sideAgents"
     @agent-change="onStatsAgentChange" @locate="locateEntry"></aa-dialog-stats>
 
+  <!-- R27 活跃热力图弹层（模板与前端聚合全在 page/dialog-heatmap.js）。
+       数据固定走 /api/daily?range=all、不跟随侧栏筛选（口径 = 任一 agent 当天有日志即活跃），
+       所以根只递「开不开」，不像统计弹层那样递 req。 -->
+  <aa-dialog-heatmap :visible="heatmapVisible" @update:visible="heatmapVisible = $event"></aa-dialog-heatmap>
+
   <!-- R6 会话时间线弹层：同一 session 的全部轮次按时间正序串起来，逐轮懒加载详情。
        R25 批 1 起了个组件（page/dialog-sess-timeline.js）：轮的正文/展开态都在它自己肚子里，
        根只递「开哪一个」（:req，卡片页脚点击时写）。 -->
@@ -160,6 +165,7 @@ __AGENT_LOG_SHARED__
 <script src="/page/dialog-ctxw.js"></script>
 <script src="/page/dialog-sess-timeline.js"></script>
 <script src="/page/dialog-stats.js"></script>
+<script src="/page/dialog-heatmap.js"></script>
 <script src="/page/topbar.js"></script>
 <script src="/page/sidebar.js"></script>
 <script src="/page/sess-view.js"></script>
@@ -1446,6 +1452,9 @@ const app = createApp({
       openStats(true);
     }
 
+    // R27 活跃热力图：根只管开不开（侧栏项与弹层关闭按钮都要动它），数据与聚合全在组件里
+    const heatmapVisible = ref(false);
+
     return {
       all, booting, agents, versionMismatch, pageBuild: PAGE_BUILD_OK ? PAGE_BUILD : '', fAgent, fSearch, fProject, fDates, fStatus, fLimit, shown, STEP, showNoLLM, rangeTotal, failCount,
       renderMd, prettyJson, copyRaw, toolJsonFold, toggleJsonFold, callOpen, toggleCallOut, toolText, fullIds,
@@ -1453,6 +1462,7 @@ const app = createApp({
       locateEntry,
       pickAgent, pickProject, pickRange, updateHash,
       statsVisible, statsReq, openStats, onStatsAgentChange, TrendCharts,
+      heatmapVisible,
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
@@ -1498,6 +1508,7 @@ app.component('aa-dialog-add-agent', AACTA.DialogAddAgent);
 app.component('aa-dialog-ctxw', AACTA.DialogCtxw);
 app.component('aa-dialog-sess-timeline', AACTA.DialogSessTimeline);
 app.component('aa-dialog-stats', AACTA.DialogStats);
+app.component('aa-dialog-heatmap', AACTA.DialogHeatmap);
 app.component('aa-topbar', AACTA.Topbar);
 app.component('aa-sidebar', AACTA.Sidebar);
 app.component('aa-sess-view', AACTA.SessView);

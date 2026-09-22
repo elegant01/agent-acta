@@ -25,6 +25,10 @@ AACTA.Sidebar = {
       <div class="nav-item" :class="{active: view==='sess'}" @click="$emit('switch-view', 'sess')">
         <el-icon><Files></Files></el-icon>按会话浏览
       </div>
+      <!-- R27：活跃热力图弹层（数据固定 range=all、不跟随筛选，与「环境诊断」一样是独立弹层） -->
+      <div class="nav-item" @click="$emit('open-heatmap')">
+        <el-icon><Calendar></Calendar></el-icon>活跃热力
+      </div>
       <div class="nav-item" @click="$emit('open-diag')">
         <el-icon><Monitor></Monitor></el-icon>环境诊断
       </div>
@@ -85,7 +89,7 @@ AACTA.Sidebar = {
     pathTip: { type: Function, required: true },
     isTraeKeyAgent: { type: Function, required: true },
   },
-  emits: ['switch-view', 'open-diag', 'open-ctxw', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
+  emits: ['switch-view', 'open-diag', 'open-ctxw', 'open-heatmap', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
   setup() {
     return { agentColor, agentIcon };
   }

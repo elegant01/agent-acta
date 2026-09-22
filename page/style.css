@@ -563,3 +563,52 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .sv-mini-z{width:7px;height:100%;flex:none;background:repeating-linear-gradient(45deg,var(--placeholder) 0 2px,rgba(0,0,0,0) 2px 4px)}
 /* 展开的入参/返回：左缩进对齐到内容列（时间列 74 + 标签列 58 + 两个 8px 间距 = 148） */
 .sv-ev-json{padding:2px 8px 6px 148px}
+
+/* ===== R27 活跃热力图（page/dialog-heatmap.js）=====
+   五档绿阶：全年热力格与当月月历共用同一组 lv1..lv5（档位由组件按当年活跃日条数算，
+   两块深浅才可比）。浅色底上取色，与品牌绿 --green 同族、逐档加深。 */
+.hm-dialog .el-dialog__body{max-height:76vh;overflow-y:auto}
+.hm-sec{margin-bottom:20px}
+.hm-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.hm-h1{font-size:15px;font-weight:700;color:var(--text)}
+.hm-stat{font-size:12.5px;color:var(--secondary)}
+.hm-stat b{color:var(--text);font-size:14px;font-variant-numeric:tabular-nums}
+.hm-stat b.rate{color:var(--green)}
+.hm-legend{margin-left:auto;display:flex;align-items:center;gap:3px;font-size:12px;color:var(--placeholder)}
+.hm-chip{width:11px;height:11px;border-radius:3px;display:inline-block;margin:0 1px}
+/* 12 个月各自成块（月首另起一列，与 GitHub 连续流不同——截图就是分块的）；
+   窄窗口整行横向滚，不压格子 */
+.hm-year{display:flex;gap:10px;justify-content:space-between;overflow-x:auto;padding-bottom:4px}
+.hm-month{flex:none}
+.hm-m-label{font-size:11px;color:var(--placeholder);margin-bottom:5px}
+.hm-grid{display:grid;grid-template-rows:repeat(7,11px);grid-auto-flow:column;grid-auto-columns:11px;gap:3px}
+.hm-cell{width:11px;height:11px;border-radius:3px;display:block}
+.hm-pad{background:transparent}
+.hm-foot{margin-top:10px;font-size:12px;color:var(--placeholder);text-align:center}
+/* 当月月历：7 列网格、周日为首（与全年热力同一口径）；非本月灰置、今日描环 */
+.hm-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.hm-wd{font-size:11.5px;color:var(--placeholder);text-align:center;padding-bottom:2px}
+.hm-day{height:44px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--regular);font-variant-numeric:tabular-nums;border:1px solid var(--border-light)}
+.hm-day.lv0{background:#f7f8fa}
+.hm-day.lv1{background:#ddf4e7}
+.hm-day.lv2{background:#b3e8cc}
+.hm-day.lv3{background:#7dd8ac}
+.hm-day.lv4{background:#40c584;color:#fff}
+.hm-day.lv5{background:#16a34a;color:#fff}
+.hm-day.out{color:var(--placeholder);background:#fafbfc;border-color:transparent}
+.hm-day.today{font-weight:700;box-shadow:inset 0 0 0 2px var(--green)}
+.hm-cell.lv0,.hm-chip.lv0{background:#eef0f3}
+.hm-cell.lv1,.hm-chip.lv1{background:#ddf4e7}
+.hm-cell.lv2,.hm-chip.lv2{background:#b3e8cc}
+.hm-cell.lv3,.hm-chip.lv3{background:#7dd8ac}
+.hm-cell.lv4,.hm-chip.lv4{background:#40c584}
+.hm-cell.lv5,.hm-chip.lv5{background:#16a34a}
+.hm-cell.fut{opacity:.5}
+/* 悬浮提示（版式对齐 Qoder 新任务面板截图：首行日期+周几、右对齐计数、二行灰标签）。
+   position:fixed 按格子 rect 落位、pointer-events:none 防它自己挡鼠标造成闪烁 */
+.hm-tip{position:fixed;z-index:3000;transform:translate(-50%,-100%);background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 22px rgba(16,24,40,.14);padding:9px 14px;min-width:176px;pointer-events:none}
+.hm-tip.below{transform:translate(-50%,0)}
+.hm-tip-1{display:flex;align-items:baseline;gap:18px;font-size:13.5px}
+.hm-tip-1 b{color:var(--text)}
+.hm-tip-1 span{margin-left:auto;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.hm-tip-2{color:var(--placeholder);font-size:12px;margin-top:2px;white-space:nowrap}
