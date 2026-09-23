@@ -157,8 +157,9 @@ AACTA.LogView = {
         :e="e" :expanded="expandedId === e.id" :detail="detailOf(e.id)" :secs="secs"
         :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
         :title-of="titleOf" :is-live="isLive"
+        :compare-sel="compareIsOf(e.id)"
         @toggle="onToggle" @open-session="onOpenSession" @collapse="onCollapse" @load-full="onLoadFull"
-        @fold-json="onFoldJson" @fold-callout="onFoldCallout" @toggle-sec="onToggleSec" @reload-detail="onReloadDetail" @export-detail="onExportDetail"></aa-log-card>
+        @fold-json="onFoldJson" @fold-callout="onFoldCallout" @toggle-sec="onToggleSec" @reload-detail="onReloadDetail" @export-detail="onExportDetail" @export-repro="onExportRepro" @compare="onCompare"></aa-log-card>
 
       <el-button v-if="shown < filtered.length" id="loadmore" plain @click="$emit('load-more')">
         加载更多（还有 {{ filtered.length - shown }} 条）
@@ -221,6 +222,8 @@ AACTA.LogView = {
     callOpen: { type: Object, default: () => new Set() },
     toolJsonFold: { type: Object, default: () => new Set() },
     fullIds: { type: Object, default: () => new Set() },
+    // I9 两轮 diff：判这条在不在对比组里（函数 prop —— 它读根里的对比 Set，不搬进组件）
+    compareIsOf: { type: Function, required: true },
     // 四个读根状态的函数以函数形态作 props 传入（批 2/3 的先例）：memo 表也在根
     cardMemo: { type: Function, required: true },
     detailOf: { type: Function, required: true },
@@ -236,7 +239,9 @@ AACTA.LogView = {
     'update:f-status', 'status-change', 'update:f-limit', 'limit-change', 'fail-toggle',
     'update:alert-only',
     'open-stats', 'export-json', 'refresh', 'load-more',
-    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail',
+    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail', 'export-repro',
+    // I9 两轮 diff：卡片「对比」点上来（选满两条由根弹开）
+    'compare',
     // R33：搜索框回车走服务端全文搜索；清除与「限定时间范围」也在横幅上转发回根
     'search-run', 'search-clear', 'search-toggle-narrow'],
   setup(props, { emit }) {
@@ -261,6 +266,8 @@ AACTA.LogView = {
       onToggle: fwd('toggle'), onOpenSession: fwd('open-session'), onCollapse: fwd('collapse'),
       onLoadFull: fwd('load-full'), onFoldJson: fwd('fold-json'), onFoldCallout: fwd('fold-callout'),
       onToggleSec: fwd('toggle-sec'), onReloadDetail: fwd('reload-detail'), onExportDetail: fwd('export-detail'),
+      onExportRepro: fwd('export-repro'),
+      onCompare: fwd('compare'),
     };
   }
 };

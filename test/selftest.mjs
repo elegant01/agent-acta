@@ -80,6 +80,7 @@ const SUITES = [
   { f: 'selftest-api-test.mjs', g: 'cli', t: '/api/selftest 只把结果递出去、诚实标注多旧（R32）' },
   { f: 'search-test.mjs', g: 'cli', t: '全文搜索：假命中 / 假漏检 / 片段形状（R33）' },
   { f: 'alert-test.mjs', g: 'cli', t: '异常巡检：规则持久化 / 命中集合 / 广播（R9）' },
+  { f: 'repro-test.mjs', g: 'cli', t: '单轮复现包：/api/repro 形状与开轮切片（I8）' },
 
   { f: 'pack-smoke.mjs', g: 'release', t: '打包冒烟（解包那份真跑一遍）', why: '要 ../dist 里有一个 tgz；刚 pack 完才有东西可验' },
   { f: 'cursor-detect-test.mjs', g: 'release', t: 'cursor 新旧版 A/B 对照', why: '要 dist 里那个 1.3.0 历史包 + 本机某一个具体转录文件；且 node:sqlite 缺失时会跳过 11 条却仍然报绿' },

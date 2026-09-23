@@ -113,6 +113,15 @@ function contentText(content, dropThinking) {
   return toText(content);
 }
 
+// 用户消息正文（I8 复现包原始片段提取复用）：与扫描侧 role==='user' 的开轮判定同一套口径——
+// 空文本不开轮、剥完 system-reminder 是空也不开轮。返回非空文本即「这一行是开轮行」。
+export function mavisUserText(content) {
+  const rawText = contentText(content, /*dropThinking*/ true);
+  if (!rawText) return '';
+  const text = stripReminder(rawText);
+  return text ? text : '';
+}
+
 // 数字规整（与 hermes 同款）
 function num(v) {
   const n = Number(v);

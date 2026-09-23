@@ -78,11 +78,14 @@
       :shown="shown" @load-more="shown += STEP"
       :expanded-id="expandedId" :secs="secs" :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
       :card-memo="cardMemo" :detail-of="detailOf" :title-of="titleOf" :is-live="isLive"
+      :compare-is-of="compareIsOf"
       :search-icon="Search" :trend-icon="TrendCharts" :download-icon="Download" :refresh-icon="Refresh"
       @open-stats="openStats" @export-json="exportJSON" @refresh="refresh"
       @export-detail="exportEntryDetail"
+      @export-repro="exportRepro"
       @toggle="toggle" @open-session="openSession" @collapse="collapseCard" @load-full="loadFull"
-      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut" @toggle-sec="toggleSec" @reload-detail="reloadDetail"></aa-log-view>
+      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut" @toggle-sec="toggleSec" @reload-detail="reloadDetail"
+      @compare="onCompare"></aa-log-view>
 
     <!-- R25 批 3：会话视图的挂载点（模板在 page/sess-view.js，状态与请求全部留在根）。
          不变式留在这儿：两栏各自滚动（.sv-main 把 .main 的 overflow 换成 hidden，滚动交给
@@ -156,6 +159,10 @@
   <!-- R25 批 1：上下文窗口弹层的挂载点（表编辑逻辑在 page/dialog-ctxw.js）。
        表数据不算根的：弹层自己拉、自己改，把「待填几个」上报回来给侧栏徽章（@unfilled）。 -->
   <aa-dialog-ctxw :visible="ctxwVisible" @update:visible="ctxwVisible = $event" @unfilled="ctxUnfilled = $event"></aa-dialog-ctxw>
+
+  <!-- I9 两轮 diff 弹层的挂载点（模板与对比逻辑全在 page/dialog-compare.js）。
+       根只递「开不开」与对比的两条（:req，卡片「对比」选满两条时写）。 -->
+  <aa-dialog-compare :visible="compareVisible" @update:visible="compareVisible = $event" :req="compareReq"></aa-dialog-compare>
   </el-config-provider>
 </div>
 
@@ -197,6 +204,7 @@ __AGENT_LOG_SHARED__
 <script src="/page/dialog-usage.js"></script>
 <script src="/page/dialog-selftest.js"></script>
 <script src="/page/dialog-alert.js"></script>
+<script src="/page/dialog-compare.js"></script>
 <script src="/page/topbar.js"></script>
 <script src="/page/sidebar.js"></script>
 <script src="/page/sess-view.js"></script>
@@ -1383,9 +1391,10 @@ const app = createApp({
     //   fullIds 是否已拉过完整版（「查看完整内容」按钮的显隐）
     const cardMemo = e => {
       const liveBit = liveIds.value.has(e.id);
-      if (expandedId.value !== e.id) return [e, false, liveBit, 0, 0, 0, 0, 0, 0, 0];
+      const cmpBit = compareSet.value.has(e.id);   // I9：对比选中态变了卡片要跟着重渲（按钮高亮）
+      if (expandedId.value !== e.id) return [e, false, liveBit, cmpBit, 0, 0, 0, 0, 0, 0, 0];
       const id = e.id;
-      return [e, true, liveBit,
+      return [e, true, liveBit, cmpBit,
         details[id],
         !!secOpen[id + ':spans'], !!secOpen[id + ':calls'], !!secOpen[id + ':tools'],
         callOpen.value, toolJsonFold.value,
@@ -1680,6 +1689,52 @@ const app = createApp({
       }
     }
 
+    // I8 单轮「复现包」：一键导出 zip（零依赖手写，见 shared.js 的 makeZip），内含：
+    //   repro-meta.json —— 条目元信息 + build 指纹（version/build/pageBuild/parserRev）+ 导出时的筛选条件
+    //   repro-raw.log  —— 该轮在原始日志里的片段（按解析器同款开轮判定切出；不可提取的 kind 诚实说明）
+    //   repro-parsed.json —— 该轮完整解析结果（full=1，含工具明细、逐次调用）
+    //   README.txt    —— 这个包是什么、怎么用、原始片段怎么定位
+    // 服务端没有筛选态，所以「当前筛选条件」由页面贡献（exportFilterText），原样嵌进 meta.filters。
+    async function exportRepro(id) {
+      const e = id == null ? null : all.value.find(x => String(x.id) === String(id));
+      if (!e) { ElementPlus.ElMessage.warning('无法导出复现包：找不到该条目'); return; }
+      try {
+        const filters = exportFilterText();
+        const url = '/api/repro?id=' + encodeURIComponent(e.id) + '&filters=' + encodeURIComponent(JSON.stringify(filters));
+        const data = await getJSON(url);
+        if (!data || !data.ok) throw new Error((data && data.error) || '服务端返回异常');
+        const safeId = String(e.id).replace(/[^A-Za-z0-9_\-.]/g, '_').slice(0, 40);
+        const rawExt = data.raw && data.raw.kind === 'claude' ? '.jsonl' : '.jsonl';
+        const rawName = 'repro-raw' + rawExt;
+        const rawText = (data.raw && data.raw.lines)
+          ? data.raw.lines.join('\n')
+          : ('# 原始片段不可用：' + ((data.raw && data.raw.note) || '未知原因') +
+            (data.raw && data.raw.file ? '\n# 原始路径：' + data.raw.file : ''));
+        const readme =
+          'AgentActa 单轮「复现包」\n' +
+          '====================\n' +
+          '这是某一轮 agent 请求日志的一键复现包，用于贴进聊天 / 提 bug 时带上完整上下文。\n\n' +
+          '包含文件：\n' +
+          '- repro-meta.json  条目元信息 + 服务/页面 build 指纹（version/build/pageBuild/parserRev）+ 导出时的筛选条件\n' +
+          '- repro-raw.log   该轮在原始日志文件里的原始片段（行号与磁盘一致，可直接拷出复现）\n' +
+          '- repro-parsed.json 该轮完整解析结果（含工具明细、逐次调用，未截断）\n' +
+          '- README.txt  本说明\n\n' +
+          '筛选条件（导出那一刻的页面状态，自证「当时按什么条件看的」）：\n' +
+          (filters && filters.length ? filters.map(f => '  - ' + f).join('\n') : '  （无）') + '\n\n' +
+          '原始片段说明：' + ((data.raw && data.raw.note) || '') + '\n';
+        const files = [
+          { name: 'repro-meta.json', text: JSON.stringify(data.meta, null, 2) },
+          { name: rawName, text: rawText },
+          { name: 'repro-parsed.json', text: JSON.stringify(data.parsed, null, 2) },
+          { name: 'README.txt', text: readme },
+        ];
+        downloadBlob(makeZip(files), exportFilename('repro-' + safeId + '.zip'));
+        ElementPlus.ElMessage.success('复现包已导出（' + (rawText.startsWith('#') ? '原始片段不可用，' : '') + '含解析结果 + build 指纹 + 筛选条件）');
+      } catch (err) {
+        ElementPlus.ElMessage.error('复现包导出失败：' + (err && err.message ? err.message : String(err)));
+      }
+    }
+
     // ----- 用量统计（C2；R25 批 1 起模板与统计逻辑全在 page/dialog-stats.js）-----
     // 数据来自 /api/daily：服务端在同一套筛选集（agent / 项目 / 时间范围）上按自然日分桶，
     // 且**不受「条/页」窗口限制**——所以这里的合计常常比列表标题那句「共 N 条」大，那不是 bug，
@@ -1739,6 +1794,39 @@ const app = createApp({
     function applyAlertSummary(s) { if (s && typeof s.count === 'number') alertCount.value = s.count; }
     function applyAlertIds(ids) { alertHits.value = new Set(ids || []); }
 
+    // ---- I9 两轮 diff ----
+    // 卡片「对比」按钮的选中组：id 集合（最多 2 条）。选满两条自动弹开对比弹层，并清掉选中。
+    // compareReq 与选中组分开持有：关掉弹层不清它，所以重选同一对时不会先闪一下空态。
+    // ⚠ 弹层里**没有**「换条目」入口 —— 要换就得回列表重选两条（这条是设计边界，不是漏接线）。
+    const compareSet = ref(new Set());
+    const compareVisible = ref(false);
+    const compareReq = ref(null);
+    // 判一条在不在对比组里（作函数 prop 递给卡片，读的是根这份 Set）
+    const compareIsOf = id => compareSet.value.has(id);
+    function onCompare(e) {
+      const id = e.id;
+      const s = new Set(compareSet.value);
+      if (s.has(id)) { s.delete(id); compareSet.value = s; return; }    // 取消选中
+      if (s.size >= 2) { ElMessage.warning('一次只对比两条轮，先把已选的取消一条'); return; }
+      s.add(id); compareSet.value = s;
+      if (s.size === 2) {                                                   // 凑满两条 → 弹开 + 清选中
+        const [aid, bid] = [...s];
+        const src = searchOn.value ? searchHits.value : all.value;
+        const a = src.find(x => x.id === aid), b = src.find(x => x.id === bid);
+        // 选第一条与点第二条之间列表会换（SSE 增量、改筛选、切进搜索结果集）—— 那条可能就掉出去了。
+        // 宁可留着刚点的这条让人重选，也不要把 {a:undefined,b:undefined} 递进弹层：
+        // 那会弹出一个写着「还没有选够两条轮」的空层，看着像功能坏了。
+        if (!a || !b) {
+          compareSet.value = new Set([id]);
+          ElMessage.warning('先选的那条已不在当前列表里，请重新选两条');
+          return;
+        }
+        compareReq.value = { a, b };
+        compareVisible.value = true;
+        compareSet.value = new Set();
+      }
+    }
+
     return {
       all, booting, agents, versionMismatch, pageBuild: PAGE_BUILD_OK ? PAGE_BUILD : '', fAgent, fSearch, fProject, fDates, fStatus, fLimit, shown, STEP, showNoLLM, rangeTotal, failCount,
       renderMd, prettyJson, copyRaw, toolJsonFold, toggleJsonFold, callOpen, toggleCallOut, toolText, fullIds,
@@ -1758,6 +1846,8 @@ const app = createApp({
       alertOnly,
       applyAlertSummary,
       alertHits,
+      // I9 两轮 diff：选中组、弹层开关、递给弹层的两条、判选 + 收集回调
+      compareVisible, compareReq, compareSet, compareIsOf, onCompare,
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
@@ -1775,7 +1865,7 @@ const app = createApp({
       fmtN, fmtDur, fmtTime, agentLetter, ctxUsed, ctxPct, detailOf, titleOf, modelText, toolList,
       isQoder, fmtCredits, fmtPct,
       agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isIconOnly, isLive,
-      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, onAgentAdded, removeAgentUI, toggleAgentUI, exportJSON, exportData, exportEntryDetail,
+      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, onAgentAdded, removeAgentUI, toggleAgentUI, exportJSON, exportData, exportEntryDetail, exportRepro,
       diagVisible,
       ctxwVisible, refreshCtxUnfilled, ctxUnfilled,
       // R6 会话视图（view='sess'）：状态、派生量、以及那几个动作都要在这里露出去
@@ -1808,6 +1898,7 @@ app.component('aa-dialog-archive', AACTA.DialogArchive);
 app.component('aa-dialog-usage', AACTA.DialogUsage);
 app.component('aa-dialog-selftest', AACTA.DialogSelftest);
 app.component('aa-dialog-alert', AACTA.DialogAlert);
+app.component('aa-dialog-compare', AACTA.DialogCompare);
 app.component('aa-topbar', AACTA.Topbar);
 app.component('aa-sidebar', AACTA.Sidebar);
 app.component('aa-sess-view', AACTA.SessView);

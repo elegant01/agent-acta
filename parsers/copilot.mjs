@@ -11,6 +11,9 @@ import { copilotSessionFiles } from './discovery.mjs';
 
 export const copilotScanErr = new Map();
 
+// I8 复现包原始片段提取复用：copilot 的 `user.message` 行即开轮（扫描侧不跳过空/命令，这里同口径）。
+export function copilotTurnStart(j) { return j.type === 'user.message'; }
+
 function ts(v) {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string') {

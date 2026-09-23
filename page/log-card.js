@@ -36,6 +36,9 @@ AACTA.LogCard = {
           <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>
           <span v-if="e.aborted" class="tag tag-plain">已打断</span>
           <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
+          <!-- I9 两轮 diff：勾选这条参与对比（点一下标入对比组，凑满两条自动弹开） -->
+          <span class="cmp-pick" :class="{on: compareSel}" :title="compareSel ? '已选中，点一下取消；再选一条即可对比' : '选这条参与两轮对比（再选一条自动弹出对比）'"
+            @click.stop="$emit('compare', e)">{{ compareSel ? '✓ 已选' : '对比' }}</span>
         </div>
       </div>
 
@@ -217,6 +220,7 @@ AACTA.LogCard = {
                按钮只放在末尾的话，想中途退出就得先一路滑到底，那等于没有 -->
           <div class="detail-foot">
             <el-button size="small" @click="$emit('export-detail', e.id, $event)">导出该轮完整详情</el-button>
+            <el-button size="small" type="primary" @click="$emit('export-repro', e.id, $event)">导出复现包</el-button>
             <el-button size="small" @click="$emit('collapse', e.id, $event)">收起</el-button>
           </div>
         </template>
@@ -238,8 +242,10 @@ AACTA.LogCard = {
     // 两个判定函数留在根（titleOf 闭包读 isLive → liveIds），以函数形态作 props 传入
     titleOf: { type: Function, required: true },
     isLive: { type: Function, required: true },
+    // I9 两轮 diff：这张卡是不是已在对比选中组里（决定「对比」按钮的选中态）
+    compareSel: { type: Boolean, default: false },
   },
-  emits: ['toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail'],
+  emits: ['toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail', 'export-repro', 'compare'],
   setup() {
     // 模板看不见 page/*.js 的顶层名（批 1 实测），shared.js 的 helper 要逐个转交
     return { iconOf, agentColor, agentLetter, isQoder, fmtCredits, fmtN, fmtDur, fmtPct, fmtTime,

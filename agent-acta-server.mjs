@@ -81,8 +81,14 @@ import { scanHermes, hermesScanErr, hermesEntryContent } from './parsers/hermes.
 import { scanMavis, mavisEntryContent } from './parsers/minimax.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
-import { scanCopilot, copilotScanErr } from './parsers/copilot.mjs';
-import { scanGeneric, genericEntryContent, validateGenericRules, genericRulesHash } from './parsers/generic.mjs';
+import { scanCopilot, copilotScanErr, copilotTurnStart } from './parsers/copilot.mjs';
+import { scanGeneric, genericEntryContent, validateGenericRules, genericRulesHash, genericTurnStart } from './parsers/generic.mjs';
+// I8：单轮「复现包」的原始日志片段提取（复用各解析器的开轮判定，保证与扫描口径一致，不另写一份）。
+// 只针对「单文件逐行 jsonl」的 kind 做提取；其余 kind（数据库 / 内存 / 多文件）诚实标不可提取。
+import { readCompleteLines } from './parsers/shared.mjs';
+import { claudeUserText, claudeIsToolResultOnly, claudeIsCommandText } from './parsers/claude.mjs';
+import { buddyUserText } from './parsers/buddy.mjs';
+import { mavisUserText } from './parsers/minimax.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          opencodeDbFile, opencodeDbVerify,
@@ -1752,6 +1758,89 @@ function entryContent(id, full) {
   return null;
 }
 
+// ---------------- I8 单轮「复现包」原始日志片段提取 ----------------
+// 复现包要把「这一轮在原始日志里长什么样」一并导出。能精确切出原始行的前提是：source 是**单文件逐行 jsonl**，
+// 且「哪一行属于这一轮」的判定能复用解析器的开轮逻辑（见下方 turnStartIdx）。其余 kind 的源不是单文本文件
+// （SQLite / 多帧 zstd / 内存转录 / 多文件），无法切出「该轮片段」——那就诚实标 extractable:false 并附原始路径，
+// 解析结果（entryContent）仍是完整、可信的。绝不为了「都有片段」而编造。
+// 返回：{ kind, file, extractable, lines|null, note }。lines 是**原始文本行数组**（trim 后非空、未解析），
+// 下标与磁盘行号对齐（1-based 行号 = 下标+1），复现时直接 cp 这一段即可。
+const REPRO_JSONL_KINDS = new Set(['claude', 'codex', 'buddyjsonl', 'doubao', 'minimax', 'kimi', 'copilot', 'generic-jsonl']);
+function reproRaw(src, e) {
+  const out = { kind: src.kind, file: src.file || null, extractable: false, lines: null, note: '' };
+  const fstate = files.get(src.file);
+  if (!fstate) {
+    out.note = '源文件未载入内存（可能尚未扫描或已被淘汰）：无法切出原始片段；原始路径见 file，完整解析结果见 parsed.json';
+    return out;
+  }
+  if (!REPRO_JSONL_KINDS.has(src.kind)) {
+    out.note = '该 agent（' + src.kind + '）的源不是单文件 JSONL 文本日志（数据库 / 多帧压缩 / 内存转录 / 多文件），' +
+      '无法切出「该轮原始片段」；完整解析结果见 parsed.json（file 字段给出原始路径）。';
+    return out;
+  }
+  let text;
+  try { text = fs.readFileSync(src.file, 'utf8'); } catch (e) { out.note = '读取源文件失败：' + e.message; return out; }
+  // 复用 readCompleteLines：只处理「完整行」，与扫描口径一致（避免把半截尾行算进来）。
+  const rd = readCompleteLines(src.file, 0, text.length);
+  const rawLines = rd ? rd.lines : text.split('\n');
+  // 找到这一轮的起止行（[start, end) 下标，end 不含）。turn 在 src.turn 里是轮序号 idx（整数）。
+  const span = turnStartIdx(src.kind, rawLines, src.turn, e);
+  if (!span) { out.note = '按开轮判定未能在该源文件中定位到第 ' + src.turn + ' 轮（可能源已轮转/截断）：完整解析结果见 parsed.json'; return out; }
+  const lines = [];
+  for (let i = span.start; i < span.end; i++) if (rawLines[i].trim()) lines.push(rawLines[i]);
+  out.extractable = true;
+  out.lines = lines;
+  out.note = '本文件第 ' + (span.start + 1) + '–' + span.end + ' 行（行号 1-based，与磁盘一致；空行已跳过）；' +
+    '这些行按「与解析器完全相同的开轮判定」归到这一轮（从这一轮的用户输入起到下一轮开始前，' +
+    '含该轮内模型响应、工具调用与 tool_result 等全部交互），可直接贴出复现。';
+  return out;
+}
+
+// 给定 kind + 原始行数组 + 目标轮 idx，返回该轮在 rawLines 中的 [start, end) 下标。
+// 复用各解析器的开轮判定函数（claudeUserText / codexUserText / …），保证切出来的片段与扫描归到的轮一一对应。
+// 仅在 REPRO_JSONL_KINDS 内被调用。
+function turnStartIdx(kind, lines, targetIdx, e) {
+  const starts = [];   // 每个开轮行在 lines 中的下标
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch { continue; }
+    if (isTurnStart(kind, j, e)) starts.push(i);
+  }
+  if (!starts.length || targetIdx < 0 || targetIdx >= starts.length) return null;
+  const s = starts[targetIdx];
+  const e2 = targetIdx + 1 < starts.length ? starts[targetIdx + 1] : lines.length;
+  return { start: s, end: e2 };
+}
+
+// 与解析器「开轮」完全同一套判定（不含命令/工具结果这类跳过，仅用于定位轮起点）。
+function isTurnStart(kind, j, e) {
+  if (kind === 'claude') {
+    if (j.type !== 'user') return false;
+    const c = j.message && j.message.content;
+    if (claudeIsToolResultOnly(c)) return false;
+    const t0 = claudeUserText(c);
+    if (!t0) return false;
+    return !claudeIsCommandText(t0);
+  }
+  if (kind === 'codex') return !!(j.payload && j.payload.type === 'task_started');
+  if (kind === 'buddyjsonl') return j.type === 'message' && j.role === 'user' && !!buddyUserText(j.content);
+  if (kind === 'doubao') return j.role === 'user' && !!toText(j.content);
+  if (kind === 'minimax') {
+    const msg = j.message || {};
+    const role = msg.role || (msg.toolCallId ? 'toolResult' : null);
+    return role === 'user' && !!mavisUserText(msg.content);
+  }
+  if (kind === 'kimi') return j.type === 'turn.prompt';
+  if (kind === 'copilot') return j.type === 'user.message' && copilotTurnStart(j);
+  if (kind === 'generic-jsonl') {
+    const agent = e && e.agent;
+    const conf = agent && agentConfs.get(agent);
+    return genericTurnStart(j, conf && conf.rules);
+  }
+  return false;
+}
+
 // ---------------- 项目归一化 + 时间窗口（跨端共享，需求书 R12） ----------------
 // 同一套口径要在两处跑：服务端（按项目/范围过滤窗口）与页面（项目下拉分组、直播增量该不该进窗）。
 // 页面是单文件 HTML、共享不了模块 —— 以前两边各抄一份、靠注释提醒人工同步，漂了就是静默的
@@ -3127,6 +3216,38 @@ const server = http.createServer((req, res) => {
       const c = entryContent(id, full);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify(c || { user: '', assistant: '', tools: [] }));
+    });
+    return;
+  }
+  // I8 单轮「复现包」数据源：把一个条目连同「原始日志片段 + 解析结果 + build 指纹」一起递出。
+  // 页面拿它在浏览器端打成 zip（零依赖、不引 zip 库）。筛选条件由页面 POST 过来（服务端没有筛选态），
+  // 原样嵌进 meta.filters，让复现包自证「当时是按什么条件看的」。
+  // 返回结构：{ ok, meta:{version,build,pageBuild,parserRev,generatedAt,entry,src,filters},
+  //            parsed: entryContent(full=1), raw: {kind,file,extractable,lines|null,note} }
+  if (u.pathname === '/api/repro') {
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    const id = u.searchParams.get('id') || '';
+    whenReady(() => {
+      if (res.writableEnded) return;
+      try {
+        const e = entries.get(id);
+        const src = srcs.get(id);
+        if (!e || !src) { res.statusCode = 404; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify({ ok: false, error: '找不到该条目（id 错误或条目已淘汰）' })); return; }
+        const filters = (() => { try { return JSON.parse(u.searchParams.get('filters') || 'null'); } catch { return null; } })();
+        const meta = {
+          version: VERSION, build: BUILD, pageBuild: pageBuild(), parserRev: PARSER_REV,
+          generatedAt: new Date().toISOString(),
+          entry: e, src: { file: src.file, turn: src.turn, kind: src.kind },
+          filters: filters || null,
+        };
+        const parsed = entryContent(id, true) || { user: '', assistant: '', tools: [] };
+        const raw = reproRaw(src, e);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: true, meta, parsed, raw }));
+      } catch (err) {
+        res.statusCode = 500; res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
     });
     return;
   }

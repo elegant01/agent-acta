@@ -320,3 +320,81 @@ function buildExcelXLSText(sheetName, noteLines, header, rows) {
     '</Workbook>';
   return '\uFEFF' + xml;
 }
+
+// ---------------- I8 单轮「复现包」：零依赖 ZIP 打包 ----------------
+// 约束：本地离线服务、浏览器里也禁第三方库，所以**不能**引 JSZip 之类。这里手写 store 模式（不压缩）
+// 的 ZIP，跨平台、各类解压工具与 `unzip` 都认。内容是文本为主，store 不压缩并无所谓。
+// files: [{ name, text }]，name 用正斜杠（`/`）当分隔符、末尾不带 `/`；text 任意字符串（按 UTF-8 落盘）。
+// 返回 Blob（type='application/zip'），直接丢给 downloadBlob。
+const _crcTable = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function _crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = _crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const chunks = [];     // 所有写入的 Uint8Array 片段（按 ZIP 流顺序）
+  const central = [];    // 中央目录记录（每个文件一条）
+  let offset = 0;        // 当前本地文件头起点（相对 ZIP 起点）
+  const u16 = n => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, n, true); return b; };
+  const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, true); return b; };
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const data = enc.encode(String(f.text ?? ''));
+    const crc = _crc32(data);
+    // 本地文件头（30 字节签名 + name）
+    const local = [
+      u32(0x04034b50),     // local file header signature
+      u16(20),             // version needed
+      u16(0x0800),         // general purpose flag: bit 11 = UTF-8 文件名（中文名不乱码）
+      u16(0),              // compression method: 0 = store
+      u16(0), u16(0),      // mod time / mod date（留 0，复现包不在乎）
+      u32(crc),            // CRC-32
+      u32(data.length),    // compressed size（store = 原长）
+      u32(data.length),    // uncompressed size
+      u16(nameBytes.length), u16(0), // file name / extra length
+      nameBytes,
+    ];
+    chunks.push(...local, data);
+    // 中央目录记录
+    const cd = [
+      u32(0x02014b50),     // central directory header signature
+      u16(20), u16(20),    // version made by / needed
+      u16(0x0800),         // flag: UTF-8
+      u16(0),              // method: store
+      u16(0), u16(0),      // time / date
+      u32(crc),
+      u32(data.length),
+      u32(data.length),
+      u16(nameBytes.length), u16(0), u16(0), // name / extra / comment length
+      u32(0),              // disk number start
+      u16(0),              // internal attrs
+      u32(0),              // external attrs
+      u32(offset),         // local header offset
+      nameBytes,
+    ];
+    central.push({ bytes: cd, len: cd.reduce((a, b) => a + b.length, 0) });
+    offset += local.reduce((a, b) => a + b.length, 0) + data.length;
+  }
+  const cdStart = offset;
+  let cdSize = 0;
+  for (const c of central) { chunks.push(...c.bytes); cdSize += c.len; }
+  // 结束目录记录（End of Central Directory）
+  const eocd = [
+    u32(0x06054b50), u16(0), u16(0),   // signature + disk numbers
+    u16(files.length), u16(files.length), // entries on this / total
+    u32(cdSize), u32(cdStart),         // central dir size / offset
+    u16(0),                            // comment length
+  ];
+  chunks.push(...eocd);
+  return new Blob(chunks, { type: 'application/zip' });
+}

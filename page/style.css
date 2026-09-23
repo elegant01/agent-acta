@@ -223,6 +223,12 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .tag-err{color:#dc2626;background:#fdecec}
 .tag-plain{color:var(--secondary);background:#f2f3f5;font-weight:500}
 
+/* I9 两轮 diff：卡片顶行的「对比」按钮（未选中 = 常规态，选中 = 高亮描边） */
+.cmp-pick{font-size:12px;font-weight:600;cursor:pointer;border-radius:20px;padding:2px 10px;line-height:18px;white-space:nowrap;
+  color:var(--primary);background:#edf3ff;border:1px solid transparent;user-select:none}
+.cmp-pick:hover{background:#dce8ff}
+.cmp-pick.on{color:#fff;background:var(--primary);border-color:var(--primary)}
+
 /* 指标组 */
 .metrics{display:flex;gap:14px;margin-top:14px;flex-wrap:wrap}
 .m-group{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--border-light);border-radius:8px;padding:10px 16px 12px}
@@ -847,3 +853,39 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .al-m{color:var(--secondary)}
 .al-time{color:var(--placeholder)}
 .al-more{font-size:11.5px;color:var(--placeholder);margin-top:6px;text-align:center}
+/* ===================== I9 两轮 diff 弹层 ===================== */
+.cmp-dialog .el-dialog__body{max-height:76vh;overflow-y:auto}
+.cmp-head{display:flex;align-items:stretch;gap:14px;margin-bottom:6px}
+.cmp-col{flex:1;min-width:0}
+.cmp-col.cmp-col-b{border-right:1px solid var(--border-light);padding-right:14px}
+.cmp-vs{flex:none;align-self:center;font-size:13px;font-weight:800;color:var(--placeholder);letter-spacing:1px}
+.cmp-hdr{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cmp-agent{font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmp-meta{font-size:11.5px;color:var(--placeholder);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmp-table{border:1px solid var(--border-light);border-radius:10px;background:var(--panel);margin:12px 0;overflow:hidden}
+.cmp-row{display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid var(--border-light);min-width:0}
+.cmp-row:last-child{border-bottom:none}
+.cmp-label{flex:none;width:118px;font-size:12.5px;color:var(--secondary);font-weight:600;display:flex;align-items:center;gap:6px}
+.cmp-label b{color:var(--placeholder);font-weight:600}
+.cmp-label .cmp-hot{color:var(--primary);font-size:11px;font-weight:700}
+.cmp-val,.cmp-barwrap{flex:1;min-width:0;font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums}
+/* I9 指标行：谁大的一侧加深加粗（cmpRows 算出来的 big，不再靠「左列恒粗」） */
+.cmp-val.big{color:var(--text);font-weight:600}
+/* 耗时条：两列各自一轨，以较长者为满刻度；慢的那条顶满、快的那条按比例 */
+.cmp-dur{align-items:flex-end;padding-top:13px;padding-bottom:13px}
+.cmp-barwrap{display:flex;align-items:center}
+.cmp-bar{height:16px;background:var(--primary);border-radius:8px;min-width:2px;display:flex;align-items:center;color:#fff;font-size:11px;font-weight:700;padding:0 7px;white-space:nowrap}
+.cmp-bar span{overflow:hidden;text-overflow:ellipsis}
+.cmp-bar.bar-b{background:#16a34a}
+.cmp-body{margin-top:4px}
+.cmp-sec{margin:14px 0}
+.cmp-sec-head h4{font-size:13px;color:var(--text);font-weight:700;margin-bottom:8px}
+.cmp-cols{display:flex;gap:14px;align-items:flex-start}
+.cmp-cols .cmp-col{border:1px solid var(--border-light);border-radius:9px;padding:10px 12px;background:#fff;min-width:0}
+.cmp-pre{white-space:pre-wrap;word-break:break-word;font-family:Consolas,Menlo,monospace;font-size:12px;line-height:1.6;max-height:260px;overflow:auto}
+.cmp-tool{margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--border-light)}
+.cmp-tool:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}
+.cmp-none{font-size:12.5px;color:var(--placeholder)}
+.cmp-loading{color:var(--placeholder);font-size:13px;padding:18px 0;text-align:center}
+.cmp-err{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #f3c5cd;background:#fdf0f2;border-radius:8px;color:var(--red);font-size:12.5px}
+.cmp-foot{font-size:11.5px;color:var(--placeholder);margin-right:auto}

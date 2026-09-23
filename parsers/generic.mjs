@@ -479,3 +479,16 @@ function truncOut(s, full) {
   if (full || s.length <= 800) return s;
   return s.slice(0, 800);
 }
+
+// I8 复现包原始片段提取复用：与 processLine 的 turnOpen 分支完全同口径（lineType 命中 &&
+// 正文非空 && 不以 skipIf 任一前缀开头）。rules 即 agent 的 rules 对象（conf.rules）。
+export function genericTurnStart(j, rules) {
+  const r = rules || {};
+  const to = r.turnOpen || {};
+  if ((j.type || '') !== to.lineType) return false;
+  const text = textFromPath(j, to.textPath);
+  if (!text) return false;
+  const t0 = String(text).trimStart();
+  if ((to.skipIf || []).some(p => t0.startsWith(p))) return false;
+  return true;
+}
