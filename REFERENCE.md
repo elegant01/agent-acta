@@ -705,9 +705,9 @@ qoder 与别家混比时，「积分」行的别家一侧、Token 行的 qoder �
 `README.txt`，所以事后能自证「当时是按什么条件看的这一轮」。原始片段切不出来时，`repro-raw.jsonl` 里会写
 `# 原始片段不可用：<原因>` 并附上原始路径，成功提示里也如实带一句"原始片段不可用"。
 
-⚠ **一处已知小瑕疵（未修）**：zip 内 `README.txt` 的文件清单把那个条目写成 `repro-raw.log`，而实际打进去的名字
-是 `repro-raw.jsonl`（`exportRepro` 里 `rawExt` 那个三元两个分支都是 `.jsonl`，说明命名当时还没定）。
-只是包内说明文字与条目名不一致，解压与内容都不受影响。
+**那个原始片段文件为什么叫 `.jsonl`**：内容就是磁盘上那几行原文（逐行 JSON），所以扩展名跟着走。
+2.10.3 及之前包内 `README.txt` 的清单误写成 `repro-raw.log`（条目名本身一直是对的 `.jsonl`），
+**2.10.4 统一过来**，同时删掉了当初那个两个分支都返回 `.jsonl` 的 `rawExt` 三元。
 
 **回归**：`test/repro-test.mjs`（隔离 HOME，四条验收：形状 / claude 按开轮精准切片 / `filters` 回显 / 坏 id 退 404），
 已登记进 `test/selftest.mjs` 的 `cli` 组。**没做**：zip 解压回验、多轮合并打包、不可提取 kind 的尽力重读。

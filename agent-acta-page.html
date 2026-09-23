@@ -1691,7 +1691,7 @@ const app = createApp({
 
     // I8 单轮「复现包」：一键导出 zip（零依赖手写，见 shared.js 的 makeZip），内含：
     //   repro-meta.json —— 条目元信息 + build 指纹（version/build/pageBuild/parserRev）+ 导出时的筛选条件
-    //   repro-raw.log  —— 该轮在原始日志里的片段（按解析器同款开轮判定切出；不可提取的 kind 诚实说明）
+    //   repro-raw.jsonl —— 该轮在原始日志里的片段（按解析器同款开轮判定切出；不可提取的 kind 诚实说明）
     //   repro-parsed.json —— 该轮完整解析结果（full=1，含工具明细、逐次调用）
     //   README.txt    —— 这个包是什么、怎么用、原始片段怎么定位
     // 服务端没有筛选态，所以「当前筛选条件」由页面贡献（exportFilterText），原样嵌进 meta.filters。
@@ -1704,8 +1704,7 @@ const app = createApp({
         const data = await getJSON(url);
         if (!data || !data.ok) throw new Error((data && data.error) || '服务端返回异常');
         const safeId = String(e.id).replace(/[^A-Za-z0-9_\-.]/g, '_').slice(0, 40);
-        const rawExt = data.raw && data.raw.kind === 'claude' ? '.jsonl' : '.jsonl';
-        const rawName = 'repro-raw' + rawExt;
+        const rawName = 'repro-raw.jsonl';   // 里面就是磁盘上那几行原文（逐行 JSON），所以带 .jsonl
         const rawText = (data.raw && data.raw.lines)
           ? data.raw.lines.join('\n')
           : ('# 原始片段不可用：' + ((data.raw && data.raw.note) || '未知原因') +
@@ -1716,7 +1715,7 @@ const app = createApp({
           '这是某一轮 agent 请求日志的一键复现包，用于贴进聊天 / 提 bug 时带上完整上下文。\n\n' +
           '包含文件：\n' +
           '- repro-meta.json  条目元信息 + 服务/页面 build 指纹（version/build/pageBuild/parserRev）+ 导出时的筛选条件\n' +
-          '- repro-raw.log   该轮在原始日志文件里的原始片段（行号与磁盘一致，可直接拷出复现）\n' +
+          '- repro-raw.jsonl 该轮在原始日志文件里的原始片段（行号与磁盘一致，可直接拷出复现）\n' +
           '- repro-parsed.json 该轮完整解析结果（含工具明细、逐次调用，未截断）\n' +
           '- README.txt  本说明\n\n' +
           '筛选条件（导出那一刻的页面状态，自证「当时按什么条件看的」）：\n' +
