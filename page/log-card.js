@@ -216,6 +216,7 @@ AACTA.LogCard = {
           <!-- 整张卡片的「收起」。做成吸底（.detail-foot），详情十几屏高时也随时点得到 ——
                按钮只放在末尾的话，想中途退出就得先一路滑到底，那等于没有 -->
           <div class="detail-foot">
+            <el-button size="small" @click="$emit('export-detail', e.id, $event)">导出该轮完整详情</el-button>
             <el-button size="small" @click="$emit('collapse', e.id, $event)">收起</el-button>
           </div>
         </template>
@@ -238,7 +239,7 @@ AACTA.LogCard = {
     titleOf: { type: Function, required: true },
     isLive: { type: Function, required: true },
   },
-  emits: ['toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail'],
+  emits: ['toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail'],
   setup() {
     // 模板看不见 page/*.js 的顶层名（批 1 实测），shared.js 的 helper 要逐个转交
     return { iconOf, agentColor, agentLetter, isQoder, fmtCredits, fmtN, fmtDur, fmtPct, fmtTime,

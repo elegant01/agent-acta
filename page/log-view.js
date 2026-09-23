@@ -82,7 +82,18 @@ AACTA.LogView = {
             <el-option label="500 条/页" :value="500"></el-option>
           </el-select>
           <el-button circle :icon="trendIcon" title="用量统计（按天聚合，跟随当前筛选）" @click="$emit('open-stats', $event)"></el-button>
-          <el-button circle :icon="downloadIcon" title="导出当前筛选结果（JSON）" @click="$emit('export-json', $event)"></el-button>
+          <!-- R11 导出增强：原 JSON 按钮升级为「导出当前筛选结果」下拉，选格式（JSON/CSV/Excel）。
+               筛选条件会随文件带出（CSV/Excel 首行、JSON meta），不丢「按什么条件导出」的上下文 -->
+          <el-dropdown trigger="click" @command="k => $emit('export-json', k)">
+            <el-button circle :icon="downloadIcon" title="导出当前筛选结果"></el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="json">导出为 JSON</el-dropdown-item>
+                <el-dropdown-item command="csv">导出为 CSV（可直接在表格软件打开）</el-dropdown-item>
+                <el-dropdown-item command="xls">导出为 Excel</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button circle :icon="refreshIcon" title="刷新" @click="$emit('refresh', $event)"></el-button>
         </div>
       </div>
@@ -144,7 +155,7 @@ AACTA.LogView = {
         :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
         :title-of="titleOf" :is-live="isLive"
         @toggle="onToggle" @open-session="onOpenSession" @collapse="onCollapse" @load-full="onLoadFull"
-        @fold-json="onFoldJson" @fold-callout="onFoldCallout" @toggle-sec="onToggleSec" @reload-detail="onReloadDetail"></aa-log-card>
+        @fold-json="onFoldJson" @fold-callout="onFoldCallout" @toggle-sec="onToggleSec" @reload-detail="onReloadDetail" @export-detail="onExportDetail"></aa-log-card>
 
       <el-button v-if="shown < filtered.length" id="loadmore" plain @click="$emit('load-more')">
         加载更多（还有 {{ filtered.length - shown }} 条）
@@ -218,7 +229,7 @@ AACTA.LogView = {
     'update:f-status', 'status-change', 'update:f-limit', 'limit-change', 'fail-toggle',
     'update:alert-only',
     'open-stats', 'export-json', 'refresh', 'load-more',
-    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail',
+    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail',
     // R33：搜索框回车走服务端全文搜索；清除与「限定时间范围」也在横幅上转发回根
     'search-run', 'search-clear', 'search-toggle-narrow'],
   setup(props, { emit }) {
@@ -242,7 +253,7 @@ AACTA.LogView = {
       mainScroll, showTop, onMainScroll, scrollMainTop,
       onToggle: fwd('toggle'), onOpenSession: fwd('open-session'), onCollapse: fwd('collapse'),
       onLoadFull: fwd('load-full'), onFoldJson: fwd('fold-json'), onFoldCallout: fwd('fold-callout'),
-      onToggleSec: fwd('toggle-sec'), onReloadDetail: fwd('reload-detail'),
+      onToggleSec: fwd('toggle-sec'), onReloadDetail: fwd('reload-detail'), onExportDetail: fwd('export-detail'),
     };
   }
 };

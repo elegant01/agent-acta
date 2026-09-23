@@ -557,9 +557,16 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .sv-bar i:first-child{border-radius:0 0 2px 2px}
 .sv-bar i:last-child{border-radius:2px 2px 0 0}
 .sv-bar i:only-child{border-radius:2px}
-/* 压缩标记（qoder）：红点落在该轮上下文占比的高度上，tooltip 带压缩前后 token */
+/* 压缩标记（通用：谁落了 compacts 谁进点）：红点落在该轮上下文占用率的高度上，tooltip 带压缩前后 token。
+   bare = 这个会话拿不到窗口容量，百分比无从谈起 → 点落基线、画成空心，只说「这轮压过」，高度不带含义。 */
 .sv-mark{position:absolute;left:50%;transform:translate(-50%,50%);width:7px;height:7px;border-radius:50%;background:var(--red);border:1px solid #fff;pointer-events:none}
-/* 折线铺满容器、坐标系 0~100：x 与 flex 列中心对齐（见 .sv-chart 注释），stroke 不随拉伸变粗 */
+.sv-mark.bare{background:transparent;border-color:var(--red)}
+.sv-dot{width:7px;height:7px;border-radius:50%;background:var(--red);flex:none;display:inline-block}
+/* 占用率那条线读的是绝对刻度（÷窗口），柱子读的是本会话峰值归一 —— 一把图两把尺，必须在图里写清楚，
+   否则「顶到框」会被读成「这一轮最猛」，而它其实是「满窗」。分母来自查表时一并说明出处。 */
+.sv-chart-note{font-size:10.5px;color:var(--placeholder);line-height:1.5;margin-top:5px}
+/* 折线铺满容器、坐标系 0~100：x 与 flex 列中心对齐（见 .sv-chart 注释），stroke 不随拉伸变粗。
+   线可能断成几段（占用率只在拿得到窗口的轮上算得出），所以每段一条 polyline，段间留真空、不连线。 */
 .sv-line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .sv-chart-x{display:flex;gap:2px;margin-top:3px;font-size:10px;color:var(--placeholder);font-variant-numeric:tabular-nums}
 .sv-x-tick{flex:1;min-width:0;text-align:center;overflow:hidden;white-space:nowrap}

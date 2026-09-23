@@ -76,7 +76,9 @@ AACTA.SessView = {
           </div>
 
           <!-- 逐轮用量图：模式由**数据**决定（sessChart 的注释），不按 agent 名硬编码 ——
-               token 系画「缓存+输入+输出」堆叠柱 + 耗时折线；qoder 画积分柱 + 上下文占比线 + 压缩红点；
+               token 系画「缓存+输入+输出」堆叠柱，线**只有一根**：拿得到窗口容量的会话画上下文占用率
+               （0–100 绝对刻度，顶格＝满窗），一根都没有就退回耗时折线；qoder 画积分柱 + 上下文占比线。
+               压缩红点两种模式通用（谁落了 compacts 就点谁），无分母时落基线画空心。
                全 0（cursor 这类源头就没有用量）时 sessChart 为 null，整块不渲染（卡片上已有「无用量」说明，
                画一排 0 没有意义）。横轴是轮次序号（等宽），真实时间轴在下面概览条里，两图各司其职。
                点柱子 = 定位并展开那一轮，与概览条 sessOvClick 同一语义。 -->
@@ -88,23 +90,27 @@ AACTA.SessView = {
                 <span class="li"><i class="sv-chip" style="background:var(--s-cache)"></i>缓存</span>
                 <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>输入</span>
                 <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>输出</span>
-                <span v-if="sessChart.linePts" class="li"><i class="sv-chip" style="background:var(--green)"></i>耗时</span>
+                <template v-if="sessChart.segs.length">
+                  <span v-if="sessChart.lineKind === 'ctx'" class="li"><i class="sv-chip" style="background:var(--green)"></i>上下文占用率</span>
+                  <span v-else class="li"><i class="sv-chip" style="background:var(--green)"></i>耗时</span>
+                </template>
               </template>
               <template v-else>
                 <span class="li"><i class="sv-chip" style="background:var(--s-out)"></i>积分</span>
                 <span class="li"><i class="sv-chip" style="background:var(--s-in)"></i>上下文占比</span>
-                <span class="li"><i class="sv-chip" style="background:var(--red)"></i>压缩</span>
               </template>
+              <span v-if="sessChart.hasMark" class="li"><i class="sv-dot"></i>压缩</span>
               <span class="sv-hint">点柱子定位到那一轮</span>
             </div>
             <template v-if="sessChartOpen">
+              <div v-if="sessChart.note" class="sv-chart-note">{{ sessChart.note }}</div>
               <div class="sv-chart-body">
                 <div v-for="r in sessChart.rows" :key="r.id" class="sv-col" :title="r.tip" @click="$emit('chart-go', r.id)">
                   <div class="sv-bar"><i v-for="(seg, si) in r.stack" :key="si" :style="{height: seg.h + '%', background: seg.c}"></i></div>
-                  <i v-if="r.mark" class="sv-mark" :style="{bottom: r.mark.y + '%'}"></i>
+                  <i v-if="r.mark" class="sv-mark" :class="{bare: r.mark.bare}" :style="{bottom: r.mark.y + '%'}"></i>
                 </div>
-                <svg v-if="sessChart.linePts" class="sv-line" viewBox="0 0 100 100" preserveAspectRatio="none">
-                  <polyline :points="sessChart.linePts" fill="none" :stroke="sessChart.lineColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+                <svg v-if="sessChart.segs.length" class="sv-line" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <polyline v-for="(pts, li) in sessChart.segs" :key="li" :points="pts" fill="none" :stroke="sessChart.lineColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
                 </svg>
               </div>
               <div class="sv-chart-x">

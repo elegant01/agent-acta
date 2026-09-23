@@ -266,3 +266,57 @@ const modelIcon = models => {
   return null;
 };
 const iconOf = e => modelIcon(e.models) || agentIcon(e.agent);
+
+// ---- R11 导出纯函数（CSV / Excel）----
+// 这里只放**不依赖响应式状态**的序列化与下载触发，筛选条件怎么拼由根 setup 决定（它才认识那些 ref）。
+// 约束同 shared.js 头部：不引外部库（离线本地服务，CDN 不可用）、零依赖、手写格式。
+// CSV 与 Excel(SpreadsheetML) 都带 UTF-8 BOM —— 中文在表格软件里不乱码。
+
+// CSV 单元格转义：值含逗号/双引号/换行时用双引号包起来，内部双引号翻倍。
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+// 组装 CSV：lines 已含表头与筛选说明行。
+function buildCSV(lines) {
+  return '\uFEFF' + lines.map(row => row.map(csvCell).join(',')).join('\r\n');
+}
+// 触发浏览器下载。
+function downloadBlob(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+// Excel 兼容文件：SpreadsheetML 2003 XML（.xls）。Excel / WPS 原生打开，无需任何第三方库。
+// sheetName 当工作表名；说明行（noteLines）+ 空行 + 数据表头 + 数据行，满足「能自证按什么条件导出」。
+function buildExcelXLSText(sheetName, noteLines, header, rows) {
+  const ssCell = v => {
+    const s = String(v ?? '');
+    const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const isNum = /^-?\d+(\.\d+)?$/.test(s);
+    return '<Cell><Data ss:Type="' + (isNum ? 'Number' : 'String') + '">' + esc + '</Data></Cell>';
+  };
+  const rowXml = cells => '<Row>' + cells.map(ssCell).join('') + '</Row>';
+  // 说明行横跨到第 2 列（表头列数未知前先固定用长度 2）：值放第 1 列即可，第 2 列留空当分隔。
+  const noteRows = (noteLines || []).map(t => '<Row><Cell><Data ss:Type="String">' + String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</Data></Cell><Cell></Cell></Row>');
+  const dataRows = rows.map(r => rowXml(header.map(h => r[h])));
+  const xml =
+    '<?xml version="1.0"?>\n' +
+    '<?mso-application progid="Excel.Sheet"?>\n' +
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"\n' +
+    ' xmlns:o="urn:schemas-microsoft-com:office:office"\n' +
+    ' xmlns:x="urn:schemas-microsoft-com:office:excel"\n' +
+    ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">\n' +
+    ' <Worksheet ss:Name="' + String(sheetName).replace(/[\\*?[\]]/g, '_') + '">\n' +
+    '  <Table>\n' +
+    noteRows.join('\n') +
+    '<Row></Row>\n' +
+    rowXml(header) + '\n' +
+    dataRows.join('\n') + '\n' +
+    '  </Table>\n' +
+    ' </Worksheet>\n' +
+    '</Workbook>';
+  return '\uFEFF' + xml;
+}

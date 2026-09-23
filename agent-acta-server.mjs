@@ -2205,7 +2205,10 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
   // qoder 的 token 恒为 0、真实用量在积分与上下文占比（见 parsers/claude.mjs 的 emitClaudeTurns），
   // 会话视图的逐轮用量图靠这些字段决定画「积分模式」还是「token 模式」；普通 agent 这些键是
   // undefined，JSON 序列化时自动丢掉，响应体积零增量。
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost }));
+  // ctxTbl 不走解析器、只问已落盘的 srcs.kind：CTX_WINDOW_KINDS 里那几家的窗口容量日志里根本没有，
+  // 是分母只能查表（可在侧栏「上下文窗口」改）的 —— 占用率线据此标出「这个百分比是查表算的」，
+  // 免得表里填错时曲线读起来像个硬事实。自带窗口的 agent 为 undefined，同样零增量。
+  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
   return { ok: true, ...agg };
 }
 

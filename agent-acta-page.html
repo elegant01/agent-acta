@@ -79,6 +79,7 @@
       :card-memo="cardMemo" :detail-of="detailOf" :title-of="titleOf" :is-live="isLive"
       :search-icon="Search" :trend-icon="TrendCharts" :download-icon="Download" :refresh-icon="Refresh"
       @open-stats="openStats" @export-json="exportJSON" @refresh="refresh"
+      @export-detail="exportEntryDetail"
       @toggle="toggle" @open-session="openSession" @collapse="collapseCard" @load-full="loadFull"
       @fold-json="toggleJsonFold" @fold-callout="toggleCallOut" @toggle-sec="toggleSec" @reload-detail="reloadDetail"></aa-log-view>
 
@@ -717,9 +718,14 @@ const app = createApp({
     // ---------------- 逐轮用量图 ----------------
     // 模式由**数据**决定，不按 agent 名硬编码：
     //   qoder 模式 —— 任一轮带 credits（qoder 的 token 恒为 0，积分与上下文占比才是真信号，
-    //     见 emitClaudeTurns）：积分柱 + 上下文占比折线（分母=1，不用再查窗口表）+ 压缩红点；
-    //   token 模式 —— 有非 0 的 token/耗时：「缓存+输入+输出」堆叠柱 + 耗时折线（各自归一，
-    //     同统计图「每档自带峰值、别跨档比柱高」的口径，两组刻度在 tooltip 里给真实数）；
+    //     见 emitClaudeTurns）：积分柱 + 上下文占比折线（分母=1，不用再查窗口表）；
+    //   token 模式 —— 有非 0 的 token/耗时：「缓存+输入+输出」堆叠柱 + **一根线**，画哪根同样看数据：
+    //     会话里只要有任意一轮拿得到窗口容量（e.ctx），线就是**上下文占用率**（ctxUsed ÷ 窗口，
+    //     0–100 绝对刻度、顶格＝满窗）—— 柱高读的是「这轮比别的轮猛多少」，读不出「离阈值还有多远」，
+    //     两者各有尺；一根都没有（kimi / gemini / workbuddy 这类缺分母的）退回画**耗时折线**（按本会话峰值归一），
+    //     占用只留在 tooltip 里。耗时退到 tooltip 不是删信息：轮头那列一直有它。
+    //   压缩红点 —— 两种模式同一画法：谁落了 compacts 就点谁（不再 qoder 专属），高度落在该轮占用率上；
+    //     拿不到分母时落基线并画成空心（bare），只回答「这轮压过」，不带占比含义。
     //   全 0（cursor 这类源头就没有用量，连时间戳都没有）—— null，整块不渲染。
     // 柱高按本图内最大值归一；耗时线为 0 的会话（拿不到耗时）不画线，别贴一条假直线在底部。
     const sessChartOpen = ref(true);
@@ -732,24 +738,32 @@ const app = createApp({
       const N = es.length;
       const x = i => ((i + 0.5) / N * 100).toFixed(3);   // 列中心，与 flex 等分列严格对齐（见 .sv-chart 注释）
       const tickEvery = Math.max(1, Math.ceil(N / 12));
+      // 该轮的上下文占用率（0–1）；null = 没有分母，只能画占用、画不出百分比（与卡片同一口径）
+      const ratio = qoder
+        ? e => (e.ctxRatio > 0 ? Math.min(1, e.ctxRatio) : null)
+        : e => (e.ctx > 0 ? Math.min(1, ctxUsed(e) / e.ctx) : null);
+      const compTip = e => e.compacts ? '\n压缩 ×' + e.compacts + (e.compPre ? '（' + fmtN(e.compPre) + ' → ' + fmtN(e.compPost) + ' tok）' : '') : '';
+      const mark = (e, r) => e.compacts ? { y: r == null ? 0 : r * 100, bare: r == null } : null;
+      const hasMark = es.some(e => e.compacts);
       if (qoder) {
         const maxCr = Math.max(1e-9, ...es.map(e => e.credits || 0));
         const rows = es.map((e, i) => {
-          const cr = e.credits || 0, ratio = Math.min(1, e.ctxRatio || 0);
+          const cr = e.credits || 0, r = ratio(e);
           return {
             id: e.id,
             stack: cr > 0 ? [{ h: Math.max(1.5, cr / maxCr * 100), c: 'var(--s-out)' }] : [],
-            mark: e.compacts ? { y: ratio * 100, tip: '' } : null,
+            mark: mark(e, r),
             tip: '#' + (i + 1) + '　' + fmtTime(e.time) + '\n积分 ' + fmtCredits(cr) + '　上下文占比 ' + fmtPct(e.ctxRatio)
-              + (e.compacts ? '\n压缩 ×' + e.compacts + (e.compPre ? '（' + fmtN(e.compPre) + ' → ' + fmtN(e.compPost) + ' tok）' : '') : '')
-              + (e.dur ? '\n耗时 ' + fmtDur(e.dur) : ''),
+              + compTip(e) + (e.dur ? '\n耗时 ' + fmtDur(e.dur) : ''),
           };
         });
         const linePts = es.map((e, i) => x(i) + ',' + (100 - Math.min(100, (e.ctxRatio || 0) * 100)).toFixed(2)).join(' ');
-        return { mode: 'qoder', rows, linePts, lineColor: 'var(--s-in)', tickEvery };
+        return { mode: 'qoder', rows, segs: [linePts], lineColor: 'var(--s-in)', hasMark, tickEvery };
       }
       const maxTok = Math.max(1, ...es.map(e => (e.tin || 0) + (e.tout || 0) + (e.tcache || 0)));
       const maxDur = Math.max(0, ...es.map(e => e.dur || 0));
+      const win = es.some(e => e.ctx > 0);            // 有任何一轮带窗口容量，才谈得上「÷ 窗口」这条线
+      const winMax = Math.max(0, ...es.map(e => e.ctx || 0));
       const rows = es.map((e, i) => {
         const tot = (e.tin || 0) + (e.tout || 0) + (e.tcache || 0);
         const p = v => v > 0 ? Math.max(1.5, v / maxTok * 100) : 0;
@@ -759,14 +773,31 @@ const app = createApp({
         if (e.tout) stack.push({ h: p(e.tout), c: 'var(--s-out)' });
         const cu = ctxUsed(e);
         return {
-          id: e.id, stack, mark: null,
+          id: e.id, stack, mark: mark(e, ratio(e)),
           tip: '#' + (i + 1) + '　' + fmtTime(e.time) + '\n输入 ' + fmtN(e.tin) + ' · 输出 ' + fmtN(e.tout) + ' · 缓存 ' + fmtN(e.tcache) + '（合计 ' + fmtN(tot) + '）'
-            + '\n耗时 ' + fmtDur(e.dur)
+            + '\n耗时 ' + fmtDur(e.dur) + compTip(e)
             + (cu ? '\n上下文占用 ' + fmtN(cu) + (e.ctx ? ' / ' + fmtN(e.ctx) + '（' + ctxPct(e) + '%）' : '') : ''),
         };
       });
-      const linePts = maxDur > 0 ? es.map((e, i) => x(i) + ',' + (100 - (e.dur || 0) / maxDur * 100).toFixed(2)).join(' ') : '';
-      return { mode: 'token', rows, linePts, lineColor: 'var(--green)', tickEvery };
+      // 占用率线**按连续有分母的轮分段**：断点处宁可断开，也不把线连到一个根本没有窗口的轮上。
+      // 单点不成线（一根孤零零的点是画不出「趋势」的），所以长度 < 2 的段直接丢。
+      let segs = [];
+      if (win) {
+        let run = [];
+        for (let i = 0; i <= N; i++) {
+          const r = i < N ? ratio(es[i]) : null;
+          if (r == null) { if (run.length > 1) segs.push(run.join(' ')); run = []; continue; }
+          run.push(x(i) + ',' + (100 - r * 100).toFixed(2));
+        }
+      } else if (maxDur > 0) {
+        segs = [es.map((e, i) => x(i) + ',' + (100 - (e.dur || 0) / maxDur * 100).toFixed(2)).join(' ')];
+      }
+      const note = win && segs.length
+        ? '绿线＝上下文占用率（该轮结束时占用 ÷ 窗口 ' + fmtN(winMax) + '，顶格＝满窗）'
+          + (es.some(e => e.ctxTbl) ? '；这个窗口值来自「上下文窗口」查表，不是日志给的，表里填错曲线就跟着错' : '')
+          + '；柱子按本会话最大那轮归一，与线不是同一把尺'
+        : '';
+      return { mode: 'token', rows, segs, lineColor: 'var(--green)', hasMark, tickEvery, lineKind: win ? 'ctx' : 'dur', note };
     });
     // 点柱子 = 定位并展开那一轮（与概览条 sessOvClick 同一语义：已展开就只滚动，不折回去）
     function sessChartGo(id) { sessToggleTurn(id, true); }
@@ -1565,15 +1596,81 @@ const app = createApp({
       runSearch(pendingSearch.q);
     }
 
-    // 导出当前筛选结果为 JSON（P2-4）
-    function exportJSON() {
-      const rows = filtered.value.slice(0, 5000);
-      const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'agent-acta-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.json';
-      a.click();
-      URL.revokeObjectURL(a.href);
+    // R11 导出增强：三件事 —— ① 多格式（JSON / CSV / Excel）；② CSV/Excel 带上导出时的筛选条件，
+    // 能自证「按什么条件导出」（验收）③ 单条详情导出（含完整未截断内容）。不再硬截断 5000 条，
+    // 全量导出当前筛选集（filtered），JSON/CSV/Excel 一致。序列化与下载在 shared.js（零依赖纯函数）。
+    function exportFilename(ext) {
+      return 'agent-acta-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.' + ext;
+    }
+    // 「按什么条件导出」的完整说明：时间 / agent / 项目 / 状态 / 关键字 / 只看异常 / 条·页。
+    // 服务于导出附注（表头、说明行与 JSON 的 meta）。字段名与筛选含义照实写，不自欺。
+    function exportFilterText() {
+      const parts = [];
+      if (fDates.value) parts.push('时间: ' + fDates.value.join(' ~ '));
+      else parts.push('时间: 全部');
+      if (fAgent.value) parts.push('agent: ' + fAgent.value);
+      else if (fAgents.value.length) parts.push('agent: ' + fAgents.value.join(', '));
+      else parts.push('agent: 全部');
+      const projLab = fProject.value ? fProject.value : (fProjects.value.length ? fProjects.value.join(', ') : '全部');
+      parts.push('项目: ' + projLab);
+      parts.push('状态: ' + (fStatus.value || '全部'));
+      parts.push('关键字: ' + (fSearch.value || '（无）'));
+      if (alertOnly.value) parts.push('只看异常: 是');
+      parts.push('显示档位: ' + fLimit.value + ' 条/页');
+      return parts;
+    }
+    // 单条导出行的公共字段（卡片条目上全都有）。CSV 列即这些标量值。
+    const EXPORT_FIELDS = ['time', 'agent', 'project', 'session', 'status', 'preview', 'models', 'dur', 'tin', 'tout', 'tcache', 'total', 'calls', 'tools', 'nollm'];
+    function exportRows() {
+      return filtered.value.map(e => ({
+        time: fmtTime(e.time), agent: e.agent == null ? '' : e.agent, project: e.project == null ? '' : e.project,
+        session: e.session == null ? '' : e.session, status: e.status == null ? '' : e.status,
+        preview: e.preview == null ? '' : e.preview, models: modelText(e.models),
+        dur: e.dur == null ? '' : e.dur, tin: e.tin || 0, tout: e.tout || 0, tcache: e.tcache || 0, total: e.total || 0,
+        calls: e.calls == null ? '' : e.calls, tools: e.tools == null ? '' : e.tools, nollm: e.nollm ? '是' : '',
+      }));
+    }
+    function exportData(format) {
+      const rows = exportRows();
+      const note = exportFilterText();
+      const f = String(format || 'json').toLowerCase();
+      if (f === 'csv') {
+        const lines = [['筛选条件: ' + note.join('；')], ['# 共 ' + rows.length + ' 条'],
+          EXPORT_FIELDS];
+        for (const r of rows) lines.push(EXPORT_FIELDS.map(k => r[k]));
+        downloadBlob(new Blob([buildCSV(lines)], { type: 'text/csv;charset=utf-8' }), exportFilename('csv'));
+      } else if (f === 'xls' || f === 'excel') {
+        const header = EXPORT_FIELDS;
+        const xls = buildExcelXLSText('agent-acta', note, header, rows);
+        downloadBlob(new Blob([xls], { type: 'application/vnd.ms-excel;charset=utf-8' }), exportFilename('xls'));
+      } else {
+        const payload = { meta: { exportedAt: new Date().toISOString(), count: rows.length, filters: note }, entries: rows };
+        downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), exportFilename('json'));
+      }
+    }
+    // 保持 exportJSON 名（历史事件仍叫 export-json），转发到 JSON 分支；缺省参数按 json。
+    function exportJSON(format) { exportData(format || 'json'); }
+
+    // R11 导出单条详情：拉取 /api/entry 的**完整**版（full=1，未截断），连同条目元信息一起导出为 JSON。
+    // 详情里工具入参/返回/逐次输出都是完整内容（服务端 full=1 就是为此存在的）。异步拉取，失败给提示。
+    async function exportEntryDetail(id) {
+      const e = id == null ? null : all.value.find(x => String(x.id) === String(id));
+      if (!e) { ElementPlus.ElMessage.warning('无法导出：找不到该条目'); return; }
+      try {
+        const d = await getJSON('/api/entry?id=' + encodeURIComponent(e.id) + '&full=1');
+        const payload = {
+          meta: {
+            exportedAt: new Date().toISOString(),
+            id: e.id, agent: e.agent, project: e.project, session: e.session,
+            time: fmtTime(e.time), status: e.status, durationMs: e.dur, models: modelText(e.models),
+            totalTokens: e.total || 0, note: '单条完整详情导出（full=1，内容未截断）',
+          },
+          entry: d,
+        };
+        downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), exportFilename('entry-' + String(e.id).replace(/[^A-Za-z0-9_\-.]/g, '_').slice(0, 40) + '.json'));
+      } catch (err) {
+        ElementPlus.ElMessage.error('详情导出失败：' + (err && err.message ? err.message : String(err)));
+      }
     }
 
     // ----- 用量统计（C2；R25 批 1 起模板与统计逻辑全在 page/dialog-stats.js）-----
@@ -1671,7 +1768,7 @@ const app = createApp({
       fmtN, fmtDur, fmtTime, agentLetter, ctxUsed, ctxPct, detailOf, titleOf, modelText, toolList,
       isQoder, fmtCredits, fmtPct,
       agentColor, agentIcon, iconOf, pathTip, isDisabled, isMissing, isIconOnly, isLive,
-      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, onAgentAdded, removeAgentUI, toggleAgentUI, exportJSON,
+      loadSnapshot, refresh, toggle, loadFull, reloadDetail, openAdd, onAgentAdded, removeAgentUI, toggleAgentUI, exportJSON, exportData, exportEntryDetail,
       diagVisible,
       ctxwVisible, refreshCtxUnfilled, ctxUnfilled,
       // R6 会话视图（view='sess'）：状态、派生量、以及那几个动作都要在这里露出去

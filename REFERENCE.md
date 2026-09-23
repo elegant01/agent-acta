@@ -167,6 +167,15 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     别的 agent 打开会看到一条说明，轮次退回「LLM 调用明细 + 工具调用」两块渲染、时间列显示 `—`，
     **不假装有时间轴**。界面据 `/api/sessions` 的 `hasTimeline` 判断，页面**不硬编码 agent 名单**。
   - 失败/被中断的调用（没有 `stream[]`）画成**细占位条 + `?`**，不编造时长。
+  - **逐轮用量图里那根线是两态的**（2026-09-23）：会话里只要有任意一轮拿得到窗口容量（`e.ctx`），线就是**上下文占用率**
+    （该轮结束时的占用 ÷ 窗口，0–100 绝对刻度、**顶格＝满窗**）；一根分母都没有（kimi / gemini / workbuddy / zcode 这类）
+    才退回**耗时折线**（按本会话峰值归一）。占用率线**按连续有分母的轮分段**，缺分母的那轮断开、不连线，
+    不足两个点的一段不画。柱子始终按本会话最大那轮归一，所以图下那行小字会同时说明「柱与线不是同一把尺」；
+    分母来自「上下文窗口」查表的（`/api/session` 的 `ctxTbl`，即 claude / kimi）还会写明「表里填错曲线就跟着错」。
+  - **压缩红点**落在该轮占用率的高度上，拿不到分母时改画**基线空心点**（只说「这轮压过」，高度不带含义）。
+    画法对所有 agent 生效，但字段目前**只有 qoder 一家真的落**（`compacts/compPre/compPost` 认的是
+    `system/compact_boundary` 那行，claude 转录没有它，见 I7 在 `agent-log-ideas.md` 的落地实况）——
+    将来哪个解析器开始落，点上就自动有，不需要再改页面。
   - 卡片页脚的 session 链接仍然打开原来的会话时间线弹层（那是「一轮一行」的旧视图，两者并存）。
 - **历史归档**（侧栏第 4 项，R28）：浏览 `~/.agent-acta/archive/` 里被冻结的历史条目。
   左侧是 agent → 日期文件的树（带条数与最近归档日），每个 agent 前的箭头单独管**折叠/展开**
@@ -347,7 +356,12 @@ GET  /api/session?key=&agent=&project=
                            · `to` = **最后一轮的起点**（= max(轮.time)），不是会话结束时间 ——
                              所以 `to - from` ≠ `dur`（dur 是各轮耗时之和）；
                            · entries 按时间**正序**，元素 {id,time,dur,status,preview,agent,project,
-                             tin,tout,tcache,models,calls,tools}，**没有轮号字段**，轮号用下标。
+                             tin,tout,tcache,total,models,calls,tools}，**没有轮号字段**，轮号用下标。
+                             另有一批**按需透传**的键（没有就是 undefined、序列化时直接掉，别当必然存在）：
+                             `ctx`（窗口容量）/ `ctxUsed`（该轮结束时的占用）/ `ctxTbl`（这个 `ctx` 来自
+                             「上下文窗口」查表而非日志，逐轮现算自 `srcs.kind`，不落盘）/ `compacts` +
+                             `compPre` + `compPost`（压缩，目前只有 qoder 落）/ `credits` + `ctxRatio`（同样 qoder 专属，
+                             页面据此决定逐轮用量图画积分还是画 token）。
                            agent / project 是**可选**收窄参数：都不传 = 只按 session 匹配（老行为，
                            页面的会话时间线弹层走的就是它）；传了才能精确命中重名的 session。
                            ⚠️ session 值跨 agent、跨 project 都**不保证唯一**（claude/buddy 用文件名、
