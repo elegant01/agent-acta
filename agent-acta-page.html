@@ -1600,7 +1600,11 @@ const app = createApp({
     // 能自证「按什么条件导出」（验收）③ 单条详情导出（含完整未截断内容）。不再硬截断 5000 条，
     // 全量导出当前筛选集（filtered），JSON/CSV/Excel 一致。序列化与下载在 shared.js（零依赖纯函数）。
     function exportFilename(ext) {
-      return 'agent-acta-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '') + '.' + ext;
+      // 用**本地时间**：文件名要和筛选区间（本地自然日）、卡面上的时间对得上；toISOString 落的是 UTC，
+      // 东八区会出现「9 点导出的文件叫 01 点」。
+      const d = new Date(), p = n => String(n).padStart(2, '0');
+      return 'agent-acta-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+        + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.' + ext;
     }
     // 「按什么条件导出」的完整说明：时间 / agent / 项目 / 状态 / 关键字 / 只看异常 / 条·页。
     // 服务于导出附注（表头、说明行与 JSON 的 meta）。字段名与筛选含义照实写，不自欺。
