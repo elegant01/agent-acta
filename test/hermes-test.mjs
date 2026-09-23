@@ -15,8 +15,9 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
-const SRC = process.argv[2] || new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, '');
+const SRC = process.argv[2] || fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const PORT = 14658;
 const HOME = path.join(os.tmpdir(), 'hermes-home-' + Date.now());
 const DATA = path.join(HOME, '.agent-acta');

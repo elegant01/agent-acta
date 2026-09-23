@@ -24,6 +24,13 @@ AACTA.LogCard = {
             <span v-if="e.nollm" class="mini-tag" style="color:var(--placeholder)">非 LLM</span>
           </div>
           <div class="sub-line">{{ e.preview || '(无文本预览)' }}</div>
+          <!-- R33 全文搜索的命中片段（只在搜索态、且这一条确实命中正文时有）。为什么不能省：
+               preview 是**用户输入**的前 300 字，而全文搜索多半命中的是 AI 回复或工具返回 ——
+               片段不摆出来的话，用户看着卡片上那段毫不相干的预览会以为「这条为什么算命中」。
+               三段分开渲染而不是拼 HTML：服务端只回原文，转义交给 Vue 的 {{ }}，谁也不碰 innerHTML。 -->
+          <div v-if="e._snip" class="snip-line">
+            <span v-if="e._snip.pre">…{{ e._snip.pre }}</span><mark>{{ e._snip.hit }}</mark><span v-if="e._snip.post">{{ e._snip.post }}…</span>
+          </div>
         </div>
         <div class="tags-right">
           <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>

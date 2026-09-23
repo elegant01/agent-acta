@@ -27,8 +27,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(ROOT, "..", "agent-acta-server.mjs");
 const PORT = 14589;
 

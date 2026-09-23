@@ -20,8 +20,9 @@
 //   · 除 shared.js 外，page/*.js 都是组件文件（真有第三种文件时改这里并写明理由）
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const PAGE = path.join(ROOT, 'agent-acta-page.html');
 const SERVER = path.join(ROOT, 'agent-acta-server.mjs');

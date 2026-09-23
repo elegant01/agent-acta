@@ -36,7 +36,15 @@ const isDayName = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
 // 不挡就会把文件写到归档目录之外去）。只允许字母数字与 . _ - ，其余一律换成 _。
 const safeAgent = n => String(n || '').replace(/[^A-Za-z0-9._-]/g, '_');
 
-function ensureDir(p) { try { fs.mkdirSync(p, { recursive: true }); } catch {} }
+// POSIX 权限（R34）：归档文件里是**完整对话快照**，多用户机器上不该默认可读，所以新建的按私有建
+//（目录 0700 / 文件 0600，win32 上 mode 无副作用 —— 那边的 chmod 只管只读位）。
+// **只在新文件上生效，不 chmod 已有文件**：归档目录是用户可见的数据，有人可能故意放在共享位置
+// 让同事读（或在网络上备份），悄悄把老文件改成 0600 会砸掉那种用法。老文件要收紧就显式来：
+//   chmod -R go-rwx ~/.agent-acta
+// 与 search.mjs 的 saveSearch 是同一套做法，各写一遍是有意的（archive 不 import search，反之亦然）。
+const POSIX = process.platform !== 'win32';
+const NEW_FILE_MODE = POSIX ? { mode: 0o600 } : undefined;
+function ensureDir(p) { try { fs.mkdirSync(p, POSIX ? { recursive: true, mode: 0o700 } : { recursive: true }); } catch {} }
 
 function readDay(agent, day) {
   const fp = dayFile(agent, day);
@@ -55,7 +63,7 @@ function writeDay(agent, day, map) {
   const fp = dayFile(agent, day);
   const lines = [...map.values()].sort((a, b) => (a.time || 0) - (b.time || 0)).map(o => JSON.stringify(o));
   const body = lines.length ? lines.join('\n') + '\n' : '';
-  fs.writeFileSync(fp + '.tmp', body);
+  fs.writeFileSync(fp + '.tmp', body, NEW_FILE_MODE);
   fs.renameSync(fp + '.tmp', fp);
   return { count: lines.length, bytes: Buffer.byteLength(body) };
 }
@@ -73,7 +81,7 @@ function saveManifest(m) {
   ensureDir(archiveRoot());
   m.updatedAt = Date.now();
   const fp = MANIFEST();
-  try { fs.writeFileSync(fp + '.tmp', JSON.stringify(m)); fs.renameSync(fp + '.tmp', fp); } catch {}
+  try { fs.writeFileSync(fp + '.tmp', JSON.stringify(m), NEW_FILE_MODE); fs.renameSync(fp + '.tmp', fp); } catch {}
 }
 // 按磁盘实况校正 manifest：文件没了就划掉，manifest 里没有但盘上有的（手工拷进来的）补一条
 // count:-1（条数未知，页面显示为「?」，不假装是 0）。
@@ -198,6 +206,11 @@ function detailOf(id) {
   let d = null;
   try { d = DEPS.entryContent(id, false); } catch { d = null; }
   if (!d) return null;
+  // ⚠ 主文件的 entryContent 读不到源文件时**不返回 null**，而是吞掉异常回一句占位串
+  //（catch 里硬编码的 '[内容读取失败: …]'）。不认出来的话，归档会把这条占位串当成用户的真实输入
+  // 冻进文件 —— 而归档恰恰是「以后再也补不回来」的那一份：源文件当时读不到，留下来的却是句误导人的话。
+  // 当「归档时未取到详情」处理（走已有的 noDetail 口径），与上面那句「取不到不是错误」保持一致。
+  if (typeof d.user === 'string' && d.user.startsWith('[内容读取失败')) return null;
   const more = {};
   const cut = (arr, key) => {
     if (!Array.isArray(arr)) return [];

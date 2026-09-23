@@ -9,7 +9,8 @@
 //    它起的 Edge 会把标签页注册进 Alt+Tab，进程被强杀时没机会注销，就在 Alt+Tab 里留下
 //    点不动、也关不掉的「Agent 请求日志」死条目。要验页面请用 chrome-devtools MCP 量 DOM。
 //    这里只留时间线：它是「值不值得看、该看哪一段」的依据，跟浏览器无关。
-//  - **隔离**：新建临时 USERPROFILE + junction（mklink /J）指向真实 agent 目录，服务只读日志，
+//  - **隔离**：新建临时 HOME/USERPROFILE + 目录链接指向真实 agent 目录（win32 走 junction、
+//    POSIX 走 symlink，都不需要特权 —— 见 test/lib/iso.mjs），服务只读日志，
 //    索引/配置全落在隔离目录里，**真实索引一个字节不动**（跑完自动删）。
 //  - **只换 USERPROFILE 不够**：codearts 等是按 `process.env.APPDATA` / `LOCALAPPDATA` 找目录的，
 //    不一起换掉「隔离实例」照样读得到真实数据（踩过，见 agent-log-next-steps.md §2 第 11 条）。
@@ -19,9 +20,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { linkDir } from './lib/iso.mjs';
 
-const SRC = new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, '');
+const SRC = fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const PORT = 14652;
 const SLOW = process.argv.includes('--slow');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -66,8 +69,8 @@ for (const rel of LINKS) {
   if (!fs.existsSync(src)) continue;
   const dst = path.join(home, '.' + rel);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
-  const r = spawnSync('cmd', ['/c', 'mklink', '/J', dst, src], { encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) console.warn('junction 失败 ' + rel + '：' + (r.stderr || '').trim());
+  const r = linkDir(src, dst);
+  if (!r.ok) console.warn('链接失败 ' + rel + '：' + r.error);
 }
 
 // 注意：只换 USERPROFILE 不够 —— 服务里 codearts 等是按 process.env.APPDATA / LOCALAPPDATA 找目录的，

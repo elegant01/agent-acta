@@ -146,27 +146,67 @@ AACTA.DialogStats = {
           </div>
         </template>
         <template v-else>
+          <div class="ana-tabs">
+            <span class="st-tab" :class="{on: ana.sub==='lat'}" @click="ana.sub='lat'">最慢轮</span>
+            <span class="st-tab" :class="{on: ana.sub==='tools'}" @click="ana.sub='tools'">工具调用</span>
+            <span class="st-tab" :class="{on: ana.sub==='cache'}" @click="ana.sub='cache'">缓存命中率</span>
+          </div>
           <div class="st-note">
             耗时 = 各轮「首条记录 → 末条记录」的时间差（含挂机/隔夜，p95 会被少数超长轮拉高）。
             <span class="ana-refresh" @click="loadAnalyze">刷新</span>
           </div>
           <div v-loading="ana.loading" class="ana-body">
             <template v-if="ana.data">
-              <div class="sess-sum">
-                <span>共 <b>{{ ana.data.count }}</b> 轮</span>
-                <span>p50 <b>{{ fmtDur(ana.data.p50) }}</b></span>
-                <span>p95 <b>{{ fmtDur(ana.data.p95) }}</b></span>
-                <span>最长 <b>{{ fmtDur(ana.data.maxDur) }}</b></span>
-              </div>
-              <div class="ana-list">
-                <div v-for="(s, i) in ana.data.slowest" :key="s.id" class="ana-row" :title="'点击在列表中定位该条目'" @click="gotoEntry(s.id)">
-                  <span class="sn">#{{ i + 1 }}</span>
-                  <span class="ana-dur">{{ fmtDur(s.dur) }}</span>
-                  <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
-                  <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
-                  <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }}</span>
+              <!-- 最慢轮：p50/p95 + 最慢 TopN -->
+              <template v-if="ana.sub==='lat'">
+                <div class="sess-sum">
+                  <span>共 <b>{{ ana.data.count }}</b> 轮</span>
+                  <span>p50 <b>{{ fmtDur(ana.data.p50) }}</b></span>
+                  <span>p95 <b>{{ fmtDur(ana.data.p95) }}</b></span>
+                  <span>最长 <b>{{ fmtDur(ana.data.maxDur) }}</b></span>
                 </div>
-              </div>
+                <div class="ana-list">
+                  <div v-for="(s, i) in ana.data.slowest" :key="s.id" class="ana-row" :title="'点击在列表中定位该条目'" @click="gotoEntry(s.id)">
+                    <span class="sn">#{{ i + 1 }}</span>
+                    <span class="ana-dur">{{ fmtDur(s.dur) }}</span>
+                    <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
+                    <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
+                    <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }}</span>
+                  </div>
+                </div>
+              </template>
+              <!-- 工具调用排行：轮内工具调用次数 TopN（同一套下钻） -->
+              <template v-else-if="ana.sub==='tools'">
+                <div class="sess-sum">
+                  <span>共 <b>{{ ana.data.count }}</b> 轮</span>
+                  <span>有工具调用的轮 <b>{{ ana.data.byTools.length }}</b> 轮（取 Top {{ ana.data.byTools.length }}）</span>
+                </div>
+                <div class="ana-list">
+                  <div v-for="(s, i) in ana.data.byTools" :key="s.id" class="ana-row" :title="'本轮 ' + s.tools + ' 次工具调用 · 点击在列表中定位该条目'" @click="gotoEntry(s.id)">
+                    <span class="sn">#{{ i + 1 }}</span>
+                    <span class="ana-dur">{{ s.tools }}×</span>
+                    <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
+                    <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
+                    <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }}</span>
+                  </div>
+                </div>
+              </template>
+              <!-- 缓存命中率排行：命中率最高的 TopN（命中率 = 缓存 / 合计） -->
+              <template v-else>
+                <div class="sess-sum">
+                  <span>共 <b>{{ ana.data.count }}</b> 轮</span>
+                  <span>有 token 记录的轮 <b>{{ ana.data.byCacheRate.length }}</b> 轮（取命中率 Top {{ ana.data.byCacheRate.length }}）</span>
+                </div>
+                <div class="ana-list">
+                  <div v-for="(s, i) in ana.data.byCacheRate" :key="s.id" class="ana-row" :title="'缓存命中率 ' + (s.rate*100).toFixed(1) + '% · 点击在列表中定位该条目'" @click="gotoEntry(s.id)">
+                    <span class="sn">#{{ i + 1 }}</span>
+                    <span class="ana-pct" :style="cachePctColor(s.rate)">{{ fmtPct(s.rate) }}</span>
+                    <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
+                    <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
+                    <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }} · 缓存 {{ fmtN(s.tcache) }}</span>
+                  </div>
+                </div>
+              </template>
             </template>
             <div v-else-if="!ana.loading" class="empty">暂无数据</div>
           </div>
@@ -410,7 +450,9 @@ AACTA.DialogStats = {
 
     // ---- R8 排行分析（时延维度：最慢轮 TopN + p50/p95，不与用量统计的 token 排行重叠）----
     // 打开「时延分析」tab 时按当前筛选拉 /api/analyze（不随统计打开自动请求）。
-    const ana = Vue.reactive({ loading: false, data: null });
+    // R8 剩余：分析区再做两个条目级排行子 tab —— 工具调用次数 TopN / 缓存命中率 TopN，
+    // 三者共用同一份 ana.data（一次拉回），点行都走 gotoEntry 下钻回主列表原条目。
+    const ana = Vue.reactive({ loading: false, data: null, sub: 'lat' });   // sub: lat|tools|cache
     async function loadAnalyze() {
       ana.loading = true;
       try {
@@ -422,6 +464,11 @@ AACTA.DialogStats = {
       } catch { ana.data = null; }
       finally { ana.loading = false; }
     }
+    // 缓存命中率条目的颜色：命中率越高越偏绿（var(--s-cache) 系），0~100% 线性映射到 —> 用不透明度表达强弱
+    function cachePctColor(rate) {
+      const p = Math.max(0, Math.min(1, rate || 0));
+      return { background: 'var(--s-cache)', opacity: Math.max(0.25, 0.25 + 0.75 * p) };
+    }
 
     // 打开时按递进来的 req 拉一次；开着的时候 agent/筛选变了会再递一份（n 变），也走这儿。
     // visible 关掉时源值归 0 —— 不会误触发。
@@ -432,8 +479,8 @@ AACTA.DialogStats = {
     return {
       stats, hoverDay, ST_GAP, statsRange, statsTiles, statsBars, statsTickEvery, statsReadout,
       statsViewTotals, statsTableRows, statsModels, isHeavyDay, statsHeavyNote,
-      statsDisabledDate, statsShortcuts, ana, loadAnalyze, onAgentChange, gotoEntry, reload,
-      fmtN, fmtDur, fmtDurBig, fmtTime,
+      statsDisabledDate, statsShortcuts, ana, loadAnalyze, cachePctColor, onAgentChange, gotoEntry, reload,
+      fmtN, fmtDur, fmtDurBig, fmtTime, fmtPct,
     };
   }
 };

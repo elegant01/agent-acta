@@ -30,6 +30,11 @@
 //                                只停未来、不删已冻的）/ maxDays / maxMB（限量保留，只删整天文件）；
 //                                skip 也能在页面「历史归档」里逐个 agent 开关（POST /api/archive/skip）
 //      加 --list 打印归档清单，加 --dry 只报要写什么、不落盘
+//   agentacta --search-reindex   手动把全文搜索索引（~/.agent-acta/search/）重建一遍：
+//                                把每条轮次的正文（用户输入 / AI 回复 / 工具入参返回）抽出来存成
+//                                可检索的索引，供页面搜索框**回车**时的全库检索用。
+//                                日常不用跑——常驻服务启动 60 秒后自己建首轮，之后每 10 分钟一轮增量。
+//                                服务在跑时**拒绝执行**（索引只有它一个写者）：先 --stop 或加 --dry 看统计
 //   agentacta-mcp                以 MCP server 的身份跑（stdio，给 Claude/Cursor/Qoder 这类客户端当工具用）：
 //                                六个只读工具 overview / search_entries / get_entry / list_sessions /
 //                                usage_stats / slowest_turns。独立进程**直读**日志与索引，不连 14570、
@@ -50,6 +55,9 @@ import { createRequire } from 'node:module';
 
 // ---------------- 归档（历史条目冻结，见 archive.mjs 开头的三条硬设计） ----------------
 import { initArchive, archiveRun, archiveIndex, archiveEntries, archiveEntry, pruneArchive, archiveRoot, fmtBytes } from './archive.mjs';
+
+// ---------------- 全文搜索索引（R33 / 候选池 I10，见 search.mjs 开头的四条硬设计） ----------------
+import { initSearch, loadSearch, searchRun, searchEntries, searchStatus, searchRoot, foreignPath } from './search.mjs';
 
 // ---------------- 解析器（parsers/，2026-09-17 从本文件拆出，纯搬家零逻辑改动） ----------------
 import { files, entries, srcs, pidCwd, dirty, removedIds, agentNotices, kindDirty, sorted,
@@ -99,6 +107,7 @@ const STATUS = ARGV.includes('--status');                // 纯查询：服务/�
 const DOCTOR = ARGV.includes('--doctor');                // 纯查询：一次体检（见 runDoctor）
 const ARCHIVE = ARGV.includes('--archive');              // 手动归档一次（--list 打印清单；服务内另有每日自动归档）
 const ARCHIVE_LIST = ARGV.includes('--list');            // 只配 --archive 用：打印归档清单，不做归档
+const SEARCH_REINDEX = ARGV.includes('--search-reindex'); // 手动重建全文索引（R33；服务内另有后台增量轮）
 const HELP = ARGV.includes('--help') || ARGV.includes('-h');
 
 // ---------------- 只读库模式（R31：给同目录的 mcp-server.mjs import 用） ----------------
@@ -129,7 +138,7 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 // 校验必须早于任何副作用（建数据目录 / 抢端口 / 写 hook），所以放在这里而不是 dispatch 里。
 // 退出码用 2：跟「跑起来了但失败」（1）分开，脚本好分辨是参数写错了还是执行错了。
 const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--status', '--doctor', '--install-hooks', '--uninstall-hooks',
-  '--dry', '--agent', '--client', '--version', '--help', '-v', '-h', '--archive', '--list'];
+  '--dry', '--agent', '--client', '--version', '--help', '-v', '-h', '--archive', '--list', '--search-reindex'];
 const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不算「未知参数」，别误报
 if (!LIB) {
   // 只读库模式下整段跳过：这时 ARGV 是**入口脚本**（mcp-server.mjs）的参数，服务这套 CLI 校验管不着它。
@@ -223,6 +232,21 @@ const IDLE_CHOICES = [0, 1800000, 7200000, 21600000]; // 关 / 30min / 2h / 6h
 // AGENT_LOG_IDLE_MS：临时覆盖（不落盘、不受白名单限制），调试用——不然验一次要等半小时
 const IDLE_ENV = Number(process.env.AGENT_LOG_IDLE_MS || 0) > 0 ? Number(process.env.AGENT_LOG_IDLE_MS) : 0;
 let idleExitMs = 0;
+
+// ---------------- 异常巡检（R9） ----------------
+// 可配置规则，命中后由页面提醒并可一键筛出命中条目。规则与阈值按 scanMs / idleExitMs 同一套
+// 「顶层设置 + config 持久化」机制落盘（见 loadConfig / saveConfig）。
+//   tokens: 单轮 token（total = tin+tout+tcache）超过 val 即命中；
+//   durMs:  单轮耗时超过 val（毫秒）即命中；
+//   fail:   按 agent 统计最近 window 轮里失败（status != 'ok'）占比超过 val%（0-100）。
+// 默认全关：用户没配过就是「绝不打扰」，不凭空报一堆异常。
+// 命中集合 alertHits = Map(id -> {agent, rules:[key...], value})，随广播重算并推给前端。
+// alertHits 只记「当前在内存里的命中条目」；条目被 LRU 淘汰或删除后由重算自然清除。
+const ALERT_DEFAULT = { tokens: { on: false, val: 0 }, durMs: { on: false, val: 0 }, fail: { on: false, val: 0, window: 50 } };
+let alertRules = JSON.parse(JSON.stringify(ALERT_DEFAULT));
+const alertHits = new Map();          // id -> {agent, rules:[...]，value}
+let alertDirty = true;                // 有新日志/改规则后置脏，下次广播前重算
+
 const MAX_ENTRIES = 20000;        // 内存条目上限（LRU 淘汰最旧）
 const EVICT_BATCH = 2000;         // 触发淘汰时一次降到上限 - EVICT_BATCH
 const KEEP_MIN_PER_AGENT = 200;   // 淘汰时每个 agent 至少保留的最近条数
@@ -254,6 +278,40 @@ const DEFAULT_AGENTS = {
 const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'minimax'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
+
+// ---------------- 自检结果（/api/selftest，R32 / I5）----------------
+// 只把 test/selftest.mjs 写下的那份结果**读出来**，服务端不 spawn 任何测试子进程：
+// 一轮默认清单要串行起停二十来个服务、跑几分钟，这种副作用不能挂在一个 HTTP 处理器上
+// （刷新一下页面就重跑一遍 = 谁都不敢刷新）。跑的动作留在终端里。
+// 版本章是这里唯一真正新增的判断：结果文件里盖着跑它那时的 build，与当前 build 不同就说明
+// 「这份绿不代表现在这版代码」——不提示的话，一页绿字比没有自检更危险。
+// 落点在数据目录而不是仓库的 test/：`npm pack` 的 files 不含 test/，常驻服务跑的是全局安装那一份
+// （见 README 的 --where），它仓库里根本没有 test/ 目录 —— 路径跟着代码走的话，页面永远只会报
+// 「还没跑过自检」。跟着 HOME 走才对：源码树里的 runner 和全局包的服务读的是同一个文件。
+function selftestReport() {
+  const fp = path.join(DATA_DIR, 'selftest.json');
+  const now = { version: VERSION, build: BUILD, pageBuild: pageBuild(), parserRev: PARSER_REV };
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(fp, 'utf8')); } catch (e) {
+    return { ok: false, file: fp, server: now, error: e.code === 'ENOENT' ? '还没跑过自检' : '结果文件读不动：' + e.message, hint: 'node test/selftest.mjs' };
+  }
+  // 时刻读不出就退到文件修改时间：年龄这一栏宁可偏一点，也不能给出「一万年」或者 NaN。
+  let atMs = Date.parse(j.at);
+  if (!Number.isFinite(atMs)) { try { atMs = fs.statSync(fp).mtimeMs; } catch (e) { atMs = 0; } }
+  const ageMs = Math.max(0, Date.now() - atMs);
+  // 口径比对只看「有哪些 kind、各是什么值」，不看键的顺序：JSON.stringify 那种写法会把「对象换了键序」
+  // 判成「解析器变了」，而这一栏的作用是决定页面要不要警告，误报一次就少信一分。
+  const sameRev = (a, b) => {
+    const ka = Object.keys(a || {}), kb = Object.keys(b || {});
+    return ka.length === kb.length && ka.every(k => a[k] === b[k]);
+  };
+  return {
+    ok: true, file: fp, server: now, ageMs,
+    sameBuild: !!(j.self && j.self.build === BUILD),
+    sameParserRev: !!(j.self && sameRev(j.self.parserRev, PARSER_REV)),
+    ...j,
+  };
+}
 
 // 一个 agent 的**全部**日志根。配置模型原本只有 `sessions` 一个根，但 kimi 是反例：
 // kimi-code CLI 的 `~/.kimi-code` 与 Kimi 桌面版内嵌的 `runtime/kimi-code/home` 是两个
@@ -301,6 +359,85 @@ function loadArchiveCfg(j) {
   archiveCfg = { enabled: j.enabled !== false, maxDays: pos(j.maxDays), maxMB: pos(j.maxMB), skip };
 }
 
+// 异常巡检规则（R9）：坏值一律回落默认（同 scanMs 白名单思路 —— 阈值写成 "abc" / -1 不算数）。
+//   tokens: {val}  > 0 才算启用，单位 token；durMs: {val} > 0 才算启用，单位毫秒；
+//   fail:   {val} 取 1..100 的百分比，{window} 取 >=1 的轮数，val 越界即回落。
+function loadAlertRules(j) {
+  if (!j || typeof j !== 'object') return;
+  const clone = () => JSON.parse(JSON.stringify(ALERT_DEFAULT));
+  const next = clone();
+  const tr = j.tokens; if (tr && typeof tr === 'object') {
+    const v = Number(tr.val); if (Number.isFinite(v) && v > 0) next.tokens = { on: true, val: Math.round(v) };
+  }
+  const dr = j.durMs; if (dr && typeof dr === 'object') {
+    const v = Number(dr.val); if (Number.isFinite(v) && v > 0) next.durMs = { on: true, val: Math.round(v) };
+  }
+  const fr = j.fail; if (fr && typeof fr === 'object') {
+    const v = Number(fr.val); const w = Number(fr.window);
+    if (Number.isFinite(v) && v >= 1 && v <= 100) {
+      next.fail = { on: true, val: Math.round(v), window: Number.isFinite(w) && w >= 1 ? Math.round(w) : 50 };
+    }
+  }
+  alertRules = next;
+  alertDirty = true;
+}
+
+// 按当前规则重算命中条目。每次广播前调用（有新增日志或规则变化时），保证「新产生的异常条目
+// 无需人工翻找即可被提示」。遍历 entries 是 O(n * 规则数)，n 上限 20000、规则又是简单数值比较，
+// 只发生在 broadcast 附近，代价可接受。命中结果不落 index（纯内存派生，重扫后自然重算）。
+const ALERT_KEYS = ['tokens', 'durMs', 'fail'];
+function recomputeAlerts() {
+  alertHits.clear();
+  if (!(alertRules.tokens.on || alertRules.durMs.on || alertRules.fail.on)) { alertDirty = false; return; }
+  let list = sortedEntries();
+  // 失败率规则按 agent 分批：先算出每个 agent 的「最近 window 轮里失败占比」，再回填命中。
+  // 只在 fail 规则启用时才做这份分组计算；两个「单轮」规则直接在遍历里判，不分组。
+  const failAgents = new Map();   // agent -> {fail, total, threshold}
+  if (alertRules.fail.on) {
+    const perAgent = new Map();
+    for (const e of list) { if (!perAgent.has(e.agent)) perAgent.set(e.agent, []); perAgent.get(e.agent).push(e); }
+    const win = alertRules.fail.window;
+    for (const [agent, arr] of perAgent) {
+      // 窗口取「最近 window 轮」：list 已按时间降序，取前 window 条（不再翻更早的历史，
+      // 否则挂机/隔夜那半天会把正常窗口全部稀释成低失败率，规则就失灵了）。
+      const recent = arr.slice(0, win);
+      const failed = recent.filter(e => e.status !== 'ok').length;
+      failAgents.set(agent, {
+        fail: failed, total: recent.length,
+        threshold: alertRules.fail.val,
+        hits: failed / (recent.length || 1) * 100,
+      });
+    }
+  }
+  for (const e of list) {
+    const rules = [];
+    let value = null;
+    if (alertRules.tokens.on && (e.total || 0) > alertRules.tokens.val) { rules.push('tokens'); value = e.total; }
+    if (alertRules.durMs.on && (e.dur || 0) > alertRules.durMs.val) { rules.push('durMs'); value = e.dur; }
+    if (alertRules.fail.on && e.status !== 'ok') {
+      // 失败率规则命中的是「构成失败的那几轮」—— 只有当该 agent 的失败占比超阈值时，
+      // 这批失败轮才算异常；不超的话失败轮再多也是正常波动，不报。
+      const f = failAgents.get(e.agent);
+      if (f && f.hits >= f.threshold) { rules.push('fail'); value = value == null ? e.status : value; }
+    }
+    if (rules.length) alertHits.set(e.id, { agent: e.agent, rules, value });
+  }
+  alertDirty = false;
+}
+
+function alertSummary() {
+  const byAgent = new Map();
+  for (const h of alertHits.values()) {
+    if (!byAgent.has(h.agent)) byAgent.set(h.agent, { count: 0, rules: new Set() });
+    const o = byAgent.get(h.agent); o.count++; for (const r of h.rules) o.rules.add(r);
+  }
+  return {
+    rules: alertRules,
+    count: alertHits.size,
+    agents: [...byAgent].map(([agent, o]) => ({ agent, count: o.count, rules: [...o.rules] })),
+  };
+}
+
 // 页面上的 per-agent 归档开关（POST /api/archive/skip 的后端）：只认**已配置**的 agent 名 ——
 // 页面将来要是传了个拼错的名字进来，那种名字会永久躺在 config.json 里，以后排查看不出出处。
 // 语义与 config.archive.skip 完全一致：只停未来的归档，不删已冻好的文件。
@@ -312,6 +449,18 @@ function setArchiveSkip(agent, skip) {
   archiveCfg = { ...archiveCfg, skip: [...set].sort() };
   saveConfig();
   return { ok: true, skip: archiveCfg.skip };
+}
+
+// 保存异常巡检规则（R9 的后端）：整组替换，坏值回落默认，保存后立刻重算命中并广播。
+// 规则入口由 loadAlertRules 那套白名单守住 —— fetch 前先用它对 rules 做一次「归一化加载」，
+// 保证命中的值都是干净整数。
+function setAlertRules(rules) {
+  const canned = { tokens: rules && rules.tokens, durMs: rules && rules.durMs, fail: rules && rules.fail };
+  loadAlertRules(canned);       // 复用白名单校验 + 回落逻辑，把用户 payload 归一化成合法规则
+  saveConfig();
+  recomputeAlerts();
+  broadcast();                  // 规则变化本身就是 user intent（lastActivity 已含），推 alert 事件
+  return { ok: true, rules: alertRules, summary: alertSummary() };
 }
 
 function saveConfig() {
@@ -357,6 +506,8 @@ function saveConfig() {
     // 以后改默认值时也不会被旧配置压住。
     if (archiveCfg.enabled !== ARCHIVE_DEFAULT.enabled || archiveCfg.maxDays || archiveCfg.maxMB || archiveCfg.skip.length)
       cfg.archive = { ...archiveCfg };
+    // 异常巡检规则：与默认全关不同就落盘（同 ctxWindows 思路——用户没配过不让配置凭空多一行）
+    if (JSON.stringify(alertRules) !== JSON.stringify(ALERT_DEFAULT)) cfg.alert = { ...alertRules };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2));
   } catch (e) { console.error('[config] save failed', e.message); }
 }
@@ -496,6 +647,7 @@ function loadConfig() {
     // 扫描节奏：只接受白名单值，坏值回落到默认（0 = 不实时更新/暂停定时扫描）
     if (SCAN_CHOICES.includes(j.scanMs)) scanMs = j.scanMs;
     if (IDLE_CHOICES.includes(j.idleExitMs)) idleExitMs = j.idleExitMs;
+    loadAlertRules(j.alert);      // 异常巡检规则（R9；默认全关，坏值回落默认）
     loadCtxWindows(j.ctxWindows); // 上下文窗口表：模型名（或前缀）-> 容量，认不出的留 0
     loadArchiveCfg(j.archive);    // 归档开关与保留上限（见 archive.mjs）
     for (const [n, c] of Object.entries(j.agents || {})) {
@@ -1092,11 +1244,17 @@ function saveIndex() {
   if (LIB) return;   // 只读库模式：索引分片只有常驻服务那一份写者（见 setSaveHook 与 saveConfig 同一条理由）
   if (!kindDirty.size) return;
   try {
-    fs.mkdirSync(INDEX_DIR, { recursive: true });
+    // POSIX 权限（R34）：索引分片里带着条目的元信息与文件路径，是内部状态、没有共享的用法，
+    // 所以按私有建（目录 0700 / 文件 0600；win32 上 mode 无副作用）。只对新文件生效，
+    // 老分片保持原样 —— 要收紧就 chmod -R go-rwx ~/.agent-acta（与 search.mjs / archive.mjs 同一套）。
+    const posix = process.platform !== 'win32';
+    const mkOpts = { recursive: true };
+    if (posix) mkOpts.mode = 0o700;
+    fs.mkdirSync(INDEX_DIR, mkOpts);
     for (const kind of kindDirty) {
       const arr = [...files.entries()].filter(([, f]) => f.kind === kind);
       const fp = path.join(INDEX_DIR, kind + '.json');
-      fs.writeFileSync(fp + '.tmp', JSON.stringify({ v: 2, rev: PARSER_REV[kind], files: arr }));
+      fs.writeFileSync(fp + '.tmp', JSON.stringify({ v: 2, rev: PARSER_REV[kind], files: arr }), posix ? { mode: 0o600 } : undefined);
       fs.renameSync(fp + '.tmp', fp);
     }
     kindDirty.clear();
@@ -1653,6 +1811,87 @@ const dayKey = t => { const d = new Date(t); return d.getFullYear() + '-' + Stri
 // 由这里注入 —— archive.mjs 不反向 import 主文件，避免循环依赖。
 initArchive({ dataDir: DATA_DIR, entries, srcs, entryContent, dayKey, parserRev: PARSER_REV });
 
+// ---------------- 全文搜索（调度与 CLI 入口，核心在 search.mjs） ----------------
+// 装配同归档：files 是扫描链的共享 Map（索引靠它判「源变没变」，**不自己 statSync** ——
+// cursor / gemini 的源标识是伪路径，stat 必然抛，见 search.mjs 里 srcState 那段）；
+// readOnly = LIB 是写闸：MCP 进程是第二个读者，绝不能跟常驻服务抢索引分片的写者身份。
+// maxChars：每条轮次索引的正文上限（默认 8000）。只做环境变量覆盖，不进 config.json ——
+// 它不是用户意图，是「这台机器内存吃不吃得消」的运维旋钮，调它的人本来就在改启动参数。
+const SEARCH_MAX_CHARS = Number(process.env.AGENT_LOG_SEARCH_MAX_CHARS || 0) > 0 ? Number(process.env.AGENT_LOG_SEARCH_MAX_CHARS) : 8000;
+initSearch({ dataDir: DATA_DIR, entries, srcs, files, entryContent, parserRev: PARSER_REV, maxChars: SEARCH_MAX_CHARS, readOnly: LIB });
+
+// 服务内的后台增量建索引。节奏与归档**刻意不同**：归档冻的是「已结束且早于今天」的历史，
+// 判据「今天跑过没」就够；索引跟的是**正在长的活文件**（会话每几秒追加一行），
+// 按天记账会让整天的新内容搜不到，所以改成「首轮 + 定时增量」两条线。
+//   首轮：等首扫落停再动（扫描与建索引都在读同一批源文件，撞一起是白抢 CPU）。
+//   之后：每 SEARCH_AUTO_CHECK_MS 增量跑一轮，只重建签名变了的源，稳态下就是「今天动过的那几个会话」。
+const SEARCH_AUTO_DELAY_MS = 60000;
+const SEARCH_AUTO_CHECK_MS = 10 * 60000;
+// AGENT_LOG_SEARCH_DELAY_MS：临时覆盖首轮延迟（不落盘），调试/测试用 ——
+// 不然验一次「服务会不会自己建索引」要等 60 秒（与 AGENT_LOG_ARCHIVE_DELAY_MS 同一套理由）。
+const SEARCH_AUTO_DELAY_ENV = Number(process.env.AGENT_LOG_SEARCH_DELAY_MS || 0) > 0 ? Number(process.env.AGENT_LOG_SEARCH_DELAY_MS) : 0;
+// 一轮最多处理多少个源文件。按**文件**封顶而不是按条目：一个文件的记录要么整体换掉、要么原样不动，
+// 从中间切开会把一份记录留成半新半旧，而它下一轮又因为签名已更新而跳过 —— 会永久错下去。
+const SEARCH_AUTO_FILES = 200;
+let searchRunning = false;
+
+async function autoSearchTick(force, maxFiles) {
+  if (searchRunning) return null;   // 重入闸：定时轮与手动轮不叠着跑
+  searchRunning = true;
+  try {
+    // 扫描还在跑就先等它。索引覆盖的是「内存里的条目」，扫到一半就开建，建出来的是一份**残缺**的
+    // 索引：后面才扫出来的条目这一轮全漏掉，要等下一轮（10 分钟）才补得上 —— 而首轮恰恰是
+    // 用户最可能搜的时候。踩过：首轮延迟压到 2s 时实测只覆盖 1149/3564。
+    // 等的是同进程的状态位、不是猜时间；scanAllChunked 会主动让出事件循环，所以这个轮询不会把它卡死。
+    // 上限 60s 兜底：万一状态位因故没落回来，宁可建一份残缺的也别永远不建。
+    for (let i = 0; i < 120 && scanning; i++) await new Promise(r => setTimeout(r, 500));
+    // 载入（幂等、只做一次）在 searchRun 内部自己管，这里不用管。
+    // maxFiles 缺省用稳态那一档；首轮显式传 0 = 不限量，见 scheduleAutoSearch。
+    const cap = maxFiles == null ? SEARCH_AUTO_FILES : maxFiles;
+    let stat = await searchRun({ force: !!force, maxFiles: force ? 0 : cap, log: m => console.log('[search] ' + m) });
+    // 补跑到稳定。首扫是**分片让出**的，而建索引取的是「此刻内存里的条目」快照 —— 两者叠在一起时，
+    // 一轮建完往往还有一批源是这之后才扫出来的（实测首轮 389 个源，最终是 436 个），
+    // 漏掉的那部分要等下一轮（10 分钟）才补得上，而首轮恰恰是用户最可能搜的时候。
+    // 稳态下第二轮的 indexed 必然是 0（没有源的签名变过），这个 for 一轮就退出，不额外花时间。
+    for (let i = 0; i < 4; i++) {
+      const more = await searchRun({ force: false, maxFiles: 0, log: m => console.log('[search] ' + m) });
+      stat = {
+        ...more, files: Math.max(stat.files, more.files),
+        indexed: stat.indexed + more.indexed, skipped: stat.skipped + more.skipped,
+        unreadable: stat.unreadable + more.unreadable, entries: stat.entries + more.entries,
+        chars: stat.chars + more.chars, cut: stat.cut + more.cut, noState: stat.noState + more.noState,
+        savedOk: more.savedOk !== false, bytes: (stat.bytes || 0) + (more.bytes || 0),
+      };
+      console.log('[search] 补跑第 ' + (i + 1) + ' 轮：' + more.files + ' 个源 / 重建 ' + more.indexed +
+        ' / 跳过 ' + more.skipped + ' / noState ' + more.noState + ' / 抽正文 ' + more.entries);
+      if (!more.indexed) break;   // 一轮下来一个源都不用建 = 追平了
+    }
+    if (stat.indexed || stat.skipped || stat.unreadable || stat.pruned) {
+      console.log('[search] 全文索引：' + stat.files + ' 个源 / 重建 ' + stat.indexed + ' / 跳过 ' + stat.skipped +
+        ' / noState ' + stat.noState + ' / 抽正文 ' + stat.entries + ' 条' +
+        (stat.unreadable ? ' / 读不出正文 ' + stat.unreadable : '') +
+        // 剪枝：源不在本机的旧记录（换平台 / 换机器 / 日志被产品删了）。这条只会在换环境后的
+        // 第一轮出现，是**正常自愈**，不是数据丢了 —— 写明白免得看见「可查条数掉了」以为坏了。
+        (stat.pruned ? ' / 剪掉 ' + stat.pruned + ' 条源不在本机的旧记录（换平台或日志已删，下次扫到会重建）' : '') +
+        (stat.capped ? '（本轮有截断，下一轮接着来）' : '') +
+        '，可查 ' + stat.inIndex + ' 条，' + fmtBytes(stat.bytes || 0));
+    }
+    return stat;
+  } catch (e) { console.error('[search]', e.message); return null; }
+  finally { searchRunning = false; }
+}
+
+function scheduleAutoSearch() {
+  const delay = SEARCH_AUTO_DELAY_ENV || SEARCH_AUTO_DELAY_MS;
+  setTimeout(() => {
+    // 首轮**不限量**（maxFiles: 0）。理由：一台刚装的机器有几百个源，按稳态那档 200/轮要跑半小时，
+    // 而这段时间里用户搜什么都是「还没索引到」。40ms 让出一次事件循环保证页面不卡，
+    // 所以「一次跑完那 100 多秒」是可接受的取舍（与归档首轮跑几分钟同一个量级、同一种理由）。
+    autoSearchTick(false, 0);
+    setInterval(() => autoSearchTick(false, SEARCH_AUTO_FILES), SEARCH_AUTO_CHECK_MS);
+  }, delay);
+}
+
 // 服务内的每日自动归档。为什么不是「每天定时那一下就完」：
 //   1) 服务可能一天被拉起很多次（hook 每次开会话都 --ensure），所以判据是「今天跑过没」而不是「距上次多久」；
 //   2) 首次跑要在首扫之后 —— 归档冻的是内存里的条目，扫描还没把源文件读进来时跑等于白跑。
@@ -1740,6 +1979,43 @@ function printArchiveList() {
   if (skipLine) console.log(skipLine);
 }
 
+// `agentacta --search-reindex [--dry]`：手动把全文索引（~/.agent-acta/search/）重建/补建一遍。
+// 什么时候需要它：改了 search.mjs 的取文口径（那要 bump 里面的卡片）想立刻生效、或者索引被手工删了
+// 不想等后台轮（首轮要等 60 秒，之后每 10 分钟一轮）。日常用不着 —— 服务自己会维护。
+//
+// 三条与其他 CLI 不同的地方：
+//   1) **服务在跑时拒绝执行**（--dry 除外）。索引分片是「一个 kind 一整片」，服务里那个后台轮
+//      正在写同一批文件 —— 两边同时写就是丢更新。归档那边靠「合并而不是重建」侥幸躲得过，
+//      这里不赌：让常驻服务自己维护才是唯一的写者，要立刻重建就先 --stop。
+//   2) 必须真的扫一轮。索引只覆盖「内存里的条目」，而 entries 是扫描链填的 —— 不扫就没条目可索引。
+//   3) --dry 只统计不落盘，但**代价照付**（真的把每个源读了一遍），别指望它快。
+async function runSearchReindexCli() {
+  await migrateDataDir();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  loadConfig();
+  loadModelDisplayMap(QODER_RUNS_DIR);
+  if (!DRY_RUN && await portOpen(600)) {
+    console.log('[agent-acta] 服务正在跑（端口 ' + PORT + '）—— 全文索引由它自己维护：首轮在启动 60 秒后，之后每 10 分钟一轮增量。');
+    console.log('[agent-acta] 要立刻整体重建：先 agentacta --stop 再跑本命令；只想看统计就加 --dry。');
+    return 2;
+  }
+  try { loadIndex(); } catch (e) { console.error('[index]', e.message); }
+  scanAll(true);
+  const t0 = Date.now();
+  const stat = await searchRun({ force: true, maxFiles: 0, dry: DRY_RUN, log: m => console.log('[search] ' + m) });
+  const st = searchStatus();
+  console.log('[search] ' + (DRY_RUN ? '试运行（未落盘）：' : '') +
+    '扫到 ' + st.total + ' 条内存条目 → 重建 ' + stat.indexed + ' 个源 / 跳过 ' + stat.skipped +
+    ' / 抽了 ' + stat.entries + ' 条正文' + (stat.unreadable ? ' / 读不出 ' + stat.unreadable + ' 条' : '') +
+    (stat.cut ? ' / ' + stat.cut + ' 条被 ' + SEARCH_MAX_CHARS + ' 字上限截断' : ''));
+  console.log('[search] 索引里可查 ' + st.entries + ' 条 / ' + st.files + ' 个源，' +
+    fmtBytes(DRY_RUN ? stat.bytes : st.bytes) + '，用时 ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
+  if (stat.unreadable) console.log('[search] 读不出正文的条目：源文件当时打不开（多半已被产品删掉）。这些条搜不到，但不会产生假命中。');
+  // 索引记录按**绝对路径**认源，所以把 ~/.agent-acta 搬去另一台机器/另一个平台后，旧记录一律解析不出来。
+  // 载入时已经剪掉它们（这一步也会把盘上那份清干净），这里只如实交代一句。
+  if (st.pruned) console.log('[search] 剪掉 ' + st.pruned + ' 条源不在本机的旧记录：多半是换平台/换机器搬过来的（日志已删也一样）。它们解析不出条目 id，留着只会让可查条数虚高。');
+  return stat.savedOk === false ? 1 : 0;
+}
 
 // R10：合并单值键与多值键 —— agents= / projects=（逗号分隔合集）优先；没传多值键时回落单值 agent= / project=（语义不变）。
 const multiParam = (u, single, multi) => {
@@ -2003,19 +2279,32 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
 // ---------------- 排行分析（R8） ----------------
 // 只做用量统计没有的两个时延维度：最慢轮 TopN（可跳回原条目）、时延 p50/p95。
 // 按 agent/项目/时间范围同一套筛选口径（filterEntries），不吃「条/页」窗口。
+// R8 剩余：同一套 /api/analyze 再补两个**条目级**排行（与最慢轮同级，点行都可下钻回原条目）——
+//   · byTools      工具调用次数 TopN（按轮内 tools 计数倒序，并列以耗时/时间作次维度保证稳定）；
+//   · byCacheRate  缓存命中率 TopN（命中率 = tcache / (tin+tout+tcache)，分母为零的轮无意义不参与）。
+// slowest 字段与其形状保持不动，mcp-server 的 slowest_turns 与既有断言不受影响。
 function analyzeAgg(agentFilter, projectFilter, range, from, to, topN) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
   const durs = list.map(e => e.dur || 0).filter(d => d > 0).sort((a, b) => a - b);
   const pct = p => durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * p))] : 0;
-  const slowest = [...list].sort((a, b) => (b.dur || 0) - (a.dur || 0))
-    .slice(0, topN)
-    .map(e => ({ id: e.id, time: e.time, dur: e.dur, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total }));
+  const row = e => ({ id: e.id, time: e.time, dur: e.dur, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total, tcache: e.tcache });
+  const slowest = [...list].sort((a, b) => (b.dur || 0) - (a.dur || 0)).slice(0, topN).map(row);
+  const byTools = [...list].sort((a, b) => (b.tools || 0) - (a.tools || 0) || (b.dur || 0) - (a.dur || 0)).slice(0, topN)
+    .map(e => ({ ...row(e), tools: e.tools || 0 }));
+  // 缓存命中率：分母为 total（服务端各轮 total 恒 = tin+tout+tcache，见 dailyAgg 的口径注释）。
+  // 分母为零 = 该轮没有任何 token 记录（cursor 转录 / 失败轮），命中率无意义，塞进去反而是噪声。
+  const byCacheRate = list.filter(e => (e.total || 0) > 0)
+    .map(e => ({ ...row(e), rate: (e.tcache || 0) / e.total }))
+    .sort((a, b) => (b.rate - a.rate) || (b.tools || 0) - (a.tools || 0) || (b.time || 0) - (a.time || 0))
+    .slice(0, topN);
   return {
     ok: true,
     count: list.length,
     p50: pct(0.5), p95: pct(0.95),
     maxDur: durs.length ? durs[durs.length - 1] : 0,
     slowest,
+    byTools,
+    byCacheRate,
   };
 }
 
@@ -2036,6 +2325,8 @@ function dirtyEntries() {
 const sseClients = new Set();  // 当前连接的 SSE 页面（/api/events）
 let bseq = 0;                  // SSE 事件序号
 let lastActivity = Date.now(); // 「有人看」或「有新日志」的活动时刻，空闲自停据此判断（见 checkIdle）
+let lastAlertSig = '';         // 上次推给前端的命中集合签名（用于判断是否需要发 alert 事件）
+let alertChanged = false;      // 命中集合与上次相比变了（不论是否有 SSE 连接，状态先记下）
 function sseWrite(res, msg) {
   try { res.write('data: ' + JSON.stringify(msg) + '\n\n'); return true; }
   catch { sseClients.delete(res); return false; }
@@ -2044,6 +2335,13 @@ function broadcast() {
   // 有新日志就算「有活动」——哪怕页面没开，也要在 checkIdle 里重新计时，
   // 否则「正在跑会话但没开页面」会被误判成空闲（本机 3s 一轮，新条目是常态）。
   if (dirty.size || removedIds.length || agentNotices.length) lastActivity = Date.now();
+  // 异常巡检（R9）：任何一轮扫描后有新日志（dirty）或者规则被改动（alertDirty）都重算命中，
+  // 保证「新产生的异常条目无需人工翻找即可被提示」。扫完一批就重算一次 + 推送摘要。
+  if (dirty.size || removedIds.length || alertDirty) {
+    recomputeAlerts();
+    const sig = [...alertHits.keys()].sort().join('|');
+    if (sig !== lastAlertSig) { lastAlertSig = sig; alertChanged = true; }
+  }
   if (!sseClients.size) { dirty.clear(); removedIds.length = 0; agentNotices.length = 0; return; }
   const list = dirtyEntries();
   const needCounts = list.length || removedIds.length;
@@ -2067,6 +2365,14 @@ function broadcast() {
   while (agentNotices.length) {
     const n = agentNotices.shift();
     const msg = { type: 'agents', seq: ++bseq, ...n, agents: agentsList() };
+    for (const res of [...sseClients]) sseWrite(res, msg);
+  }
+  // 异常巡检（R9）：命中集合变化时单独推一个 alert 事件（带摘要 + 命中 id 列表），
+  // 前端据它点亮徽章 / 更新「只看异常」的集合，不用重拉快照。
+  // 这里不走 settings（那是改扫描/自停用的），另起 type 独立消费。
+  if (alertChanged) {
+    alertChanged = false;
+    const msg = { type: 'alert', seq: ++bseq, ids: [...alertHits.keys()], summary: alertSummary() };
     for (const res of [...sseClients]) sseWrite(res, msg);
   }
 }
@@ -2456,6 +2762,65 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  // 全文搜索（R33 / 候选池 I10）。挂 whenReady：索引要等首扫把 entries / srcs 填起来才算数。
+  // 两处与别家接口**刻意不同**，都写进返回让页面能如实解释：
+  //   ① 时间范围默认**不套**：不传 from/to 就没有时间条件。这是全文搜索存在的理由 ——
+  //      「上周那次报错」本来就在页面默认的最近两天之外，套上默认区间等于把功能抹掉。
+  //      页面那个「限定当前时间范围」开关才传这两个参数。
+  //   ② 回带索引覆盖度（已索引 A/B、是否在重建、几条读不出正文）：索引是后台一点点建的，
+  //      不报覆盖度的话「没搜到」会被读成「没有这条日志」。
+  if (u.pathname === '/api/search/status') {
+    whenReady(() => {
+      if (res.writableEnded) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      try { res.end(JSON.stringify(searchStatus())); }
+      catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    });
+    return;
+  }
+  if (u.pathname === '/api/search') {
+    whenReady(() => {
+      if (res.writableEnded) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      try {
+        const hit = searchEntries({ q: u.searchParams.get('q'), regex: u.searchParams.get('re') === '1' });
+        // 关键词为空 / 正则不合法 → 400 带原话。**不能落到 404 兜底**：那个路径回的是纯文本 'not found'，
+        // 页面 getJSON 会把它说成「接口不存在（多半是旧版服务）」，与本意差了十万八千里。
+        if (!hit.ok) { res.statusCode = 400; res.end(JSON.stringify({ ok: false, error: hit.error })); return; }
+        // 筛选口径的唯一来源仍是 filterEntries（项目按 projKey 归一化、多值键 agents=/projects=）。
+        // 文本匹配留在 search.mjs、条目筛选留在这儿，两边各管各的，谁都不写第二套口径。
+        const { list, rb } = filterEntries(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'),
+          u.searchParams.get('range'), u.searchParams.get('from'), u.searchParams.get('to'));
+        const allow = new Set(list.map(e => e.id));
+        const st = u.searchParams.get('status') || '';
+        const out = [];
+        for (const m of hit.matches) {
+          if (!allow.has(m.e.id)) continue;      // 求交集：命中集 ∩ 当前筛选集
+          if (st && m.e.status !== st) continue;
+          out.push({ ...m.e, _snip: m.snip });
+        }
+        const lim = Math.min(Math.max(Number(u.searchParams.get('limit')) || 200, 1), 2000);
+        const { projects } = counts();
+        res.end(JSON.stringify({
+          ok: true, total: out.length, scanned: list.length, stale: hit.stale,
+          capped: out.length > lim ? 1 : 0,
+          entries: out.slice(0, lim),
+          // 覆盖度的分母是**扫描链当前认识的条数**（不是命中数），页面横幅写「已索引 A/B」用的就是这两个
+          index: searchStatus(),
+          rangeLabel: rb ? rb.label : '全部时间',
+          agents: agentsList(), projects,
+        }));
+      } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    });
+    return;
+  }
+  if (u.pathname === '/api/selftest') {
+    // 不挂 whenReady：它只读一个文件，跟内存索引没关系，首扫期间也该能看上次自检结果。
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    try { res.end(JSON.stringify(selftestReport())); }
+    catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    return;
+  }
   if (u.pathname === '/api/agents') {
     if (req.method === 'GET') {
       whenReady(() => {
@@ -2547,9 +2912,36 @@ const server = http.createServer((req, res) => {
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
   }
-  // 版本探针：--ensure 用它判断「端口上正跑着的服务是不是我这版」，页面用它判断「我这张页面配不配得上服务」。
-  // 刻意**不走 whenReady**：首扫阻塞事件循环时，ensure 恰恰需要尽快拿到答案（真拿不到会退化成「不问也不杀」）。
-  // 上下文窗口表：GET 取当前表 + 「日志里出现过但查不到窗口的模型」，POST 整表替换
+  // 异常巡检（R9）：GET 取当前规则 + 命中摘要 + 命中条目（含 agent/规则），POST 保存规则并重算。
+  if (u.pathname === '/api/alert') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (req.method === 'GET') {
+      if (alertDirty) recomputeAlerts();
+      // 命中条目带完整字段，供弹层列表展示（编号直接定位回主列表用 id）。
+      const hits = [];
+      for (const [id, h] of alertHits) {
+        const e = entries.get(id);
+        if (!e) continue;
+        hits.push({ id, ...h, time: e.time, preview: e.preview, status: e.status, dur: e.dur, total: e.total, project: e.project });
+      }
+      hits.sort((a, b) => (b.time || 0) - (a.time || 0));
+      res.end(JSON.stringify({ ok: true, rules: alertRules, summary: alertSummary(), hits }));
+      return;
+    }
+    if (req.method === 'POST') {
+      if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+      readBody(req, body => {
+        let out;
+        try { out = setAlertRules(JSON.parse(body || '{}').rules); }
+        catch (e) { out = { ok: false, error: e.message }; }
+        res.statusCode = out.ok ? 200 : 400;
+        res.end(JSON.stringify(out));
+      });
+      return;
+    }
+    res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
+    return;
+  }
   if (u.pathname === '/api/ctxwindows') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, windows: ctxWindowRows(), unknown: ctxUnknownModels() })); return; }
@@ -2749,7 +3141,8 @@ const server = http.createServer((req, res) => {
       // build / pageBuild 一起带上：页面已经开着、服务在背后被重启过（新旧换班）时，这一条能让页面立刻发现自己配错了版本。
       // 两个指纹都要：BUILD 只哈希服务脚本，改了 page/ 下任何文件页面的 BUILD 是不变的（2026-09-21 R25 批 0 拆出 page/），
       // 只带 build 的话「编辑了页面文件 + 重启服务」这条最常见的情况页面看不见 —— 红条那条分支等于死代码。
-      sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, build: BUILD, pageBuild: pageBuild(), agents: agentsList(), scanning: scan });
+      if (alertDirty) recomputeAlerts();
+      sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, build: BUILD, pageBuild: pageBuild(), agents: agentsList(), scanning: scan, alert: alertSummary(), alertIds: [...alertHits.keys()] });
     });
     return;
   }
@@ -2794,6 +3187,7 @@ function startScanning() {
   scheduleNextScan();
   setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
   scheduleAutoArchive();         // 每日自动归档（默认开；见 scheduleAutoArchive）
+  scheduleAutoSearch();          // 后台增量建全文索引（R33；见 scheduleAutoSearch）
 }
 function markReady() {
   scanReady = true;
@@ -3396,6 +3790,11 @@ async function runDoctor() {
       const root = c.sessions || c.traces || '';
       if (c.enabled === false) doc('info', 'agent ' + name, '已禁用，不参与扫描');
       else if (!confAvailable(c)) doc('warn', 'agent ' + name, '根不存在：' + (root || '(空)') +
+        // 「换平台/换机器」是这句话最常见的来路：整个 ~/.agent-acta 搬过来，配置里的路径还是老平台的写法。
+        // 不点破的话，看到的只是「某个 agent 一直 0 条」，很容易当成「这台机器没装它」而不查。
+        (foreignPath(root) ? ' —— 这是 ' + (root.startsWith('/') ? 'mac / Linux' : 'Windows') + ' 的路径形态，而当前平台是 '
+          + process.platform + '：像是一份从别的平台搬过来的配置。删掉它让自动发现重新认（或改成这台机器上的真实路径）'
+          : '') +
         (c.source === 'auto' ? ' —— 下次启动服务时会自己摘掉' : ' —— 手工项会一直留着（确认是卸载了就删掉它）'));
       else doc('ok', 'agent ' + name, c.kind + ' · ' + root +
         (Array.isArray(c.sessionsExtra) && c.sessionsExtra.length ? '（另有 ' + c.sessionsExtra.length + ' 个额外根）' : ''));
@@ -3528,6 +3927,9 @@ async function runCli() {
   if (ARCHIVE) {
     process.exit(await runArchiveCli());
   }
+  if (SEARCH_REINDEX) {   // 纯本地活（读源文件 + 写索引分片），不连端口、不抢 14570
+    process.exit(await runSearchReindexCli());
+  }
   if (ENSURE) {
     await runEnsure();
     process.exit(0);
@@ -3588,7 +3990,7 @@ if (!LIB) await runCli();
 // open() 的次序与 runCli 的默认分支一致（读配置 → 模型名映射 → 恢复索引 → 扫一轮），
 // 差别是它不搬家、不落盘、不起服务、不挂任何定时器；扫描本身要读源文件，这是它唯一的成本。
 export const LIBRO = {
-  version: VERSION, build: BUILD, dataDir: DATA_DIR, port: PORT,
+  version: VERSION, build: BUILD, dataDir: DATA_DIR, port: PORT, parserRev: PARSER_REV,
   async open() {
     loadConfig();
     loadModelDisplayMap(QODER_RUNS_DIR);
@@ -3600,6 +4002,9 @@ export const LIBRO = {
   // 长驻的 MCP 进程要靠它取新日志（客户端不会自己重开进程）：只扫一轮，不落盘（saveHook 已是空函数）。
   refresh() { const t0 = Date.now(); scanAllSync(); return { ok: true, scanMs: Date.now() - t0, entries: entries.size }; },
   agentsList, counts, filterEntries, dailyAgg, modelAgg, analyzeAgg, sessionsAgg, sessionAgg, entryContent,
+  // R33：全文搜索的**只读**面（loadSearch 读盘、searchEntries 只查内存、searchStatus 只报数）。
+  // 刻意不给 searchRun —— MCP 进程是第二个读者，建索引是常驻服务的活（见 search.mjs 里 readOnly 那道闸）。
+  loadSearch, searchEntries, searchStatus,
   entry: id => entries.get(id) || null,
   srcOf: id => srcs.get(id) || null,
   agentConf: name => agentConfs.get(name) || null,

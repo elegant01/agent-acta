@@ -16,8 +16,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MCP = path.join(ROOT, '..', 'mcp-server.mjs');
 
 const work = path.join(os.tmpdir(), 'al-mcp-' + Date.now());

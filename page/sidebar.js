@@ -1,4 +1,5 @@
-// 侧栏（R25 批 2）：菜单四项 + Agent 列表（Trae 解密三态 / 启停开关 / 移除）+ 非 LLM 轨迹勾选。
+// 侧栏（R25 批 2）：菜单（两个视图 + 活跃热力 / 历史归档 / 环境诊断 / 磁盘占用 / 解析器自检 / 上下文窗口六个弹层）
+// + Agent 列表（Trae 解密三态 / 启停开关 / 移除）+ 非 LLM 轨迹勾选。
 // 契约见 page/shared.js 头部的「R25 组件文件契约」；Vue 的 API 一律写全名，不解构。
 //
 // 数据进出（搬的时候逐个对过）：
@@ -33,12 +34,22 @@ AACTA.Sidebar = {
       <div class="nav-item" @click="$emit('open-archive')">
         <el-icon><Box></Box></el-icon>历史归档
       </div>
+      <!-- R9：异常巡检弹层（规则配置 + 命中条目列表）。徽章 = 当前命中的异常条数；
+           有命中时高亮（红色），无命中一个都不报警，规则没启用也自然为 0 -->
+      <div class="nav-item" @click="$emit('open-alert')">
+        <el-icon><Bell></Bell></el-icon>异常巡检
+        <span v-if="alertCount" class="cnt alert-cnt" :title="alertCount + ' 条异常命中，点开可查看并定位'">{{ alertCount }}</span>
+      </div>
       <div class="nav-item" @click="$emit('open-diag')">
         <el-icon><Monitor></Monitor></el-icon>环境诊断
       </div>
       <!-- R30：磁盘占用弹层（走一遍磁盘的只读统计，与筛选无关，所以也是独立弹层） -->
       <div class="nav-item" @click="$emit('open-usage')">
         <el-icon><Coin></Coin></el-icon>磁盘占用
+      </div>
+      <!-- R32：解析器自检弹层（只读展示上次回归结果；跑测试留在终端，见 page/dialog-selftest.js 头部） -->
+      <div class="nav-item" @click="$emit('open-selftest')">
+        <el-icon><Checked></Checked></el-icon>解析器自检
       </div>
       <div class="nav-item" @click="$emit('open-ctxw')">
         <el-icon><data-line></data-line></el-icon>上下文窗口
@@ -82,6 +93,7 @@ AACTA.Sidebar = {
   props: {
     view: { type: String, default: 'log' },
     ctxUnfilled: { type: Number, default: 0 },
+    alertCount: { type: Number, default: 0 },
     fAgent: { type: String, default: '' },
     allCount: { type: Number, default: 0 },
     sideAgents: { type: Array, default: () => [] },
@@ -97,7 +109,7 @@ AACTA.Sidebar = {
     pathTip: { type: Function, required: true },
     isTraeKeyAgent: { type: Function, required: true },
   },
-  emits: ['switch-view', 'open-diag', 'open-usage', 'open-ctxw', 'open-heatmap', 'open-archive', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
+  emits: ['switch-view', 'open-diag', 'open-usage', 'open-selftest', 'open-ctxw', 'open-heatmap', 'open-archive', 'open-alert', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
   setup() {
     return { agentColor, agentIcon };
   }

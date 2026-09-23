@@ -18,8 +18,9 @@ import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import { spawnSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const SRC = process.argv[2] || new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, '');
+const SRC = process.argv[2] || fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const PORT = 14653;
 const REAL = os.homedir();
 const HOME = path.join(os.tmpdir(), 'dsh-home');

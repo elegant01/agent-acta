@@ -22,12 +22,21 @@ AACTA.LogView = {
       <div class="page-head">
         <div>
           <h1>请求日志</h1>
-          <div class="statline">共 {{ all.length }} 条 · 匹配 {{ filtered.length }} 条<span v-if="capped" style="color:#c26a1b"> · 仅保留最近 5000 条</span><!-- R5：失败聚合入口，点击直接筛出失败条目 --><span v-if="failCount" class="fail-link" @click="$emit('fail-toggle')"> · <b>{{ fStatus==='error' ? '退出失败筛选' : '失败 ' + failCount + ' 条' }}</b></span></div>
+          <!-- R33：搜索态下「共 N 条」会撒谎 —— 那个 N 是**当前窗口**的条数（几百到 5000），
+               而搜索覆盖的是全库。两句话不能同时出现，否则「共 2000 条 · 命中 30 条」看着像自相矛盾。 -->
+          <div v-if="searchOn" class="statline">全库搜索 · 命中 {{ filtered.length }} 条</div>
+          <div v-else class="statline">共 {{ all.length }} 条 · 匹配 {{ filtered.length }} 条<span v-if="capped" style="color:#c26a1b"> · 仅保留最近 5000 条</span><!-- R5：失败聚合入口，点击直接筛出失败条目 --><span v-if="failCount" class="fail-link" @click="$emit('fail-toggle')"> · <b>{{ fStatus==='error' ? '退出失败筛选' : '失败 ' + failCount + ' 条' }}</b></span></div>
         </div>
         <div class="filters">
-          <!-- 搜索是**客户端**过滤，只作用于已拉回来的窗口条目（见根里的 filtered 注释）：
-               不在提示里说清楚，用户拿标题行的总条数对照「匹配 0 条」会以为搜索坏了 -->
-          <el-input :model-value="fSearch" @update:model-value="v => $emit('update:f-search', v)" :placeholder="'仅搜索当前 ' + all.length + ' 条：内容 / 会话 / 模型…'" clearable :prefix-icon="searchIcon"></el-input>
+          <!-- 搜索有**两档**，必须都在提示里说清楚，否则用户拿标题行的总条数对照「匹配 0 条」会以为搜索坏了：
+               ① 敲字 = 客户端过滤，只作用于已拉回来的窗口条目（见根里的 filtered 注释）；
+               ② 回车 = 走后端全文索引（R33 / I10），跨 agent、跨未加载历史，还能搜到 AI 回复与工具正文。
+               不额外加「全库」按钮：.filters 里的 el-input 固定 220px，塞 append 按钮会把输入区挤窄一圈；
+               回车是标准动作，提示里写明白就够，搜完还有横幅可以一键清除。 -->
+          <el-input :model-value="fSearch" @update:model-value="v => $emit('update:f-search', v)"
+            @keyup.enter="$emit('search-run')"
+            :placeholder="searchOn ? '已全库搜索；改词后再回车重搜' : '当前 ' + all.length + ' 条内过滤，回车搜全库'"
+            clearable :prefix-icon="searchIcon"></el-input>
           <!-- R10 agent 多选：只在侧栏处于「全部」（fAgent 为空）时显示且有效 ——
                点了具体 agent 后隐藏，避免「侧栏单选 + 多选」两个筛选打架。空 = 全部，勾 N 个 = 合集 -->
           <el-select v-show="!fAgent" :model-value="fAgents" @update:model-value="v => $emit('update:f-agents', v)" multiple collapse-tags collapse-tags-tooltip
@@ -61,6 +70,11 @@ AACTA.LogView = {
             <el-option label="成功" value="ok"></el-option>
             <el-option label="出错" value="error"></el-option>
           </el-select>
+          <!-- R9 只看异常：按异常巡检命中集合过滤主列表（与状态/搜索可叠加），没命中时不点亮 -->
+          <el-checkbox :model-value="alertOnly" @update:model-value="v => $emit('update:alert-only', v)"
+            class="alert-only-cb" title="只显示异常巡检命中的条目（可在异常巡检弹层配置规则）">
+            只看异常<template v-if="alertCount">({{ alertCount }})</template>
+          </el-checkbox>
           <el-select :model-value="fLimit" @update:model-value="v => $emit('update:f-limit', v)" class="slim" @change="v => $emit('limit-change', v)">
             <el-option label="50 条/页" :value="50"></el-option>
             <el-option label="100 条/页" :value="100"></el-option>
@@ -71,6 +85,28 @@ AACTA.LogView = {
           <el-button circle :icon="downloadIcon" title="导出当前筛选结果（JSON）" @click="$emit('export-json', $event)"></el-button>
           <el-button circle :icon="refreshIcon" title="刷新" @click="$emit('refresh', $event)"></el-button>
         </div>
+      </div>
+
+      <!-- R33 全文搜索的结果条（只在搜索态出现）。三件事必须写全，少一件就会误导：
+           ① 搜的是什么词；② 命中多少；③ **索引覆盖到哪了** —— 索引是后台一点点建的，
+           没建完时「没搜到」的意思是「还没索引到」，不写出来就会被读成「没有这条日志」。
+           另有两条如实交代：读不出源文件的条数、以及命中里有多少条已滑出内存窗口。 -->
+      <div v-if="searchOn" class="search-bar">
+        <span>全文搜索「<b>{{ searchQ }}</b>」<template v-if="searchRegex">（正则）</template> · 命中 <b>{{ filtered.length }}</b> 条</span>
+        <span v-if="searchError" class="sb-err">· {{ searchError }}</span>
+        <template v-else>
+          <span class="sb-meta">· {{ searchMeta.building ? '索引构建中，已覆盖' : '已索引' }}
+            {{ searchMeta.entries || 0 }}/{{ searchMeta.total || 0 }} 条</span>
+          <span v-if="searchMeta.stale" class="sb-meta"
+            title="这些条目命中了，但已滑出服务端的内存窗口（LRU），这一轮拿不到它们的统计字段">· 另有 {{ searchMeta.stale }} 条在内存窗口外</span>
+          <span v-if="searchMeta.unreadable" class="sb-meta"
+            title="这几条没有可索引的正文：源文件读不出来了（多半被产品删了），或者这一轮本来就没有正文（例如 atomcode 的空转录——它的对话在 .snapshot 里，不在 jsonl 里）。它们仍可按会话名 / 模型 / 工具名搜到">· {{ searchMeta.unreadable }} 条没有正文</span>
+          <span v-if="!searchNarrow" class="sb-meta">· 未套用时间范围</span>
+        </template>
+        <span class="sb-spacer"></span>
+        <el-checkbox :model-value="searchNarrow" @update:model-value="v => $emit('search-toggle-narrow', v)"
+          title="默认搜全部历史（这正是全文搜索的意义）；勾上 = 只搜当前日期区间里的条目">限定当前时间范围</el-checkbox>
+        <el-button size="small" @click="$emit('search-clear')">清除</el-button>
       </div>
 
       <!-- 首份快照还没回来 → 骨架屏。形状照抄真卡片（顶行 + 三格指标 + 脚注），一眼看出是「在加载」而不是「没有」 -->
@@ -139,6 +175,9 @@ AACTA.LogView = {
     fDates: { type: Object, default: null },
     fStatus: { type: String, default: '' },
     fLimit: { type: Number, default: 200 },
+    // R9 只看异常：只显示命中集合里的条目（alertOnly 归根，命中计数进标题提示）
+    alertOnly: { type: Boolean, default: false },
+    alertCount: { type: Number, default: 0 },
     // 项目那两个筛选 2026-09-17 起停用，模板里只剩注释块（page-check 连注释一起扫，故要声明）；
     // 照样从根递值进来，将来解开注释即刻可用。
     fProjects: { type: Array, default: () => [] },
@@ -149,6 +188,15 @@ AACTA.LogView = {
     sideAgents: { type: Array, default: () => [] },
     isIconOnly: { type: Function, required: true },
     shown: { type: Number, default: 200 },
+    // R33 全文搜索（I10）：搜索态下 filtered 的数据源在根里换成了服务端命中集，本组件只负责显示与转发。
+    // searchMeta = 服务端索引的覆盖情况（entries/total/building）叠加本次查询的 stale/unreadable。
+    searchOn: { type: Boolean, default: false },
+    searchQ: { type: String, default: '' },
+    searchRegex: { type: Boolean, default: false },
+    searchBusy: { type: Boolean, default: false },
+    searchNarrow: { type: Boolean, default: false },
+    searchError: { type: String, default: '' },
+    searchMeta: { type: Object, default: () => ({}) },
     // 卡片与详情：expandedId 决定哪张展开（也决定「收起」按钮让位），secs 是当前展开卡那三个长列表视图
     expandedId: { type: [String, Number], default: null },
     secs: { type: Object, default: null },
@@ -168,8 +216,11 @@ AACTA.LogView = {
   },
   emits: ['update:f-search', 'update:f-agents', 'agents-multi', 'update:f-dates', 'range-change',
     'update:f-status', 'status-change', 'update:f-limit', 'limit-change', 'fail-toggle',
+    'update:alert-only',
     'open-stats', 'export-json', 'refresh', 'load-more',
-    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail'],
+    'toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail',
+    // R33：搜索框回车走服务端全文搜索；清除与「限定时间范围」也在横幅上转发回根
+    'search-run', 'search-clear', 'search-toggle-narrow'],
   setup(props, { emit }) {
     // 滚动三件套（本批唯一搬进来的状态，见头部不变式 3）：.main 是唯一滚动容器，
     // 只在滚动超过一屏时出现按钮；点击平滑回顶。展开详情时按钮上移由模板的 :class.shift 负责。

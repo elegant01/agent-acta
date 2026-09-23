@@ -12,8 +12,9 @@
 // 而不是等用户在页面上看到筛选错位。
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(here, '..', 'agent-acta-server.mjs');
 const PAGE = path.join(here, '..', 'agent-acta-page.html');
 const U = process.env.AGENT_LOG_URL || 'http://127.0.0.1:14570';

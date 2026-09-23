@@ -140,6 +140,19 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 /* R22：日期区间选择器比符号档宽，单独定宽（与用量统计弹窗那个 daterange 同一控件） */
 .filters .rng-picker{width:250px}
 
+/* ===== R33 全文搜索的结果条 ===== */
+/* 只在搜索态出现，夹在页头与列表之间。刻意做成一条**常驻可见**的窄条而不是浮层：
+   索引覆盖度（已索引 A/B）是「这次没搜到」与「这条日志不存在」的唯一区分依据，
+   它必须一直看得见，不能靠悬浮才显示。 */
+.search-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-6px 0 14px;
+  padding:9px 12px;border-radius:8px;font-size:12.5px;color:var(--text);
+  background:#eef3fd;border:1px solid #d3e0fa}
+.search-bar b{font-weight:600}
+/* 覆盖度/窗口外/读不出这几条是「结果的边界说明」，比主句轻一档，避免把「命中 N 条」淹掉 */
+.search-bar .sb-meta{color:var(--placeholder)}
+.search-bar .sb-err{color:#c0392b}
+.search-bar .sb-spacer{flex:1 1 auto}
+
 /* ===== 请求卡片 ===== */
 /* content-visibility:auto：屏外卡片跳过布局与绘制。一屏 200 张卡时，展开一张卡引起的
    下方重排/重绘、以及长列表滚动，都因此从「整列表」缩到「视口附近的几张」。
@@ -180,6 +193,8 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .ana-row:hover{border-color:var(--primary);background:var(--panel)}
 .ana-row .sn{color:var(--placeholder);flex:none}
 .ana-row .ana-dur{flex:none;font-weight:600;color:var(--text);font-family:Consolas,Menlo,monospace;min-width:64px}
+.ana-tabs{display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--border-light);margin-top:10px}
+.ana-row .ana-pct{flex:none;font-weight:600;font-family:Consolas,Menlo,monospace;min-width:64px;color:#fff;text-align:center;border-radius:4px;padding:0 6px}
 .ana-row .st-preview{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
 .ana-row .ana-meta{flex:none;color:var(--placeholder);font-size:12px}
 .card-top{display:flex;align-items:center;gap:12px}
@@ -196,6 +211,10 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .title-line b{font-size:15px;color:var(--text);font-weight:600}
 .mini-tag{font-size:11px;color:var(--secondary);background:#f2f3f5;border-radius:4px;padding:0 6px;height:18px;line-height:18px;font-weight:500}
 .sub-line{font-size:12.5px;color:var(--placeholder);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:640px}
+/* R33 命中片段：比预览亮一档（它是「为什么这条算命中」的答案，预览只是背景），命中词用 mark 标出来。
+   单行截断与 .sub-line 同款，卡片高度不会因为一段长片段而跳。 */
+.snip-line{font-size:12.5px;color:var(--secondary);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:640px}
+.snip-line mark{background:#fff3bf;color:var(--text);font-weight:600;border-radius:2px;padding:0 1px}
 .tags-right{margin-left:auto;display:flex;gap:8px;flex:none;align-items:center}
 
 /* 状态标签（XAPI 浅色风） */
@@ -725,3 +744,99 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .us-shard.orphan{border-style:dashed;color:var(--placeholder)}
 .us-none{padding:14px;text-align:center;color:var(--placeholder);font-size:12px;flex:1;width:100%}
 .us-foot{margin-right:auto;max-width:560px;font-size:11.5px;line-height:1.5;color:var(--placeholder);text-align:left}
+
+/* ---------------- R32 解析器自检弹层（page/dialog-selftest.js） ----------------
+   一页「上次回归跑成什么样」。配色沿用磁盘占用那套：绿是结论、橙是警告、红是不绿。
+   唯一多出来的是 .sf-warn 必须压在汇总上面 —— 结果出自另一版代码时，人先看到的不能是「全绿」。 */
+.sf-hint{font-size:12px;color:var(--secondary);line-height:1.6;margin-bottom:10px}
+.sf-hint code,.sf-foot code,.sf-warn code,.sf-none-b code,.sf-cmd code,.sf-file{background:var(--panel);padding:1px 4px;border-radius:4px;font-size:11.5px}
+.sf-err{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #f3c5cd;background:#fdf0f2;border-radius:8px;color:var(--red);font-size:12.5px}
+.sf-errmsg{flex:1;min-width:0}
+.sf-none{padding:16px;border:1px dashed var(--border);border-radius:9px;background:var(--panel)}
+.sf-none-t{font-size:13.5px;font-weight:600;color:var(--text)}
+.sf-none-b{margin-top:6px;font-size:12px;color:var(--secondary);line-height:1.6}
+.sf-cmd{margin-top:9px;display:flex;align-items:center;gap:8px}
+.sf-cmd code{font-size:12.5px;padding:4px 8px;border:1px solid var(--border-light)}
+/* 版本章不一致：整页最该看见的一条，所以排在汇总之前 */
+.sf-warn{margin-bottom:9px;padding:8px 11px;border-radius:8px;background:#fff7e6;border:1px solid #f5d9a8;color:#a2650b;font-size:12px;line-height:1.6}
+.sf-warn b{color:#8a4b06}
+.sf-warn code{background:#fff3}
+.sf-sum{padding:9px 12px;border:1px solid var(--border-light);border-radius:9px;background:var(--panel);font-size:12.5px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.sf-sum b{color:var(--text);font-size:14px}
+.sf-sum i{font-style:normal;color:var(--placeholder);margin:0 7px}
+.sf-sum-2{margin-top:3px;font-size:11.5px;color:var(--placeholder)}
+.sf-sum.bad{border-color:#f3c5cd;background:#fdf0f2}
+.sf-verdict{font-size:13.5px;font-weight:600;color:var(--green)}
+.sf-sum.bad .sf-verdict{color:var(--red)}
+.sf-sum.bad .sf-verdict i{font-style:normal;color:var(--placeholder);font-weight:400;font-size:12px}
+.sf-vico{font-style:normal;display:inline-block;width:16px;text-align:center}
+.sf-vico.pass{color:var(--green)}.sf-vico.fail{color:var(--red)}
+.sf-cap{margin:14px 0 5px;font-size:12px;font-weight:600;color:var(--text)}
+.sf-cap-note{font-weight:400;color:var(--placeholder);font-size:11.5px;margin-left:6px}
+.sf-list{border:1px solid var(--border-light);border-radius:9px;overflow:hidden}
+.sf-row{border-bottom:1px dashed var(--border-light);padding:6px 10px;font-size:12.5px}
+.sf-row:last-child{border-bottom:none}
+.sf-row.fail,.sf-row.timeout,.sf-row.error{background:#fdf0f2}
+.sf-st{display:inline-block;width:16px;text-align:center;font-weight:700;color:var(--green)}
+.sf-row.fail .sf-st,.sf-row.timeout .sf-st{color:var(--red)}
+.sf-row.error .sf-st{color:#a2650b}
+.sf-nm{margin-left:6px}
+.sf-title{color:var(--text)}
+.sf-row.fail .sf-title,.sf-row.timeout .sf-title{font-weight:600}
+.sf-file{margin-left:7px;font-size:11px;color:var(--placeholder)}
+.sf-ms{float:right;font-variant-numeric:tabular-nums;color:var(--placeholder);font-size:11.5px}
+.sf-tag{margin-left:7px;font-size:10.5px;padding:1px 5px;border-radius:5px;background:#eef0f4;color:var(--secondary)}
+.sf-tag.bad{background:#fde7ec;color:var(--red)}
+.sf-tag.fail,.sf-tag.timeout{background:#fde7ec;color:var(--red)}
+.sf-tag.error{background:#fff7e6;color:#a2650b}
+/* 不绿的行把失败行摊开：runner 已经替我们收好了（reds 最多 12 条），这里只负责别藏 */
+.sf-detail{clear:both;margin:4px 0 2px 22px;padding-left:9px;border-left:2px solid #f3c5cd}
+.sf-tail{font-size:11.5px;color:var(--secondary)}
+.sf-reds{margin:4px 0 0;padding:6px 8px;background:#fff;border:1px solid var(--border-light);border-radius:6px;font-size:11.5px;line-height:1.55;color:var(--red);white-space:pre-wrap;word-break:break-all;max-height:20vh;overflow:auto}
+/* 没跑的：按「为什么这一类不收」成组，光列文件名等于没解释 */
+.sf-skip{border:1px solid var(--border-light);border-radius:9px;padding:4px 10px}
+.sf-skip-g{padding:7px 0;border-bottom:1px dashed var(--border-light)}
+.sf-skip-g:last-child{border-bottom:none}
+.sf-skip-h{font-size:12px;font-weight:600;color:var(--text)}
+.sf-skip-note{display:block;font-weight:400;font-size:11.5px;color:var(--placeholder);line-height:1.5;margin-top:1px}
+.sf-skip-i{display:flex;gap:8px;align-items:baseline;margin-top:5px;font-size:11.5px;color:var(--secondary)}
+.sf-skip-i code{flex:none;background:var(--panel);border:1px solid var(--border-light);padding:1px 5px;border-radius:5px;font-size:11px}
+.sf-skip-i span{flex:none;min-width:150px;color:var(--text)}
+.sf-skip-i em{font-style:normal;color:var(--placeholder);line-height:1.5}
+.sf-foot{margin-right:auto;max-width:600px;font-size:11.5px;line-height:1.5;color:var(--placeholder);text-align:left}
+
+/* ---------- R9 异常巡检（侧栏徽章 + 弹层 + 只看异常） ---------- */
+.nav-item .alert-cnt{margin-left:8px;min-width:18px;height:18px;padding:0 6px;border-radius:9px;
+  background:var(--red);color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:700}
+.alert-only-cb{flex:none;margin-left:2px}
+
+.al-dialog .el-dialog__body{max-height:72vh;overflow:auto}
+.al-hint{font-size:12px;color:var(--secondary);line-height:1.6;margin-bottom:10px}
+.al-hint code{background:var(--panel);padding:1px 4px;border-radius:4px;font-size:11.5px}
+.al-hint b{color:var(--text)}
+.al-err{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #f3c5cd;background:#fdf0f2;border-radius:8px;color:var(--red);font-size:12.5px}
+.al-errmsg{flex:1;min-width:0}
+.al-rules{border:1px solid var(--border-light);border-radius:9px;padding:4px 12px;background:var(--panel);margin-bottom:12px}
+.al-rule{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px dashed var(--border-light)}
+.al-rule:last-child{border-bottom:none}
+.al-rule-name{width:128px;flex:none;font-size:13px;color:var(--text);font-weight:600}
+.al-rule-tip{flex:1;font-size:11.5px;color:var(--placeholder);line-height:1.4;margin-right:8px}
+.al-rule-val{flex:none;display:flex;align-items:center;gap:6px}
+.al-unit{font-size:11.5px;color:var(--placeholder)}
+.al-rule-window{flex:none;display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--secondary)}
+.al-save-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0 4px}
+.al-count{font-size:12.5px;color:var(--secondary)}
+.al-count b{color:var(--red);font-size:14px}
+.al-hits{margin-top:4px}
+.al-sec-head{font-size:12px;font-weight:600;color:var(--text);margin-bottom:6px}
+.al-hit{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:7px;cursor:pointer;transition:background .15s}
+.al-hit:hover{background:var(--panel)}
+.al-hit+.al-hit{border-top:1px dashed var(--border-light)}
+.al-hit-l{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.al-agent{flex:none;font-size:12px;color:var(--primary);font-weight:600}
+.al-rules-tag{flex:none;display:inline-flex;gap:4px}
+.al-preview{flex:1;min-width:0;font-size:12.5px;color:var(--regular);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-hit-r{flex:none;display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.al-m{color:var(--secondary)}
+.al-time{color:var(--placeholder)}
+.al-more{font-size:11.5px;color:var(--placeholder);margin-top:6px;text-align:center}

@@ -11,14 +11,16 @@
 //   ② 迁移：配置里只有历史的手动 `kimi-code`（kind 还是别的）→ 启动后必须变成唯一的 `kimi`。
 //   ③ 单入口：/api/snapshot 的 agents 映射里不能同时出现 kimi 与 kimi-code。
 //
-// 隔离方式抄 first-scan-bench.mjs：junction（mklink /J，不需要管理员）让服务照常读真实日志，
-// 服务对 agent 目录只读，配置与索引全落在隔离目录里。
+// 隔离方式抄 first-scan-bench.mjs：目录链接让服务照常读真实日志，服务对 agent 目录只读，
+// 配置与索引全落在隔离目录里（链接的跨平台做法与理由见 test/lib/iso.mjs）。
+import { linkDir } from './lib/iso.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const SRC = process.argv[2] || new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, '');
+const SRC = process.argv[2] || fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const PORT = 14652;
 const REAL = os.homedir();
 const HOME = path.join(os.tmpdir(), 'r15-kimi-home');
@@ -37,8 +39,8 @@ function makeProfile() {
   const src = path.join(REAL, '.kimi-code');
   if (!fs.existsSync(src)) { console.error('真实目录不存在：' + src); process.exit(1); }
   const dst = path.join(HOME, '.kimi-code');
-  const r = spawnSync('cmd', ['/c', 'mklink', '/J', dst, src], { encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) { console.error('junction 失败：' + (r.stderr || r.stdout)); process.exit(1); }
+  const r = linkDir(src, dst);
+  if (!r.ok) { console.error('隔离链接建不起来：' + r.error); process.exit(1); }
 }
 
 // 合成一份 Kimi CLI（~/.kimi）布局：sessions/<md5(workdir)>/<uuid>/wire.jsonl，

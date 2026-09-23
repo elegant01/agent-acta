@@ -10,8 +10,9 @@
 // 自带「改前形态」fixture：旧代码形态（只按单选过滤）在本测试下必须被抓到，证明这测试真的能红。
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const here = path.dirname(fileURLToPath(import.meta.url));
 const file = process.argv[2] || path.join(here, '..', 'agent-acta-page.html');
 const html = fs.readFileSync(file, 'utf8');
 

@@ -31,8 +31,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const here = path.dirname(fileURLToPath(import.meta.url));
 // R6_SRC=… 指向**别处的**服务脚本：典型用途是指向 `npm pack` 解包出来的那份，
 // 用来证明「包里带的不只是路由，口径也对」。
 const SRC = process.env.R6_SRC || path.join(here, '..', 'agent-acta-server.mjs');

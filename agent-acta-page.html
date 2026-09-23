@@ -41,7 +41,8 @@
          组件发 $emit('update:no-llm') —— Vue 的 emit 在精确名之外还会按 camelize 兜底找监听器，两边对得上
          （已在真浏览器里双向量过：点勾选改根状态、改根状态变勾选）。 -->
     <aa-sidebar :view="view" @switch-view="switchView"
-      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-heatmap="heatmapVisible = true" @open-archive="archiveVisible = true" @open-usage="usageVisible = true" @open-add="openAdd"
+      :ctx-unfilled="ctxUnfilled" @open-diag="diagVisible = true" @open-ctxw="ctxwVisible = true" @open-heatmap="heatmapVisible = true" @open-archive="archiveVisible = true" @open-usage="usageVisible = true" @open-selftest="selftestVisible = true" @open-add="openAdd"
+      :alert-count="alertCount" @open-alert="alertVisible = true"
       :f-agent="fAgent" :all-count="all.length" @pick-agent="pickAgent"
       :side-agents="sideAgents" :agents="agents" :agents-meta="agentsMeta"
       :is-disabled="isDisabled" :is-icon-only="isIconOnly" :is-missing="isMissing" :path-tip="pathTip"
@@ -67,8 +68,12 @@
       :pick-project="pickProject" :pick-projects-multi="pickProjectsMulti"
       :f-dates="fDates" @update:f-dates="fDates = $event" @range-change="pickRange"
       :f-status="fStatus" @update:f-status="fStatus = $event" @status-change="updateHash"
+      :alert-only="alertOnly" @update:alert-only="alertOnly = $event" :alert-count="alertCount"
       :f-limit="fLimit" @update:f-limit="fLimit = $event" @limit-change="loadSnapshot"
       @fail-toggle="fStatus = fStatus==='error' ? '' : 'error'; updateHash()"
+      :search-on="searchOn" :search-q="searchQ" :search-regex="searchRegex" :search-busy="searchBusy"
+      :search-narrow="searchNarrow" :search-error="searchError" :search-meta="searchMeta"
+      @search-run="runSearch()" @search-clear="clearSearch()" @search-toggle-narrow="toggleSearchNarrow"
       :shown="shown" @load-more="shown += STEP"
       :expanded-id="expandedId" :secs="secs" :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
       :card-memo="cardMemo" :detail-of="detailOf" :title-of="titleOf" :is-live="isLive"
@@ -126,6 +131,17 @@
        把「日志目录 / 索引片 / 归档」的占用合成一张表，与侧栏筛选无关，所以根同样只递「开不开」。 -->
   <aa-dialog-usage :visible="usageVisible" @update:visible="usageVisible = $event"></aa-dialog-usage>
 
+  <!-- R32 解析器自检弹层（模板与请求逻辑全在 page/dialog-selftest.js）。拉的是 /api/selftest：
+       服务端只把上一次 `node test/selftest.mjs` 写的结果文件读出来，**不在这里跑测试**（一轮要串行起停
+       二十来个服务、跑两分钟，副作用挂在弹层上就没人敢刷新了）。与筛选同样无关。 -->
+  <aa-dialog-selftest :visible="selftestVisible" @update:visible="selftestVisible = $event"></aa-dialog-selftest>
+
+  <!-- R9 异常巡检弹层（模板与规则/命中列表逻辑全在 page/dialog-alert.js）。根只递「开不开」与几个格式化
+       函数；命中集合归根（供「只看异常」筛选），弹层保存后把摘要报回来更新徽章（@summary）。 -->
+  <aa-dialog-alert :visible="alertVisible" @update:visible="alertVisible = $event"
+    @locate="locateEntry" @summary="applyAlertSummary"
+    :fmt-n="fmtN" :fmt-dur="fmtDur" :fmt-time="fmtTime"></aa-dialog-alert>
+
   <!-- R6 会话时间线弹层：同一 session 的全部轮次按时间正序串起来，逐轮懒加载详情。
        R25 批 1 起了个组件（page/dialog-sess-timeline.js）：轮的正文/展开态都在它自己肚子里，
        根只递「开哪一个」（:req，卡片页脚点击时写）。 -->
@@ -177,6 +193,8 @@ __AGENT_LOG_SHARED__
 <script src="/page/dialog-heatmap.js"></script>
 <script src="/page/dialog-archive.js"></script>
 <script src="/page/dialog-usage.js"></script>
+<script src="/page/dialog-selftest.js"></script>
+<script src="/page/dialog-alert.js"></script>
 <script src="/page/topbar.js"></script>
 <script src="/page/sidebar.js"></script>
 <script src="/page/sess-view.js"></script>
@@ -246,6 +264,23 @@ const app = createApp({
     const fAgents = ref([]);
     const fProjects = ref([]);
     const fSearch = ref('');
+    // ---- R33 全文搜索（候选池 I10）----
+    // 与 fSearch 是**两件事**，别合并：fSearch 是敲字就生效的客户端窗口过滤（免费、即时、只看已加载的
+    // 那些条目），这里这一组是回车才发的服务端全库检索（有成本、跨 agent、跨未加载历史、还能搜正文）。
+    // 两者共用一个输入框，但状态各存各的：搜完清掉搜索态，之前敲的字还在。
+    const searchOn = ref(false);      // 列表当前显示的是服务端命中集
+    const searchQ = ref('');          // 提交时的词（不是输入框里的实时值）
+    const searchRegex = ref(false);   // 词按正则解释（深链 re=1）
+    const searchHits = ref([]);       // 命中条目（与 /api/snapshot 的 entries 同形状，卡片零改动）
+    const searchBusy = ref(false);
+    const searchNarrow = ref(false);  // 勾上 = 只搜当前日期区间；默认**不套**时间范围（全文搜索的意义所在）
+    const searchError = ref('');
+    // 覆盖度说明：服务端 /api/search/status 的索引情况 + 本次查询的 stale/unreadable，合成横幅要的那几个数
+    const searchMeta = ref({ entries: 0, total: 0, building: false, stale: 0, unreadable: 0 });
+    let searchSeq = 0;                // 已发出的搜索序号：连按回车时作废旧响应（同 sessSeq 的做法）
+    // 深链带来的搜索（#q=…）：restoreFromHash 只登记、不请求（那时首扫可能还没完），
+    // 由启动那一批请求里的 bootstrap 真正触发一次。
+    let pendingSearch = null;
     const fProject = ref('');
     // R22 时间范围：具体日期区间 ['YYYY-MM-DD','YYYY-MM-DD']（本地自然日，含两端），null = 全部时间。
     // 和 agent / 项目一样是**服务端**收窄窗口（显式 from/to，复用 customBounds）：客户端过滤只能
@@ -348,9 +383,81 @@ const app = createApp({
     // 走 toggle 而非直接赋值 expandedId：详情懒加载挂在 toggle 里，只设 id 会一直停在骨架屏。
     function locateEntry(id) {
       statsVisible.value = false;
-      if (!all.value.some(e => e.id === id)) { ElMessage.warning('该条目不在当前窗口内（可调大「条/页」或收窄时间范围后重试）'); return; }
+      // R33：判的是**当前生效的那份列表**。搜索态下列表是服务端命中集，拿 all 去判会一律报
+      // 「不在当前窗口内」—— 而恰恰是搜索命中之后跳转最需要能用。
+      // 另有「条/页」这一层：命中集可能几千条，只有前 shown 条真的渲染了卡片，滑出视口的那些
+      // DOM 上并不存在，所以这里同时把 shown 提到该条之前，否则 scrollIntoView 拿不到元素。
+      const src = searchOn.value ? searchHits.value : all.value;
+      const idx = src.findIndex(e => e.id === id);
+      if (idx < 0) {
+        ElMessage.warning(searchOn.value
+          ? '该条目不在本次搜索结果里（可清除搜索后重试）'
+          : '该条目不在当前窗口内（可调大「条/页」或收窄时间范围后重试）');
+        return;
+      }
+      if (idx >= shown.value) shown.value = Math.ceil((idx + 1) / STEP) * STEP;
       if (expandedId.value !== id) toggle(id);
       nextTick(() => document.getElementById('card-' + id)?.scrollIntoView({ block: 'center' }));
+    }
+
+    // ---- R33 全文搜索（服务端检索，候选池 I10）----
+    // 与 fSearch 的分工：敲字 = 客户端窗口过滤（免费、即时）；回车 = 这里，发一次服务端全库检索。
+    // 搜索**尊重 agent / 项目 / 状态筛选，但默认不套时间范围** —— 这正是全文搜索存在的理由
+    //（「上周那次报错」多半在默认的最近两天之外）。想收窄就勾横幅上的「限定当前时间范围」。
+    // qOverride：勾「限定时间范围」时按**已提交的词**重搜，而不是输入框里那个可能被改过的实时值。
+    async function runSearch(qOverride) {
+      const q = String(qOverride != null ? qOverride : (fSearch.value || '')).trim();
+      if (!q) { clearSearch(); return; }
+      const seq = ++searchSeq;
+      searchBusy.value = true; searchError.value = '';
+      try {
+        const p = new URLSearchParams();
+        p.set('q', q);
+        if (searchRegex.value) p.set('re', '1');
+        // 与 snapUrl 同源的筛选口径（多选键 agents=/projects=，单选优先）
+        if (fAgent.value) p.set('agent', fAgent.value);
+        else if (fAgents.value.length) p.set('agents', fAgents.value.join(','));
+        if (fProject.value) p.set('project', fProject.value);
+        else if (fProjects.value.length) p.set('projects', fProjects.value.join(','));
+        if (fStatus.value) p.set('status', fStatus.value);
+        // 时间范围**只在勾了收窄时**才带上；不带 = 服务端不加时间条件（filterEntries 的 customBounds 为 null）
+        if (searchNarrow.value && fDates.value) { p.set('from', fDates.value[0]); p.set('to', fDates.value[1]); }
+        const j = await getJSON('/api/search?' + p.toString());
+        if (seq !== searchSeq) return;   // 连按回车：旧响应直接丢，别让它盖掉新结果
+        if (!j.ok) { searchError.value = j.error || '搜索失败'; searchOn.value = true; searchHits.value = []; return; }
+        searchQ.value = q;
+        searchHits.value = j.entries || [];
+        searchMeta.value = {
+          entries: (j.index && j.index.entries) || 0, total: (j.index && j.index.total) || 0,
+          building: !!(j.index && j.index.building), stale: j.stale || 0, unreadable: (j.index && j.index.unreadable) || 0,
+        };
+        searchError.value = '';
+        searchOn.value = true;
+        shown.value = STEP;             // 换了数据集，条/页回到第一屏
+        expandedId.value = null;        // 旧展开态属于旧列表，留着会指向一张不在列表里的卡片
+        updateHash();
+      } catch (err) {
+        if (seq === searchSeq) { searchError.value = err.message; searchOn.value = true; searchHits.value = []; }
+      } finally {
+        if (seq === searchSeq) searchBusy.value = false;
+      }
+    }
+    // 清除：搜索结果整份丢掉，回到普通窗口列表。
+    // **连输入框一起清**（fSearch 也置空）。原先只清搜索态、留着输入框里的词，想着「用户还要拿它
+    // 继续在窗口里过滤」—— 实测那是个死胡同：搜的词本来就多半不在当前窗口里（这正是全文搜索的意义），
+    // 于是清完立刻显示「匹配 0 条」，看着像清除按钮坏了。清除就该把用户送回原来的样子。
+    function clearSearch() {
+      searchSeq++;                      // 作废在途响应，否则慢回来的那次会把列表又切成命中集
+      searchOn.value = false; searchHits.value = []; searchError.value = '';
+      searchQ.value = ''; searchBusy.value = false;
+      fSearch.value = '';               // 同一次「返回」的一部分，见上面的理由
+      shown.value = STEP;
+      updateHash();
+    }
+    // 勾/取消「限定当前时间范围」：已搜过就直接重搜一次（否则开关看着没反应），没搜过只记状态
+    function toggleSearchNarrow(v) {
+      searchNarrow.value = !!v;
+      if (searchOn.value && searchQ.value) runSearch(searchQ.value);
     }
 
     // 点卡片页脚的 session → /api/session 拉会话聚合（正序轮次 + 汇总）。
@@ -783,8 +890,18 @@ const app = createApp({
 
     const filtered = computed(() => {
       const q = fSearch.value.toLowerCase();
-      return all.value.filter(e => {
+      // R33：搜索态下列表显示的是**服务端的命中集**，不是窗口条目。
+      //   · 不再重跑下面那段客户端关键词匹配：服务端已经按同一个词匹配过了（而且它连正文都搜了），
+      //     再用只认 preview/会话/模型 的窄口径筛一遍，会把「命中的是 AI 回复正文」的条目全滤掉 ——
+      //     症状是「横幅写着命中 30 条、列表空的」。
+      //   · 但**非 LLM 轨迹**这个开关照旧生效：它是显示偏好，与服务端怎么匹配无关。
+      //   · agent/项目/状态也不再重筛：服务端那套就是同一套口径（同一份 filterEntries），重筛是白做。
+      const src = searchOn.value ? searchHits.value : all.value;
+      return src.filter(e => {
         if (!showNoLLM.value && e.nollm) return false;
+        // R9「只看异常」：优先于一切其它筛选，只留命中集合里的条目（定位/核实时用，常跟搜索搭配）
+        if (alertOnly.value && !alertHits.value.has(e.id)) return false;
+        if (searchOn.value) return true;
         if (fAgent.value && e.agent !== fAgent.value) return false;
         if (!fAgent.value && fAgents.value.length && !fAgents.value.includes(e.agent)) return false; // R10 多选合集
         if (fProject.value && projKey(e.project) !== fProject.value) return false; // 选中一组 = 该项目的所有写法
@@ -1027,6 +1144,13 @@ const app = createApp({
       else if (fProjects.value.length) p.set('projects', fProjects.value.join(','));
       if (fDates.value) { p.set('from', fDates.value[0]); p.set('to', fDates.value[1]); }
       if (fStatus.value) p.set('status', fStatus.value);
+      // R33：**只有已提交的搜索**才进深链（searchOn 为真），输入框里正在敲的字不进 ——
+      // 与 fSearch 不进 URL 是同一条理由，避免每敲一个字改一次地址栏。
+      if (searchOn.value && searchQ.value) {
+        p.set('q', searchQ.value);
+        if (searchRegex.value) p.set('re', '1');
+        if (searchNarrow.value) p.set('narrow', '1');
+      }
       // R6：视图也进深链（'log' 是默认值，不写，保持老 URL 干净）
       if (view.value !== 'log') p.set('view', view.value);
       const h = p.toString();
@@ -1047,6 +1171,12 @@ const app = createApp({
         // 视图还原只改状态、**不发请求**：这个 IIFE 在第一份快照之前跑，此刻服务端可能还在首扫，
         // 会话列表要等启动那一批请求之后再去拉（见文件下方 bootstrap 里的注释）。
         if (p.get('view') === 'sess') view.value = 'sess';
+        // R33 搜索态：同一条理由，这里只把状态备好、**不发请求** —— 首扫还没完时搜出来的索引是空
+        // 的，会白搜一次还落个「命中 0 条」。真正触发在 bootstrap 里（见 pendingSearch）。
+        if (p.get('q')) {
+          pendingSearch = { q: p.get('q'), regex: p.get('re') === '1', narrow: p.get('narrow') === '1' };
+          fSearch.value = pendingSearch.q;   // 输入框里也摆上，清除搜索后还能接着在窗口里过滤
+        }
       }
       const from = p && p.get('from'), to = p && p.get('to'), sym = p && p.get('range');
       if (from || to) {
@@ -1338,7 +1468,7 @@ const app = createApp({
     // 下一轮扫描也不会再推（不是脏条目），会一直缺到用户手动刷新为止。
     let snapPending = false;
     const snapQueue = [];
-    const QUEUED_TYPE = { update: 1, remove: 1, resync: 1, agents: 1 };
+    const QUEUED_TYPE = { update: 1, remove: 1, resync: 1, agents: 1, alert: 1 };
 
     function handleMsg(j) {
       // hello 是「本连接」的元信息，必须无条件处理：冷启动时首个连接会先收到一条 scanning 事件、
@@ -1348,6 +1478,8 @@ const app = createApp({
         if (typeof j.scanMs === 'number') scanMs.value = j.scanMs;
         if (typeof j.idleExitMs === 'number') idleExitMs.value = j.idleExitMs;
         scanning.value = j.scanning || null;
+        // R9：hello 携带当前异常巡检摘要与命中 id，首屏即可点亮徽章 / 生效「只看异常」
+        if (j.alert) { applyAlertSummary(j.alert); applyAlertIds(j.alertIds); }
         // 服务自报的指纹（见服务端 hello）。页面开着的时候服务被换过班时，这一条能立刻发现错配。
         // 老服务的 hello 里没有 build 字段 —— 那正是「旧服务在跑」，交给 checkVersion 去问清楚（别在这儿下结论）。
         if (j.build !== undefined && PAGE_SERVED) {
@@ -1379,6 +1511,13 @@ const app = createApp({
         if (j.removed) { ElMessage.info('agent 已失效移除：' + j.removed); loadAgents().then(loadSnapshot); }
         // Trae 密钥写入/清除后，服务端广播 agents（含 hasKey 变化），页面需要刷新侧栏状态
         if ('traeKey' in j || 'traeKeyCleared' in j) { loadAgents(); return; }
+        return;
+      }
+      // R9：异常命中集合变化（新日志扫完 / 规则被改 / 弹层保存）→ 更新侧栏徽章与「只看异常」集合
+      if (j.type === 'alert') {
+        appliedSeq = j.seq;
+        applyAlertSummary(j.summary);
+        applyAlertIds(j.ids);
         return;
       }
       if (j.type === 'update') { appliedSeq = j.seq; applyUpdate(j.entries, j.agents, j.projects); return; }
@@ -1413,6 +1552,18 @@ const app = createApp({
     // 统一 whenReady 等首扫就绪，谁先回来都不影响列表的正确性，但放在快照**之前**会让「还没就绪」的空
     // 结果先落地一次。
     if (view.value === 'sess') loadSessions();
+
+    // R33：深链带了 #q=… 时，先把搜索态**立起来**再发请求。
+    // 先立态的理由是排序：上面 loadSnapshot() 落地后会调 updateHash，而 updateHash 只在 searchOn 为真时
+    // 才把 q 写回地址栏 —— 不先立态的话，它会先把深链带来的 q 抹掉、再被 runSearch 加回来，地址栏闪一下。
+    // 请求本身不急：/api/search 服务端挂 whenReady，首扫没好之前它自己会在那边排队。
+    if (pendingSearch) {
+      searchQ.value = pendingSearch.q;
+      searchRegex.value = pendingSearch.regex;
+      searchNarrow.value = pendingSearch.narrow;
+      searchOn.value = true;
+      runSearch(pendingSearch.q);
+    }
 
     // 导出当前筛选结果为 JSON（P2-4）
     function exportJSON() {
@@ -1473,17 +1624,36 @@ const app = createApp({
     const archiveVisible = ref(false);
     // R30 磁盘占用：同上（自己拉 /api/usage，走一遍磁盘的只读统计）
     const usageVisible = ref(false);
+    // R32 解析器自检：同上（自己拉 /api/selftest，只读上一次回归跑的结果 —— 跑测试不在页面里）
+    const selftestVisible = ref(false);
+    // R9 异常巡检：visible 控制弹层开合；alertCount 是侧栏徽章数；alertHits 是「命中 id 集合」
+    //（供「只看异常」筛选与弹层定位用，随 SSE alert 事件 / hello / 弹层保存回报而更新）。
+    const alertVisible = ref(false);
+    const alertCount = ref(0);
+    const alertHits = ref(new Set());
+    const alertOnly = ref(false);   // 「只看异常」开关：true 时 filtered 只留 alertHits 里的条目
+    function applyAlertSummary(s) { if (s && typeof s.count === 'number') alertCount.value = s.count; }
+    function applyAlertIds(ids) { alertHits.value = new Set(ids || []); }
 
     return {
       all, booting, agents, versionMismatch, pageBuild: PAGE_BUILD_OK ? PAGE_BUILD : '', fAgent, fSearch, fProject, fDates, fStatus, fLimit, shown, STEP, showNoLLM, rangeTotal, failCount,
       renderMd, prettyJson, copyRaw, toolJsonFold, toggleJsonFold, callOpen, toggleCallOut, toolText, fullIds,
       sessVisible, sessReq, openSession, fmtDurBig,
       locateEntry,
+      // R33 全文搜索：状态与两个动作交给 aa-log-view 渲染与转发（数据本身仍在根里，见头部契约）
+      searchOn, searchQ, searchRegex, searchBusy, searchNarrow, searchError, searchMeta,
+      runSearch, clearSearch, toggleSearchNarrow,
       pickAgent, pickProject, pickRange, updateHash,
       statsVisible, statsReq, openStats, onStatsAgentChange, TrendCharts,
       heatmapVisible,
       archiveVisible,
       usageVisible,
+      selftestVisible,
+      alertVisible,
+      alertCount,
+      alertOnly,
+      applyAlertSummary,
+      alertHits,
       expandedId, live, liveText, scanning, zhCn, filtered, visible, projectList, sideAgents,
       scanMs, scanOptions, paused, setScan,
       idleExitMs, idleOptions, idleText, setIdle,
@@ -1532,6 +1702,8 @@ app.component('aa-dialog-stats', AACTA.DialogStats);
 app.component('aa-dialog-heatmap', AACTA.DialogHeatmap);
 app.component('aa-dialog-archive', AACTA.DialogArchive);
 app.component('aa-dialog-usage', AACTA.DialogUsage);
+app.component('aa-dialog-selftest', AACTA.DialogSelftest);
+app.component('aa-dialog-alert', AACTA.DialogAlert);
 app.component('aa-topbar', AACTA.Topbar);
 app.component('aa-sidebar', AACTA.Sidebar);
 app.component('aa-sess-view', AACTA.SessView);

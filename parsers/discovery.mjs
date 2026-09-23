@@ -59,26 +59,38 @@ const PROBE_ONLY_BASES = {
 // 鸿蒙 PC 的 Node 不是 win32 也不是 darwin，会落到最后一个分支 —— 与 Linux 同一套 XDG 约定，
 // 这正是它该走的那套（真机要是报出别的 platform 值，在这里加一个分支即可，解析器不用动）。
 // 另一半（解析器本身）与平台无关：只认文件内容，不碰路径分隔符、不调平台专属 API。
-function basesFor(names) {
+//
+// 平台上下文**可注入**（第二参数，缺省 = 本机真实值）：这台开发机是 Windows，darwin / linux 两条
+// 分支不可能在本机端到端验证，注入之后至少能把「哪个平台铺出哪些候选目录」钉在测试里，
+// 而不是靠读代码猜（见 test/platform-test.mjs）。生产路径一律不传，行为与从前逐字一致。
+function platCtx(c) {
+  return {
+    platform: (c && c.platform) || process.platform,
+    home: (c && c.home) || HOME,
+    env: (c && c.env) || process.env,
+  };
+}
+function basesFor(names, c) {
+  const { platform, home, env } = platCtx(c);
   const bases = [];
   for (const n of names) {
-    bases.push(path.join(HOME, '.' + n)); // 全平台通用约定
-    if (process.platform === 'win32') {
-      if (process.env.APPDATA) bases.push(path.join(process.env.APPDATA, n));       // 桌面版 Electron 走这里
-      if (process.env.LOCALAPPDATA) bases.push(path.join(process.env.LOCALAPPDATA, n));
-    } else if (process.platform === 'darwin') {
-      bases.push(path.join(HOME, 'Library', 'Application Support', n));
-      bases.push(path.join(HOME, '.config', n));
+    bases.push(path.join(home, '.' + n)); // 全平台通用约定
+    if (platform === 'win32') {
+      if (env.APPDATA) bases.push(path.join(env.APPDATA, n));       // 桌面版 Electron 走这里
+      if (env.LOCALAPPDATA) bases.push(path.join(env.LOCALAPPDATA, n));
+    } else if (platform === 'darwin') {
+      bases.push(path.join(home, 'Library', 'Application Support', n));
+      bases.push(path.join(home, '.config', n));
     } else { // linux / ohos(HarmonyOS) / 其他 POSIX
-      bases.push(path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), n));
-      bases.push(path.join(HOME, '.local', 'share', n));
+      bases.push(path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), n));
+      bases.push(path.join(home, '.local', 'share', n));
     }
   }
   return bases;
 }
-function probeBases(name) {
+function probeBases(name, c) {
   const n = PROBE_ONLY_BASES[name];
-  return n ? basesFor(n) : [];
+  return n ? basesFor(n, c) : [];
 }
 
 // ---------------- Kimi 桌面版的日志根（它内嵌了一份 kimi-code） ----------------
@@ -121,27 +133,29 @@ function kimiDesktopSessionsRoots() {
   for (const sd of kimiDesktopShareDirs()) findKimiHomes(sd, 0, out);
   return [...new Set(out)];
 }
-function candidateBases(name) {
-  const out = basesFor([name, ...(NAME_ALIASES[name] || [])]);
+function candidateBases(name, c) {
+  const { platform, home, env } = platCtx(c);
+  const out = basesFor([name, ...(NAME_ALIASES[name] || [])], c);
   // opencode 的数据根跟在 XDG 约定下（`~/.local/share/opencode`）——本机实测 Windows 上也在这里，
   // 既不是 `~/.opencode`，也不是 `%APPDATA%\opencode`。basesFor 只在 POSIX 分支里铺 .local/share，
   // 所以这里给它单补一条（其余平台与 basesFor 的结果重复，Set 去重后无副作用）。
-  if (name === 'opencode') out.push(path.join(HOME, '.local', 'share', 'opencode'));
+  if (name === 'opencode') out.push(path.join(home, '.local', 'share', 'opencode'));
   // doubao（豆包 Work）的会话根在应用数据目录深处，不走 `~/.doubaowork` 约定：
   //   Windows 实测 = `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace`
   // （basesFor 的 `%LOCALAPPDATA%\doubaowork` 小写写法不存在，auto-discovery 靠这条真路径命中；
   //   上层目录的其它摆法交给 doubaoSessionsRoot 逐层下探，见下。）
-  if (name === 'doubao' && process.platform === 'win32' && process.env.LOCALAPPDATA) {
-    out.push(path.join(process.env.LOCALAPPDATA, 'DoubaoWork', 'User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace'));
+  // 只在 win32 下铺：这是 Windows 应用的安装位置，别的平台补这条只会多出两段死路径。
+  if (name === 'doubao' && platform === 'win32' && env.LOCALAPPDATA) {
+    out.push(path.join(env.LOCALAPPDATA, 'DoubaoWork', 'User Data', 'Default', '.doubaowork', 'agent_mode', 'workspace'));
   }
   // hermes 的 home 整体可被 HERMES_HOME 改写（源码 hermes_constants.py 的唯一覆盖入口），
   // 指到哪儿都该被发现；basesFor 铺的 ~/.hermes 与 %LOCALAPPDATA%\hermes 已覆盖默认摆法。
-  if (name === 'hermes' && process.env.HERMES_HOME) out.push(process.env.HERMES_HOME);
+  if (name === 'hermes' && env.HERMES_HOME) out.push(env.HERMES_HOME);
   // minimax（Mavis 本地运行时）的会话**不在** ~/.minimax 顶层 —— 真根是 <home>/.minimax/v2/sessions，
   // 下面按 y/m/d/<session_id> 四层摆；顶层与 v2/ 都只是配置/缓存，没有 messages.jsonl。
   // basesFor 铺的 ~/.minimax + %APPDATA%/%LOCALAPPDATA% 下的同名目录都不够深，自动发现靠
   // 这条 v2/sessions 真路径命中（嗅探首行 JSON 形状，再由 hasMavisSession 下探）。
-  if (name === 'minimax') out.push(path.join(HOME, '.minimax', 'v2', 'sessions'));
+  if (name === 'minimax') out.push(path.join(home, '.minimax', 'v2', 'sessions'));
   return [...new Set(out)];
 }
 

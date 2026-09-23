@@ -4,10 +4,11 @@
 //   node first-scan-bench.mjs --only atomcode,claude   # 只挂这几个 agent 目录（看谁占时间）
 //   node first-scan-bench.mjs --repeat 3   # 重复几次看抖动
 //
-// 原理：**隔离 USERPROFILE + junction 指向真实 agent 目录**。
+// 原理：**隔离 HOME/USERPROFILE + 目录链接指向真实 agent 目录**。
 //   - 隔离 profile 里没有索引 → 那就是真的冷启动；有索引 → 热启动；
-//   - junction（mklink /J，不需要管理员）让服务照常读到真实日志，但**只读**——
-//     服务对 agent 目录从来只读，索引与配置全落在隔离目录里，真实索引一个字节不动。
+//   - 目录链接（win32 走 junction、POSIX 走 symlink，都不需要特权 —— 见 test/lib/iso.mjs）
+//     让服务照常读到真实日志，但**只读**：服务对 agent 目录从来只读，索引与配置全落在隔离目录里，
+//     真实索引一个字节不动。
 // 量的是四个时刻（都换算成「ping 之后过了多久」，即页面打开后要等多久）：
 //   SSE 连上 / 首个 scanning 进度事件 / 首个快照（有数据）/ 扫描结束（done 事件）。
 // 首屏进度（B1）改造前：冷启动 SSE 要 ~3.8s 才被 accept（事件循环被同步首扫占死），页面只能显示「重连中…」。
@@ -16,9 +17,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { linkDir } from './lib/iso.mjs';
 
-const SRC = new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, '');
+const SRC = fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i < 0 ? d : process.argv[i + 1]; };
 const REPEAT = Number(arg('repeat', 1));
 const ONLY = arg('only', null);
@@ -41,8 +44,8 @@ function linkProfile(home) {
     if (!fs.existsSync(src)) continue;
     const dst = path.join(home, '.' + rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    const r = spawnSync('cmd', ['/c', 'mklink', '/J', dst, src], { encoding: 'utf8', windowsHide: true });
-    if (r.status === 0) made.push(rel); else console.warn('junction 失败 ' + rel + '（跳过）');
+    const r = linkDir(src, dst);
+    if (r.ok) made.push(rel); else console.warn('链接失败 ' + rel + '（跳过）：' + r.error);
   }
   return made;
 }

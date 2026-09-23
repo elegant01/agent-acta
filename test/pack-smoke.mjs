@@ -17,9 +17,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { spawn, execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 const arg = k => { const i = process.argv.indexOf('--' + k); return i > -1 ? process.argv[i + 1] : null; };
-const ROOT = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(ROOT, '..', '..', 'dist');
 const PORT = Number(arg('port') || 14599);
 
@@ -211,6 +212,22 @@ try {
   // 漏了服务会直接起不来，上面 /api/ping 那条会先红，但那条不告诉你「少了哪个文件」。
   ok('archive.mjs 随包发出', fs.existsSync(path.join(pkgDir, 'package', 'archive.mjs')));
 
+  // ---- R33 全文搜索（2026-09-22）----
+  // 隔离 profile 里没有可搜的正文（夹具是空的），所以只断言「路由在、形状对、答得出」——
+  // 旧包里没有这两条路由，会落到 404 兜底，这里就红。功能断言在 test/search-test.mjs。
+  const sst = JSON.parse((await get('/api/search/status')).body);
+  ok('/api/search/status', sst.ok === true && typeof sst.entries === 'number' && typeof sst.total === 'number',
+    '可查 ' + sst.entries + '/' + sst.total + ' 条 / 正在建=' + sst.building);
+  const sq = JSON.parse((await get('/api/search?q=__nomatch__')).body);
+  ok('/api/search 答得出（无命中也是 ok:true，不是 404）',
+    sq.ok === true && Array.isArray(sq.entries) && typeof sq.total === 'number', 'total=' + sq.total);
+  const sb = await get('/api/search?q=([&re=1');
+  ok('/api/search 非法正则 → 400 + ok:false（不能被当成「接口不存在」）',
+    sb.status === 400 && JSON.parse(sb.body).ok === false);
+  // 与 archive.mjs 同一条护栏：根级新文件漏加进 package.json 的 files 就发不出去，
+  // 而漏了的症状是服务**直接起不来**（模块解析失败），报错还不在这一句上。
+  ok('search.mjs 随包发出', fs.existsSync(path.join(pkgDir, 'package', 'search.mjs')));
+
   // ---- R31 MCP 入口（2026-09-22）----
   // 第二个 bin 是「源码里有、包里忘了带」最容易复发的那处（archive.mjs 当初漏发的就是 files 少一行）；
   // 漏了的症状是同事装完 `agentacta-mcp` 根本不存在，而 MCP 客户端只会说 spawn ENOENT。
@@ -227,6 +244,13 @@ try {
   // ---- 版本指纹链路（升级后旧进程占端口那一类事故的护栏，见 server 里 BUILD 的注释）----
   const ver = JSON.parse((await get('/api/version')).body);
   ok('/api/version', ver.ok === true && /^[0-9a-f]{12}$/.test(ver.build || ''), '版本 ' + ver.version + ' / 指纹 ' + ver.build);
+  // R32 解析器自检：结果文件跟着 HOME 走，而这里跑在**隔离 profile** 上 —— 所以「还没跑过」才是对的答法。
+  // 这条盯两件事：解包那份**有这条路由**（漏了会是 404，页面弹层直接红条），且没跑过时答得诚实
+  // （ok:false + hint + 自报当前指纹）。放在这段是因为要比 ver.build —— 上面那些接口断言跑在它之前。
+  const sf = JSON.parse((await get('/api/selftest')).body);
+  ok('/api/selftest', sf.ok === false && /还没跑过/.test(String(sf.error)) && sf.hint === 'node test/selftest.mjs'
+    && sf.server && sf.server.build === ver.build && sf.sameBuild === undefined,
+    '隔离 profile 下 ok:false（' + sf.error + '）/ 文件 ' + sf.file);
   // 页面里的 meta 必须**真的被换成了指纹**。只测「接口在」没用：注入漏了页面照样跑，
   // 只是永远显示「本页没有版本标记」，而那正是我们最需要它准确的那条提示。
   const metaTag = (page.body.match(/<meta name="agent-log-build" content="([^"]*)">/) || [])[1];

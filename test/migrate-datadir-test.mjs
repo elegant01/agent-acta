@@ -17,9 +17,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { linkDir } from './lib/iso.mjs';
 
 const NEW_SRC = path.resolve(process.argv[2] ||
-  new URL('../agent-acta-server.mjs', import.meta.url).pathname.replace(/^\//, ''));
+  fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url)));
 const HOOK_DIR = path.dirname(NEW_SRC);
 const PORT = 14677;
 const REAL = os.homedir();
@@ -78,10 +80,11 @@ function seedLegacyInto(dir, cfgName) {  // cfgName：'agent-log-config.json'（
   fs.writeFileSync(path.join(dir, 'agent-log-index.json.bak'), '{"v":2,"files":{}}');
   fs.writeFileSync(path.join(dir, 'server-' + PORT + '.pid'), '999999');
 }
-function linkCodex() {                   // 真数据（只读）：junction 出去，让 codex 有几十条真条目
+function linkCodex() {                   // 真数据（只读）：链接出去，让 codex 有几十条真条目
   const link = path.join(HOME, '.codex');
-  if (fs.existsSync(CODEX_SRC) && !fs.existsSync(link)) spawnSync('cmd', ['/c', 'mklink', '/J', link, CODEX_SRC], { windowsHide: true });
-  else fs.mkdirSync(link, { recursive: true });
+  // 链接建不起来（真目录不在 / 位置被占）就退成空目录：这一组测的是搬迁与配置，
+  // codex 有没有数据不影响断言，不该因为链接失败整脚本红。
+  if (!linkDir(CODEX_SRC, link).ok) fs.mkdirSync(link, { recursive: true });
 }
 function makeProfile(cfgName) {
   fs.rmSync(HOME, { recursive: true, force: true });
@@ -283,18 +286,38 @@ if (OLD_SRC) {
   console.log('  （旧版脚本不可用，跳过）');
 }
 
-// G. 跨卷：老目录被 junction 指到别的盘 → rename 必失败（EXDEV），走「拷贝 + 读回校验」回退
-section('G. 跨卷搬迁（老目录在 D:，新目录在 C:）→ 拷贝回退也要搬对');
-if (fs.existsSync('D:\\')) {
-  const OTHER_ATOMCODE = 'D:\\agentlog-migrate-xdrive\\.atomcode';
+// G. 跨卷：老目录在**另一块卷**上 → rename 必失败（EXDEV），走「拷贝 + 读回校验」回退
+//
+// 这一组原先写死 `D:\`（Windows 专属），换到 mac/Linux 就直接跳过 —— 而「跨卷回退」恰恰是
+// 换机器/换盘时最该被测到的一条。改成先找一块**真的与家目录不同设备**的卷：win32 试 D:/E:/F:，
+// POSIX 试 /Volumes、/media、/mnt 下的挂载点。用 st.dev 比对而不是看路径长相 ——
+// mac 上 `/Volumes/Macintosh HD` 只是根的软链，按名字认会把「同卷」当成跨卷，这条用例就会假红。
+function otherVolume() {
+  const cands = process.platform === 'win32'
+    ? ['D:\\', 'E:\\', 'F:\\']
+    : ['/Volumes', '/media', '/mnt'].flatMap(root => {
+      try { return fs.readdirSync(root).map(n => path.join(root, n)); } catch { return []; }
+    });
+  let homeDev = null;
+  try { homeDev = fs.statSync(os.homedir()).dev; } catch {}
+  for (const p of cands) {
+    try { const st = fs.statSync(p); if (st.isDirectory() && homeDev != null && st.dev !== homeDev) return p; } catch {}
+  }
+  return null;
+}
+const OTHER_VOL = otherVolume();
+section('G. 跨卷搬迁（老目录在 ' + (OTHER_VOL || '另一块卷') + '，新目录在家目录那卷）→ 拷贝回退也要搬对');
+if (OTHER_VOL) {
+  const XDIR = path.join(OTHER_VOL, 'agentlog-migrate-xdrive');
+  const OTHER_ATOMCODE = path.join(XDIR, '.atomcode');
   const OTHER_DATA = path.join(OTHER_ATOMCODE, 'agent-log');
   fs.rmSync(HOME, { recursive: true, force: true });
   fs.mkdirSync(HOME, { recursive: true });
-  fs.rmSync('D:\\agentlog-migrate-xdrive', { recursive: true, force: true });
+  fs.rmSync(XDIR, { recursive: true, force: true });
   seedLegacyInto(OTHER_DATA, 'agent-log-config.json');
   linkCodex();
-  const r = spawnSync('cmd', ['/c', 'mklink', '/J', path.join(HOME, '.atomcode'), OTHER_ATOMCODE], { encoding: 'utf8', windowsHide: true });
-  check(r.status === 0, 'G：junction 建好了（HOME/.atomcode -> D:）', String(r.stdout || r.stderr).trim());
+  const r = linkDir(OTHER_ATOMCODE, path.join(HOME, '.atomcode'));
+  check(r.ok, 'G：链接建好了（HOME/.atomcode -> ' + OTHER_VOL + '）', r.error || '');
   const cfgTextG = fs.readFileSync(path.join(OTHER_DATA, 'agent-log-config.json'), 'utf8');
   const legacyFilesG = listFiles(OTHER_DATA);
   await boot(NEW_SRC);
@@ -306,9 +329,9 @@ if (fs.existsSync('D:\\')) {
   check(fs.existsSync(path.join(OTHER_ATOMCODE, 'agent-log-MOVED.txt')), 'G：旧位置照样留了说明');
   await stop();
   await waitDead();
-  fs.rmSync('D:\\agentlog-migrate-xdrive', { recursive: true, force: true });
+  fs.rmSync(XDIR, { recursive: true, force: true });
 } else {
-  console.log('  （本机没有 D: 盘，跳过跨卷用例）');
+  console.log('  （本机没有第二块卷 —— win32 试 D:/E:/F:，mac/Linux 试 /Volumes、/media、/mnt —— 跳过跨卷用例）');
 }
 
 // H. 跨代升级：机器上从没装过 1.9.0，数据还躺在 ~/.atomcode/agent-log → 一步搬到 ~/.agent-acta

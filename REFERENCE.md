@@ -60,6 +60,7 @@ npm i -g <本目录>     # 从本地目录装 = 软链（等价 npm link），�
 | `agentacta --archive` | 归档一次：把「已结束、且早于今天 0 点」的条目连**详情快照**冻进 `~/.agent-acta/archive/`。服务在跑时会每天自动跑一次，这条是手动补跑/排查用 |
 | `agentacta --archive --list` | 只打印归档清单（几个 agent / 几个日期文件 / 多少条 / 多大），不做归档。**只许配 `--archive` 用**，单独敲会报错并退 2 |
 | `agentacta --archive --dry` | 只报要给哪些日期文件写多少条，不落盘 |
+| `agentacta --search-reindex [--dry]` | 手动重建全文搜索索引（`~/.agent-acta/search/`）。日常不用跑 —— 服务启动 60 秒后自己建首轮、之后每 10 分钟一轮增量。**服务在跑时拒绝执行**（索引只有它一个写者），要立刻整体重建先 `--stop`；`--dry` 只统计不落盘（代价照付），口径见「全文搜索」一节 |
 | `agentacta-mcp` | **第二个命令名**（不是 `agentacta` 的开关）：以 MCP server 身份跑，stdio 传输、六个只读工具，给 Claude / Cursor / Qoder 当工具用。独立进程直读日志与索引，**不连 14570、不写任何文件**，口径见「作为 MCP server 接入（R31）」一节 |
 | `agentacta --version`（`-v`） | 打印版本号 + 服务脚本指纹（就是 `--where` 里那行「版本/指纹」，用来判断端口上跑的是不是这一版） |
 | `agentacta --help`（`-h`） | 打印用法（内容取的就是服务脚本开头的注释，不存在两份会各改各的用法） |
@@ -292,6 +293,13 @@ GET  /api/usage?force=1    磁盘占用（R30，见下面「磁盘占用」一�
                            结果缓存 60s（?force=1 绕开）；archiveCount=-1 表示 manifest 没记这条日期文件
                            （手工拷进来的），条数未知、页面显示 ?；sharedBy 非空 = 该 agent 与另一个 agent
                            指向同一份目录，行内各报各的、totals.logBytes 只算一次
+GET  /api/selftest         上一次回归自检的结果（R32，见下面「解析器自检」一节）。**只读 ~/.agent-acta/selftest.json**，
+                           服务端不跑任何测试。没跑过/读不动都返 200 + {ok:false, error, hint:"node test/selftest.mjs"}；
+                           有结果则原样透传 runner 写的字段（v, at, durationMs, self{version,build,parserRev},
+                           env{node,platform}, groups[{id,label,def,note}], rows[{file,title,group,status,ms,code,
+                           tail,reds[],note}], skipped[{file,title,group,why}], summary{total,pass,fail,timeout,error}）
+                           并添三个服务端算的标注：file（结果文件绝对路径）、ageMs（at 读不出时退到文件修改时间）、
+                           sameBuild / sameParserRev（结果出自哪版代码 vs 当前服务是哪版；不一致页面顶栏黄条）
 POST /api/agents           {name, path?} 添加
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
@@ -366,6 +374,19 @@ GET  /api/events           SSE：hello / update / remove / agents / settings / r
 GET  /api/settings         当前设置 {scanMs, choices, idleExitMs, idleChoices}
 POST /api/settings         {scanMs} 调整扫描节奏（0/1000/2000/3000/5000/10000，0=不实时更新；落盘并广播）
                            {idleExitMs} 调整空闲自停（0/1800000/7200000/21600000）
+GET  /api/alert            异常巡检规则与命中 {ok, rules, summary, hits[]}
+                            rules = {tokens:{on,val}, durMs:{on,val}, fail:{on,val,window}}（顶层三规则，
+                            保存于 config.alert，随 scanMs 同套机制持久化，重启服务仍在；全关 = 绝不打扰）
+                            summary = {count, agents[{agent,count,rules}]} —— count 是侧栏徽章数 / 「只看异常」条目数
+                            hits = 命中的完整条目 [{id, agent, rules[], time, dur, total, status, preview, project}]，
+                            按 time 降序（弹层点击行 -> 前端用 id 调 locateEntry 定位回主列表）
+POST /api/alert            {rules:{tokens,durMs,fail}} 整组替换规则（白名单校验，坏值回落默认），
+                            落盘 config.alert 并立刻重算命中 + 广播 alert 事件 → 徽章 / 只看异常即时刷新。
+                            返回 {ok, rules, summary}（不含 hit 明细，前端保存后另拉 GET 取列表）
+                            规则语义：tokens = 单轮 total（输入+输出+缓存）超阈值；durMs = 单轮耗时
+                            （轮内首条→末条时间差，含挂机/隔夜）超阈值；fail = 某 agent **最近 N 轮**
+                            （fail.window，最多 100）中失败占比（status != ok，1..100%）超阈值，命中该 agent 里构成失败的那几轮。
+                            GET 在 alertDirty 时先就地重算；扫描 / 规则改动 / 归档都会触发 recomputeAlerts。
 GET  /api/ctxwindows       上下文窗口表 {windows:[{name,value,builtin,user,off}], unknown:[{model,n}]}
                            这张表只服务于 claude 卡片的进度条**分母**：别的 agent 自带窗口字段，
                            claude 的转录里没有（请求体不落盘），只能按模型名查表。
@@ -474,6 +495,91 @@ GET  /api/archive/entry    单条冻结的详情快照 {entry}；agent/day/id �
 去掉开关能恢复 + 端点回显 skip）、三个端点、服务内自动归档（`AGENT_LOG_ARCHIVE_DELAY_MS`）、
 `--archive --list` 输出与「`--list` 单敲必须退 2」。
 
+## 全文搜索（搜索框回车 / `GET /api/search`，R33）
+
+**解决的问题**：页面搜索框过去是**纯客户端**过滤，只作用于已经拉回浏览器的窗口条目（占位符自己都写着
+「仅搜索当前 N 条」），而且只匹配「用户输入的前 300 字摘要 / 会话 / 模型 / 项目」——
+AI 回复正文、工具入参/返回压根不在条目上。于是「上周那次报错」「哪个工具超时了」一律搜不到。
+
+**怎么用**：在搜索框里敲词 = 照旧只筛当前窗口（免费、即时）；**按回车** = 走后端全库检索，
+结果直接接手卡片列表，顶部多一条横幅。横幅上那几行都是**必须看**的：
+
+```
+全文搜索「npm run build」 · 命中 2 条 · 已索引 3382/3564 条 · 未套用时间范围   [限定当前时间范围] [清除]
+```
+
+**三条口径（都是刻意定的，别当 bug）**：
+
+- **默认不套时间范围**。这是全文搜索存在的理由 —— 「上周那次报错」本来就在页面默认的最近两天之外。
+  想按当前日期区间收窄，勾横幅上的「限定当前时间范围」（会立刻重搜一次）。
+- **每条轮次正文上限 8000 字**，且是**逐段先截再兜总上限**（用户输入 4000 / AI 回复 4000 /
+  每个工具入参·返回各 800 / 每次调用正文 800）。不逐段截的话，一段长回复就能把额度吃干净、
+  把排在它后面的工具行全挤出索引 —— 而「哪一轮跑过那条命令」正是最常搜的。
+  环境变量 `AGENT_LOG_SEARCH_MAX_CHARS` 可改总上限。
+- **正文之外还搜条目的元信息**（输入摘要 / 会话 / 项目 / 模型 / 工具名）。这层是内存里的实时值、
+  不进索引。工具名必须走这条路：像 codearts 这种 `entryContent` 明确回 `tools: []` 的 kind，
+  工具名只存在于条目的 `toolNames` 上，不匹配它就永远搜不到「哪一轮跑过 Bash」。
+  命中元信息时片段上会带 `where`，页面因此能说清「命中：会话名」而不是摆一段看着不相干的正文。
+
+**索引落在哪、长什么样**：`~/.agent-acta/search/<kind>.json`，一个**源标识**一条记录：
+
+```jsonc
+{ "v": 1, "rev": 7, "files": [ { "a": "claude", "f": "<源标识>", "sig": "m:…:s:…:o:…",
+                                  "t": { "<轮次>": "该轮正文" } } ] }
+```
+
+- 条目 id **不冻进索引**（id 的构造规则属于各解析器），查询时用 `(源标识, 轮次)` 反查 `srcs` 拿 id。
+- `sig` = 扫描链 `files` 里那份**同一套**判活签名（整份重解析的 kind 用 `data.sig`，增量读的用 `mtime/size/off`）；
+  签名没变就整条跳过。扫描链里没有该源状态时退回 `fs.statSync` 兜底（见下）。
+- `rev` = `PARSER_REV[解析器 kind]`，对不上就**整片丢弃重扫**（与 `index/` 分片同一条纪律）。
+
+**什么时候建**：服务启动 **60 秒后**跑首轮（首轮不限量，一次建完），之后**每 10 分钟**一轮增量
+（只重建签名变过的源，稳态下就是当天动过的那几个会话）。载入（读回盘上的分片）是懒的、且只做一次。
+`LIB` / MCP 进程**只读不写**（`readOnly` 闸），`agentacta --search-reindex [--dry]` 是手动重建入口
+（**服务在跑时拒绝执行**：索引分片一个 kind 一整片，两边同时写就是丢更新；先 `--stop`）。
+
+**几条会以为是 bug 的地方**：
+
+- **「已索引 A/B 条」里的 A 可以小于 B**。A 是「反查得到、这一轮查得动」的条数，B 是扫描链当前认识的条数。
+  差额主要是两类：**没有可索引正文**的条目（源文件读不出来，或者这一轮本来就没有正文 ——
+  例如 atomcode 有一批 **0 字节 `.jsonl`**，对话其实在 `.snapshot` 里），以及**已滑出内存窗口**的条目。
+  两种都如实报在横幅上，不假装搜过。
+- **命中的条目可能「在当前内存窗口外」**（`stale`）。它们在索引里、盘上也还在，只是这一轮拿不到统计字段
+  就没法排序，所以这一轮不返回；源回来时立刻又能搜到。
+- **搜不到归档条目**。归档（R28）是刻意隔离的只读数据源，不进这个索引；它的关键词搜索在「历史归档」弹层里。
+- **正则模式**：把词当正则（`re=1`）。非法正则回 `400 + ok:false` 加原话，不会 500、
+  更不会落到 404 兜底被说成「接口不存在」。回溯过深的模式有 2 秒预算兜底。
+
+**两条「差点做错」的判活（改代码前先读）**：
+
+- **不能自己 `statSync` 源标识**：cursor / gemini 的源标识是**伪路径**（`'cursor:' + dir`），
+  一个目录算一个源、整份重解析，`files` 里记的是 `{m:0, s:0}`、真签名在 `data.sig`。
+  按「stat 不到 = 源没了」处理会把这**两家整家静默漏掉**（本机 714 条，占 13%）。
+  同理 `PARSER_REV` 要按**解析器 kind** 查（atomcode 的 `src.kind='atomcode'` 而 `files.kind='jsonl'`）。
+- **扫描链没有某源的状态 ≠ 不能索引**：atomcode 会话目录里有一批 0 字节 `.jsonl`，
+  `scanAtomcodeDir` 对它是 `if (s <= off) continue`（0 <= 0），在 `files.set` 之前就短路了；
+  可条目照旧由 `.meta` 产出来、`src.file` 指的正是这个空 jsonl。不加「退回 `fs.statSync`」这条兜底，
+  本机 **47 个源 / 885 条（占 25%）会被整批判成「源没了」**，连按会话名/模型名都搜不到。加上之后覆盖率 2679 → 3382。
+
+**接口**：
+
+- `GET /api/search?q=&re=1&agent=&agents=&project=&projects=&status=&from=&to=&limit=&offset=`
+  —— `from`/`to` **只在页面勾了「限定当前时间范围」时才传**；不传 = 不限时间。
+  返回 `{ ok, total, scanned, stale, capped, entries[], index, rangeLabel, agents, projects }`，
+  条目与 `/api/snapshot` 同形状、另加 `_snip = { pre, hit, post, where? }`（三段纯文本，页面自己转义再高亮）。
+  关键词为空 → 400；非法正则 → 400 + 原话。
+- `GET /api/search/status` → `{ ok, entries, files, total, building, unreadable, noState, bytes, at, maxChars, pruned }`
+  —— 横幅的「已索引 A/B」与「正在建」用的就是前四个；`pruned` 是 R34 加的，见下。
+- **记录按绝对路径认人**：一条记录只有在扫描链把它的源文件扫成条目、给出 `(源标识, 轮次) → id` 的映射之后
+  才**可能**被搜到，所以源不在本机的记录（跨平台/跨机器搬过来的、或日志已被产品删掉的）载入时就被剪掉
+  （`pruned` 报数，写进日志），留着只会让「已索引 A」虚高。被 LRU 淘汰但源还在盘上的记录**不受影响**，
+  那正是「合并而非重建」要保住的那批。
+
+**回归测试**：`node test/search-test.mjs`（30 条断言）。分两段：第一段拿**假 deps** 直接单测 `search.mjs`
+（增量跳过 / 只重建变了的源 / 大小写不敏感 / 片段保持原文大小写 / 非法正则不抛 / LRU 淘汰后正文留盘 /
+`rev` 失效 / `readOnly` 一个字节不写 / 元信息兜底层）；第二段起真服务走 `/api/search`，验接线、
+筛选口径与「不套时间范围」这条（fixture 里特意放了 6 天前的那一轮）。
+
 ## 数据与配置
 
 > **数据目录 2.0.0 起在 `~/.agent-acta/`。**沿革：最早在 `~/.atomcode/agent-log/`（那时它还只是个
@@ -503,6 +609,15 @@ GET  /api/archive/entry    单条冻结的详情快照 {entry}；agent/day/id �
     超了从最老的**整天文件**开始删；`skip`（agent 名数组）**按 agent 停掉归档**，
     **只停未来、绝不删已冻的文件**（写 `["cursor","trae"]` 这样）。与出厂默认同值的写法不会落盘。
     口径详见「历史归档（R28）」一节。
+  - `alert`（可选，R9）：异常巡检规则：`{tokens:{on,val}, durMs:{on,val}, fail:{on,val,window}}`。默认全关。
+    挂在同 scanMs 的持久化通道上：页面弹层「异常巡检」就是它的编辑器（POST /api/alert），
+    **保存即落盘、重启服务仍在**；三条规则全是顶层规则，只有 `fail` 在求值时**按 agent** 统计。
+    `tokens`：单轮 total（输入+输出+缓存）超 `val`（token）；`durMs`：单轮耗时
+    （轮内首条→末条时间差，含挂机/隔夜）超 `val`（毫秒）；`fail`：某 agent 最近 `window`（1..100）轮里
+    失败（status != ok）占比超 `val`（%），命中该 agent 构成失败的那几轮。全关 = 绝不打扰。
+    命中集合是**纯内存派生**（不落盘不占索引），任一规则/阈值改动或新日志扫完会就地重算并
+    广播 `alert` 事件，前端据此点亮侧栏徽章与「只看异常」，新产生的异常条目无需人工翻找。
+    口径详见「异常巡检（R9）」一节。
 - 索引：`~/.agent-acta/index/<kind>.json`（按格式分片，仅存带增量偏移的状态）
   - 每份索引带 `rev`，与解析器版本不符时该项整体丢弃、下次冷读一遍——改了统计口径又不想让页面报旧数字时用它。
 - 归档：`~/.agent-acta/archive/<agent>/<YYYY-MM-DD>.jsonl` + `manifest.json`（R28，条目级冻结；默认永久保留）
@@ -513,6 +628,27 @@ GET  /api/archive/entry    单条冻结的详情快照 {entry}；agent/day/id �
   条件是**页面全关（无 SSE 连接）且这段时间没有任何新日志**——正在跑会话就会一直续期。
   自停只是退出进程，配置与索引都在，下次开会话会被 hook 的 `--ensure` 重新拉起。
   临时调试可用 `AGENT_LOG_IDLE_MS=60000` 覆盖阈值（不落盘）
+
+## 异常巡检（R9）
+
+**解决的问题**：异常（单轮 token 爆表、单轮卡了很久、某 agent 失败率飙升）要命的是**不知道它发生了**，
+等手动翻列表才看到，往往已经过了半天。R9 让它**主动说出来**：侧栏多了「异常巡检」一项，
+命中时该项带红色角标（条数），请求日志列表多一个「只看异常」勾选框，点开弹层逐条查看并一键定位回主列表。
+
+三套规则**全在顶层**（不是 per-agent），保存即落盘 `config.alert`，**与 scanMs 同一套设置机制**——
+
+| 规则 | 求值对象 | 阈值 | 命中 |
+|------|---------|------|------|
+| 单轮 token 超阈值 | 每条日志 | total = 输入+输出+缓存 > N token | 该轮 |
+| 单轮耗时超阈值 | 每条日志 | 轮内首条→末条时间差（含挂机/隔夜）> N ms | 该轮 |
+| 失败率超阈值 | **按 agent** | 最近 N 轮（fail.window，1..100）中失败（status != ok）占比 > X%（1..100） | 该 agent 里构成失败的那几轮 |
+
+- 命中集合 `alertHits` 是**纯内存派生**，不落盘、不进索引；默认全关 = 绝不打扰。
+- 任何一轮扫描后（有新日志）或规则被改动时**就地重算**并广播一条 `alert` 事件
+  （带摘要 `summary` + 命中 id 列表），前端据它点亮徽章 / 更新「只看异常」集合，
+  于是**新产生的异常条目无需人工翻找即可被提示**（R9 验收点）。
+- 接口：`GET /api/alert` / `POST /api/alert`，详见「服务端 HTTP API」。
+- 回归：`node test/alert-test.mjs`（不发浏览器，走接口断言命中数与字段）。
 
 ## 磁盘占用（侧栏「磁盘占用」/ `GET /api/usage`，R30）
 
@@ -633,6 +769,141 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 ```
 
 stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-test.mjs`（协议/工具面/容错/只读/新鲜度/stdout 纯净六段）。
+
+## 解析器自检（侧栏「解析器自检」/ `GET /api/selftest`，R32）
+
+`test/` 下攒了三四十个回归脚本，改完一个解析器想知道有没有弄坏邻居，从前得挨个敲、挨个看终端。
+这一条把它们收成**一份机器可读的结果**，页面只负责把那份结果讲实话。两件事分开：
+
+| 谁 | 干什么 |
+|---|---|
+| `node test/selftest.mjs`（终端） | **唯一会跑测试的东西**。串行跑完选中的脚本，把结果写进 `~/.agent-acta/selftest.json` |
+| 服务端的 `GET /api/selftest` + 侧栏弹层 | **只读那份文件**，加上「多旧 / 出自哪版代码」三个标注（`ageMs` / `sameBuild` / `sameParserRev`）。服务端不 spawn 任何测试子进程 |
+
+为什么不做成页面上一个「跑一遍」按钮：一轮默认清单要串行起停二十来个服务、跑两分钟，这种副作用挂在弹层上
+就没人敢刷新了；跑的节奏得由人在终端里定。也不在这一页里「拿真日志重解析一遍」—— 那是
+`agentacta --doctor` 的活（见上面「自检」一节），两边各答各的问题。
+
+### runner 的三条口径
+
+- **串行，绝不并行**：脚本里的端口是硬编码的（`14592` 被 gemini / generic-jsonl / parser-rev 三个共用，
+  `14593`/`14594`/`14599`/`14652` 各有两个），还有 `%TEMP%\dsh-home` 这类固定名临时目录 —— 并行必互踩。
+- **成败只认退出码**：这些脚本没有统一的 JSON 结果协议，末行文案还有八个都是「✓ 全部通过」，光看文字分不出是谁。
+  超时、被信号打死、脚本自己 `exit 1` 三者**判得分开**（超时不是「解析器坏了」，报错了要说清是哪一类）。
+- **默认清单必须不依赖仓库外的东西**：要 `../dist` 历史包的、要真实 `~/.dsh` 的、靶子是常驻 14570 的，
+  全部另立分组、**默认不跑**，并把「为什么不跑」随结果一起写出去（页面据此解释「为什么这里少了一类测试」）。
+  名字里带 `probe` / `bench` 的那几个连失败概念都没有（找不到目录也退 0），永久排除 —— 一个永远绿的检查比没有检查更糟。
+
+```bash
+node test/selftest.mjs                    # 默认组：static / parser / cli，约两分钟
+node test/selftest.mjs --only page        # 前缀或标题里含这个词的都算命中
+node test/selftest.mjs --group parser     # 只跑一组
+node test/selftest.mjs --all              # 连默认不跑的组一起跑（要看本机脸色）
+node test/selftest.mjs --json             # 结果 JSON 同时打到 stdout
+node test/selftest.mjs --timeout 60000 --out /tmp/r.json   # 单脚本超时 / 换落点
+```
+
+新加脚本必须登记进 runner 的 `SUITES`（分组 + 一句话标题；非默认组还必须写 `why`）——
+没登记的脚本 runner 会在开头点名警告，`test/selftest-contract-test.mjs` 还会把它判成红。
+
+### 结果文件为什么在 `~/.agent-acta/` 而不是仓库的 `test/` 下
+
+`npm pack` 的 `files` 不含 `test/`，而常驻服务跑的正是全局安装那一份（`agentacta --where` 可看路径）。
+路径要是跟着代码目录走，服务读到的永远是「还没跑过自检」。跟着 `HOME` 走，源码树里的 runner 和全局包的服务
+才读到同一个文件。代价是**它记的是「哪一版代码、什么时候跑的」**：改了代码后旧结果照样在，
+所以页面必须拿 `sameBuild` 警告，不能让人把上一版的绿当成这一版的。
+
+### 页面上每一栏的意思
+
+- 顶部黄条：结果出自另一版代码（`sameBuild:false`）。若 `sameParserRev` 仍为真，会补一句「口径倒是没变」。
+- 「这次没跑的 N 项」：按分组列出，每条带 runner 写下的 `why`。这一栏在，页面才不会把「默认清单全绿」说成「测试全过了」。
+- 不绿的行：把脚本里带 `✗` 的那几行原样摊开（最多 12 条），另有末行摘要与退出码。
+- 「断言红 / 超时 / runner 没收住」三种红分开标：处置方式完全不同 —— 前两个查代码，最后一个查环境。
+
+回归：`test/selftest-api-test.mjs`（接口的透传 / 版本章 / 年龄 / 没跑过与读不动分得开）、
+`test/selftest-contract-test.mjs`（runner 自己的四条口径，含一条「真红必须判成红」的替身演）。
+
+## 跨平台（mac / Linux / 鸿蒙 PC，R34）
+
+**一句话**：解析与展示那一半本来就与平台无关，平台相关的只有「去哪些目录找日志」和少数几个平台专属动作。
+开发机是 Windows，所以 mac / Linux 的路径分支是靠 `test/platform-test.mjs` **注入 platform/home/env**
+钉住的（能在 Windows 上跑），不是靠读代码猜 —— 端到端的真机验证仍未做过，见本节末尾「验证边界」。
+
+### 与平台无关的那一半
+
+- **全部解析器**：只认文件内容，不碰路径分隔符、不调平台专属 API（`parsers/discovery.mjs` 头部的承诺）。
+- 索引分片、归档文件、页面、HTTP API、SSE、MCP 工具面 —— 都是平台无关的读写与格式。
+- `--open` 按平台走 `start` / `open` / `xdg-open`；`--client` 的 Electron 运行时按平台装（`electron.exe` / `electron`，
+  首次执行时由 `npm install electron@44` 拉当前平台的预编译包）；`--stop` 只在 win32 调 `taskkill`，POSIX 走信号。
+  hook 安装（`--install-hooks`）写的是 `node "<自身路径>" --ensure`，路径统一成正斜杠，两个平台都吃得下。
+
+### 平台相关的那一半：候选根目录
+
+`parsers/discovery.mjs` 的 `basesFor()` 是**唯一**按 `process.platform` 分支的地方：
+
+| 平台 | 除各名字的 `~/.<name>` 外还铺 |
+|---|---|
+| `win32` | `%APPDATA%\<name>`、`%LOCALAPPDATA%\<name>` |
+| `darwin` | `~/Library/Application Support/<name>`、`~/.config/<name>` |
+| `linux` / 鸿蒙 PC / 其他 POSIX | `$XDG_CONFIG_HOME`（默认 `~/.config`）`/<name>`、`~/.local/share/<name>` |
+
+几条**只在特定平台**才铺的补丁路径：doubao 的 `%LOCALAPPDATA%\DoubaoWork\…\workspace` 仅 win32；
+opencode 的 `~/.local/share/opencode` 与 minimax 的 `~/.minimax/v2/sessions` 三平台都补（它们本来就长这样）。
+
+### 平台专属能力（不是 bug）
+
+- **trae 的 SQLCipher 密钥抓取只有 Windows**（`tools/grab-trae-key.ps1` 是 PowerShell 脚本，服务端 `traeCaptureSupported()`
+  直接判 `win32`）。mac / Linux 上 trae 退到 `renderer.log` 那条路：轮次、耗时、工具照常，**token 与 AI 正文拿不到**。
+- **doubao** 的自动发现只在 Windows 补那条深路径，别的平台要手工添加。
+
+### 换机器 / 换平台：整个 `~/.agent-acta` 搬过去会怎样
+
+三份状态各有各的自愈方式，都是**载入时按本机磁盘校验**，不需要手工清：
+
+| 状态 | 搬过去之后 |
+|---|---|
+| 扫描索引 `index/<kind>.json` | `loadIndex` 恢复每条 state 前 `statSync` 校验 `mtime/size`，对不上就丢弃让它重扫（老代码就有） |
+| 全文索引 `search/<kind>.json` | **R34 新增**：载入时按 `sourceAlive` 剪掉「源不在本机」的记录（记录是按绝对路径认人的，跨平台一整片对不上），剪掉的条数进日志与 `/api/search/status.pruned`；盘上那份借下一次落盘清干净 |
+| `config.json` 里的 agent 根 | `source: auto` 的会自己摘掉再重新发现；**手工加的一直留着**（0 条），`--doctor` 会点名，且 R34 起会额外提示「这是 Windows 的路径形态，而当前平台是 darwin，像是从别的平台搬过来的配置」 |
+
+`widget-runtime/` 里那份 Electron 是**按平台编译**的：搬到 mac 上找不到 `dist/electron`（只有 `electron.exe`），
+`--client` 会自动重装一份当前平台的，不用手工删。`archive/` 是自描述的（`manifest.json` + 按天 JSONL，
+详情快照就在里面），换平台照样能翻。pid 文件不作数（判活一律以端口为准）。
+
+### 文件权限（POSIX 才有的问题）
+
+这三处落的都是**明文对话**（归档是完整快照、全文索引是正文、扫描索引是元信息与路径）。R34 起在 POSIX 上
+按私有建 —— 目录 `0700`、文件 `0600`（win32 上 `mode` 无副作用，那边的 `chmod` 只管只读位）：
+
+| 位置 | 权限 | 老文件 |
+|---|---|---|
+| `search/` | `0700` / `0600` | **写的时候顺带 `chmod` 收回来**（它是缓存，没有共享的用法） |
+| `index/` | `0700` / `0600` | 不动（`writeFileSync` 的 `mode` 只对新建文件生效） |
+| `archive/` | `0700` / `0600` | 不动 —— **刻意的**：归档是用户可见的数据，有人可能故意放在共享位置让同事读或在网络上备份，悄悄改老文件会砸掉那种用法 |
+
+`writeFileSync` 的 `mode` 只对**新建**的文件生效，所以早先版本写下的 0644 分片/归档不会自动转过来；
+想一次收干净：`chmod -R go-rwx ~/.agent-acta`。macOS 的家目录默认就是 0700，这三处在 mac 上本来也不暴露。
+
+### 验证边界（如实说）
+
+- 已在**真机验证**的：Windows（本项目的开发与日常使用平台）。
+- 未被真机验证、但有测试钉住的：darwin / linux 的候选目录展开、别名、平台归属判定、换平台的索引剪枝
+  —— `test/platform-test.mjs`（37 条断言，随默认回归清单跑，任何平台都能跑）。
+- **测试脚手架本身已不是 Windows 专有的**（R34 补的一遍）：
+  - 隔离用的目录链接统一走 `test/lib/iso.mjs` 的 `linkDir()` —— win32 上等价于 `mklink /J`（同样不需要
+    管理员权限），POSIX 上就是普通目录符号链接。此前 4 个脚本直接 spawn `cmd /c mklink`，mac/Linux 上必然失败；
+  - `import.meta.url` 取路径统一成 `fileURLToPath()`（34 个脚本）。此前有两种写法，其中
+    `…pathname.replace(/^\//, '')` **在 POSIX 上就是错的**（把开头的 `/` 当盘符前缀剥掉，得到相对路径，
+    spawn 出去的服务根本起不来）；另一种只是碰巧对，但走 URL 的 `pathname` 遇到带空格或中文用户名的
+    路径会被百分号编码。这一条在换机后是高发场景；
+  - 「跨卷搬迁」那条用例原先写死 `D:\`，改成按 `st.dev` 找一块**真的与家目录不同设备**的卷
+    （win32 试 D:/E:/F:，POSIX 试 /Volumes、/media、/mnt），找不到就打印原因跳过，而不是默默不跑；
+  - `platform-test.mjs` 第 6 段是一条静态体检：**用到 `linkDir` / `fileURLToPath` 却没 import 的脚本直接点名**。
+    加它是因为这类错 `node --check` 拦不住（那是语法检查，这是运行到那一行才炸的 ReferenceError），
+    而 real / release / slow / none 四组的脚本默认清单里不跑 —— 今晚这两类各栽了一次，都是慢组/真机组才炸。
+- 仍未验过的：mac / Linux 上的端到端（首扫、各 agent 解析、页面、桌面卡片）。上面这几刀是**把已知的
+  平台专属机制拆掉**，不等于真机跑过 —— 第一次在 mac/Linux 上跑 `node test/selftest.mjs` 时，
+  要按「第一次上这台机器」的心态看待结果。
 
 ## 常见问题
 

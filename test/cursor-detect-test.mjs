@@ -27,8 +27,9 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const NEW_SERVER = path.join(ROOT, "..", "agent-acta-server.mjs");
 const OLD_TGZ = path.join(ROOT, '..', '..', 'dist', 'agent-log-viewer-1.3.0.tgz');
 const REAL_TRANSCRIPT = path.join(os.homedir(), '.cursor', 'projects', 'f-centos-next-admin',
