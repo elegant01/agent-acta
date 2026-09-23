@@ -73,6 +73,7 @@
       @fail-toggle="fStatus = fStatus==='error' ? '' : 'error'; updateHash()"
       :search-on="searchOn" :search-q="searchQ" :search-regex="searchRegex" :search-busy="searchBusy"
       :search-narrow="searchNarrow" :search-error="searchError" :search-meta="searchMeta"
+      :search-capped="searchCapped" :search-hits-count="searchHits.length"
       @search-run="runSearch()" @search-clear="clearSearch()" @search-toggle-narrow="toggleSearchNarrow"
       :shown="shown" @load-more="shown += STEP"
       :expanded-id="expandedId" :secs="secs" :call-open="callOpen" :tool-json-fold="toolJsonFold" :full-ids="fullIds"
@@ -278,6 +279,7 @@ const app = createApp({
     const searchError = ref('');
     // 覆盖度说明：服务端 /api/search/status 的索引情况 + 本次查询的 stale/unreadable，合成横幅要的那几个数
     const searchMeta = ref({ entries: 0, total: 0, building: false, stale: 0, unreadable: 0 });
+    const searchCapped = ref(false);  // 这一轮的命中被服务端单轮 limit 截了（横幅必须说出来，不然「命中 200 条」看着像全库就 200 条）
     let searchSeq = 0;                // 已发出的搜索序号：连按回车时作废旧响应（同 sessSeq 的做法）
     // 深链带来的搜索（#q=…）：restoreFromHash 只登记、不请求（那时首扫可能还没完），
     // 由启动那一批请求里的 bootstrap 真正触发一次。
@@ -425,9 +427,10 @@ const app = createApp({
         if (searchNarrow.value && fDates.value) { p.set('from', fDates.value[0]); p.set('to', fDates.value[1]); }
         const j = await getJSON('/api/search?' + p.toString());
         if (seq !== searchSeq) return;   // 连按回车：旧响应直接丢，别让它盖掉新结果
-        if (!j.ok) { searchError.value = j.error || '搜索失败'; searchOn.value = true; searchHits.value = []; return; }
+        if (!j.ok) { searchError.value = j.error || '搜索失败'; searchOn.value = true; searchHits.value = []; searchCapped.value = false; return; }
         searchQ.value = q;
         searchHits.value = j.entries || [];
+        searchCapped.value = !!j.capped;   // 服务端算的是「命中数 > 这一轮的 limit」，取回来的这批是被截后的
         searchMeta.value = {
           entries: (j.index && j.index.entries) || 0, total: (j.index && j.index.total) || 0,
           building: !!(j.index && j.index.building), stale: j.stale || 0, unreadable: (j.index && j.index.unreadable) || 0,
@@ -438,7 +441,7 @@ const app = createApp({
         expandedId.value = null;        // 旧展开态属于旧列表，留着会指向一张不在列表里的卡片
         updateHash();
       } catch (err) {
-        if (seq === searchSeq) { searchError.value = err.message; searchOn.value = true; searchHits.value = []; }
+        if (seq === searchSeq) { searchError.value = err.message; searchOn.value = true; searchHits.value = []; searchCapped.value = false; }
       } finally {
         if (seq === searchSeq) searchBusy.value = false;
       }
@@ -449,7 +452,7 @@ const app = createApp({
     // 于是清完立刻显示「匹配 0 条」，看着像清除按钮坏了。清除就该把用户送回原来的样子。
     function clearSearch() {
       searchSeq++;                      // 作废在途响应，否则慢回来的那次会把列表又切成命中集
-      searchOn.value = false; searchHits.value = []; searchError.value = '';
+      searchOn.value = false; searchHits.value = []; searchError.value = ''; searchCapped.value = false;
       searchQ.value = ''; searchBusy.value = false;
       fSearch.value = '';               // 同一次「返回」的一部分，见上面的理由
       shown.value = STEP;
@@ -1742,7 +1745,7 @@ const app = createApp({
       sessVisible, sessReq, openSession, fmtDurBig,
       locateEntry,
       // R33 全文搜索：状态与两个动作交给 aa-log-view 渲染与转发（数据本身仍在根里，见头部契约）
-      searchOn, searchQ, searchRegex, searchBusy, searchNarrow, searchError, searchMeta,
+      searchOn, searchQ, searchRegex, searchBusy, searchNarrow, searchError, searchMeta, searchCapped, searchHits,
       runSearch, clearSearch, toggleSearchNarrow,
       pickAgent, pickProject, pickRange, updateHash,
       statsVisible, statsReq, openStats, onStatsAgentChange, TrendCharts,

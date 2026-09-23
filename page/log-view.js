@@ -101,11 +101,14 @@ AACTA.LogView = {
       <!-- R33 全文搜索的结果条（只在搜索态出现）。三件事必须写全，少一件就会误导：
            ① 搜的是什么词；② 命中多少；③ **索引覆盖到哪了** —— 索引是后台一点点建的，
            没建完时「没搜到」的意思是「还没索引到」，不写出来就会被读成「没有这条日志」。
-           另有两条如实交代：读不出源文件的条数、以及命中里有多少条已滑出内存窗口。 -->
+           另有三条如实交代：读不出源文件的条数、命中里有多少条已滑出内存窗口、以及这一轮被服务端
+           单轮条数上限截断了吗（capped —— 少了这条，「命中 200 条」会被读成全库就 200 条）。 -->
       <div v-if="searchOn" class="search-bar">
         <span>全文搜索「<b>{{ searchQ }}</b>」<template v-if="searchRegex">（正则）</template> · 命中 <b>{{ filtered.length }}</b> 条</span>
         <span v-if="searchError" class="sb-err">· {{ searchError }}</span>
         <template v-else>
+          <span v-if="searchCapped" class="sb-meta"
+            :title="'服务端这一轮只取回前 ' + searchHitsCount + ' 条（/api/search 的 limit，默认 200），全库命中其实更多 —— 上面那个「命中 N 条」说的是取回来的这些。要看得更全：换更具体的词、勾「限定当前时间范围」，或先用侧栏把 agent / 项目收窄'">· 命中不止这些，本次只取回 {{ searchHitsCount }} 条</span>
           <span class="sb-meta">· {{ searchMeta.building ? '索引构建中，已覆盖' : '已索引' }}
             {{ searchMeta.entries || 0 }}/{{ searchMeta.total || 0 }} 条</span>
           <span v-if="searchMeta.stale" class="sb-meta"
@@ -208,6 +211,10 @@ AACTA.LogView = {
     searchNarrow: { type: Boolean, default: false },
     searchError: { type: String, default: '' },
     searchMeta: { type: Object, default: () => ({}) },
+    // capped 由服务端算（命中数 > 这一轮的 limit），页面只负责把它说出来；hits 数是取回来的条数，
+    // 不是全库命中数 —— 横幅上那两个数各说各的，正是这条提示要防的误读。
+    searchCapped: { type: Boolean, default: false },
+    searchHitsCount: { type: Number, default: 0 },
     // 卡片与详情：expandedId 决定哪张展开（也决定「收起」按钮让位），secs 是当前展开卡那三个长列表视图
     expandedId: { type: [String, Number], default: null },
     secs: { type: Object, default: null },
