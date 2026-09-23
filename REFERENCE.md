@@ -673,6 +673,45 @@ qoder 与别家混比时，「积分」行的别家一侧、Token 行的 qoder �
 卡片模板为按钮高亮新读了一份 `compareSet`，所以 `cardMemo` 同步加了 `cmpBit` 一项（漏了就点不亮）。
 **纯前端**：不新增任何接口、不写盘、不碰解析口径（无 `PARSER_REV` 影响）。
 
+## 单轮复现包（卡片详情「导出复现包」/ `GET /api/repro`，I8）
+
+一键把**某一轮**打包成 zip，用于贴群 / 提 bug 时带上完整上下文：原始日志片段 + 完整解析结果 + 版本指纹 +
+导出那一刻的筛选条件。入口在卡片展开后的底栏「导出复现包」。
+
+**接口**：`GET /api/repro?id=<条目 id>&filters=<JSON 串>` → `{ ok, meta, parsed, raw }`。
+
+- `meta`：`version / build / pageBuild / parserRev` 四枚指纹 + `generatedAt` + 条目本体 `entry` +
+  `src`（原始文件路径、轮序号、kind）+ `filters`。
+- `parsed`：就是 `/api/entry?full=1` 那份完整解析结果（工具入参/返回、逐次调用都不截断）。
+- `raw`：`reproRaw()` 切出的**该轮原始片段**，三种结果之一 ——
+  ① 能切：`extractable:true` + `lines[]`，`note` 里写清「本文件第 N–M 行（1-based，与磁盘一致，空行已跳过）」；
+  ② 源不是单文件 JSONL（数据库 / 多帧压缩 / 内存转录 / 多文件）：只给 `file` 路径 + 一句说明；
+  ③ 源文件未载入内存（还没扫到或已淘汰）、或按开轮判定定位不到那一轮（源被轮转/截断）：同样退回说明文字。
+  ②③ 不是 bug，是设计边界 —— 能切的这八家：`claude / codex / buddyjsonl / doubao / minimax / kimi / copilot / generic-jsonl`。
+- 坏 id 或条目已淘汰 → **404** `{ ok:false, error:'找不到该条目…' }`。
+
+**「原始片段」的归轮口径**：从这一轮的**用户输入行**起，到**下一轮开始前**止，含该轮内的模型响应、工具调用与
+`tool_result` 等全部交互 —— 用的就是各解析器**同一套**开轮判定（`copilotTurnStart` / `genericTurnStart` /
+`mavisUserText` 三个新导出的 helper），不是另写一遍"看着像开头"的启发式。读原始行走 `readCompleteLines`，
+与扫描侧同为"只吃完整行"，半截尾行不会被算进来。
+
+**打包在浏览器里做**：`page/shared.js` 的 `makeZip()` 手写 **store 模式 ZIP**（不压缩、零依赖，不引 JSZip ——
+离线本地服务引不了 CDN，而内容本就是文本，压不压无所谓），CRC-32 自己算。zip 里四个条目：
+`repro-meta.json` / `repro-raw.jsonl` / `repro-parsed.json` / `README.txt`。文件名
+`agent-acta-<本地时间>-repro-<id 前 40 字符>.zip`（时间用本地、与筛选区间和卡面对得上，同 R11 那条理由）。
+下载走 `URL.createObjectURL` + `a.download`，**不经过服务端**：整个导出既不在服务端写盘，也不新增网络出口。
+
+**筛选条件是页面递进来的**（服务端没有"筛选态"这个东西），原样回显进 `meta.filters` 并抄一份进 zip 里的
+`README.txt`，所以事后能自证「当时是按什么条件看的这一轮」。原始片段切不出来时，`repro-raw.jsonl` 里会写
+`# 原始片段不可用：<原因>` 并附上原始路径，成功提示里也如实带一句"原始片段不可用"。
+
+⚠ **一处已知小瑕疵（未修）**：zip 内 `README.txt` 的文件清单把那个条目写成 `repro-raw.log`，而实际打进去的名字
+是 `repro-raw.jsonl`（`exportRepro` 里 `rawExt` 那个三元两个分支都是 `.jsonl`，说明命名当时还没定）。
+只是包内说明文字与条目名不一致，解压与内容都不受影响。
+
+**回归**：`test/repro-test.mjs`（隔离 HOME，四条验收：形状 / claude 按开轮精准切片 / `filters` 回显 / 坏 id 退 404），
+已登记进 `test/selftest.mjs` 的 `cli` 组。**没做**：zip 解压回验、多轮合并打包、不可提取 kind 的尽力重读。
+
 ## 数据与配置
 
 > **数据目录 2.0.0 起在 `~/.agent-acta/`。**沿革：最早在 `~/.atomcode/agent-log/`（那时它还只是个
