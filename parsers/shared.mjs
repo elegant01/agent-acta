@@ -65,6 +65,11 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
   // Anthropic 风格消息流（message.role / message.content），每行带 usage/model/stopReason。
   // 逐行 off 续读语义与 claude/doubao 完全一致，故进 OFF_KINDS。
   'minimax',
+  // openclaw（OpenClaw）：<stateDir>/agents/<id>/sessions/<uuid>.jsonl 是追加式会话树
+  // （首行会话头 + 其后逐行 message/session_info/model_change/custom/compaction 条目），
+  // 逐行 off 续读语义与 claude/doubao 完全一致，故进 OFF_KINDS。
+  // ⚠️ 同目录的 <uuid>.trajectory.jsonl 是另一份视图，扫描时按文件名显式排除（见 parsers/openclaw.mjs）。
+  'openclaw',
   // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，逐行 off 续读语义与 claude 完全一致。
   // 它的「**rules** 口径」版本不按 kind 走、按 **agent 走**（同一 kind 下每个 agent 的 rules 可以
   // 各不相同），版本号 rulesRev / 指纹 rulesHash 随 config 一起落盘，由主文件在 loadIndex 恢复时
@@ -99,6 +104,14 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             老 index 的轮没有这些字段，不 bump 的话 qoder 卡片会全显 0。
 // claude:6 —— 用户中断开卡标 aborted："[Request interrupted by user]" 不再混在真实请求里当 ok，
 //             落盘 turns 每轮多了 aborted 字段，老 index 没有，bump 让 claude 系（claude/qoder/qoder-cn）重扫。
+// claude:8 —— I14 会话命名（2026-09-23）：落盘 turns 每轮多了 name（取产品自写的 ai-title，
+//             兜底 last-prompt），会话列表拿它替掉裸 UUID。data 多了 title / lastPrompt 两个字段。
+//             ⚠️ 这一笔**必须** bump：ai-title 平均落在文件 48.8% 处，老会话的标题早已落在 `off`
+//             跳过的那一段里，不重扫的话只有新会话有名字 —— 正是最容易被误判成「功能没生效」的形状。
+// claude:9 —— I15 工作指纹（2026-09-23）：落盘 turns 每轮多了 branch / permMode / cliVer
+//             （git 分支 / 权限模式 / 产品版本），data 多了 curBranch / curVer / curPerm 三个游标。
+//             这三个字段在**每一行**都有（几乎整个转录都带 gitBranch / version），老 state 没有、
+//             且 off 已推到文件尾 ⇒ 不 bump 的话老会话永远显示「无此维度」，重扫补不回来。
 // doubao:1 —— 首次接入（R26）。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 model/usage 字段）
 //             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来。
 // minimax:2 —— 口径修正（2026-09-21 真库复核）：① usage.input **不含** cache（totalTokens =
@@ -117,7 +130,18 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 // buddyjsonl:5 —— 开轮按用户消息 id 去重：源会把同一条用户消息重写一次（jsonl 只追加 → 两行同 id，
 //             第二行把同一段话包进 <user_query>），不去重就一张卡变两张（本机 149 份会话实测 7 对）。
 //             另：data 多了 uids 字段（已见用户消息 id），落盘内容变了，同样必须 bump。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 7, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 3, tracework: 3, doubao: 8, minimax: 2, 'generic-jsonl': 1 };
+// openclaw:1 —— 首次接入。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 name/compaction 字段）
+//             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来（同 doubao:1 的逻辑）。
+//    · 不在 OFF_KINDS 里的 kind（dsh/gemini/cursor/opencode/zcode/hermes/traedb/mimocode）
+//      也**可以**登记编号 —— 它在那儿不管 index 落盘（本就不落），管的是
+//      `~/.agent-acta/search/` 那份全文索引分片：search.mjs 用 revOf(kind) 比对分片里的 rev，
+//      对不上就整片丢弃重扫（见 search.mjs loadSearch）。口径变了不 bump，老分片会一直
+//      按旧键（turn 下标）返回正文 —— 页面搜到的「这一轮」可能张冠李戴，且不会自愈。
+// mimocode:1 —— 首次登记（2026-09-24）：口径从「一条 message = 一条 entry」改为
+//             「一条 user message 开一轮 = 一条 entry」（轮内 assistant message 聚合，
+//             rounds=轮内 LLM 调用数）。turn 下标语义整个变了，老搜索分片的键会对到错轮，
+//             必须 bump 让它作废重扫。
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 9, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

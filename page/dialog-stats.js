@@ -81,6 +81,9 @@ AACTA.DialogStats = {
       <div class="st-tabs">
         <span class="st-tab" :class="{on: stats.tab==='day'}" @click="stats.tab='day'">按天明细（{{ stats.days.length }}）</span>
         <span class="st-tab" :class="{on: stats.tab==='model'}" @click="stats.tab='model'">按模型（{{ statsModels.length }}）</span>
+        <!-- I15 工作指纹：git 分支 / 权限模式 / 产品版本。切入时才拉 /api/work（复用当前筛选），
+             不随统计打开自动请求 —— 与「时延分析」同款懒加载 -->
+        <span class="st-tab" :class="{on: stats.tab==='work'}" @click="stats.tab='work'; loadWork()">工作指纹</span>
         <!-- R8：时延分析 tab，切入时才拉 /api/analyze（复用当前筛选），不随统计打开自动请求 -->
         <span class="st-tab" :class="{on: stats.tab==='lat'}" @click="stats.tab='lat'; loadAnalyze()">时延分析</span>
       </div>
@@ -145,11 +148,66 @@ AACTA.DialogStats = {
             </div>
           </div>
         </template>
+        <template v-else-if="stats.tab==='work'">
+          <!-- I15 工作指纹：三个维度各自的分桶表。要点都在 note 里说清：
+               ① 只有 claude 源有这三样（covered 如实列出）；别家「无此维度」不印 0；
+               ② 值取轮内最后一次声明，未声明的轮落在「未声明」行；
+               ③ token 列是绝对数，条形按本次最大的一档归一。 -->
+          <div class="st-note" v-if="workData">
+            <template v-if="workData.covered.length">数据源：<b>{{ workData.covered.join(' / ') }}</b>（工作指纹只有这些 agent 的日志里带；其余 agent 一律不印 0，如实标「无此维度」）。</template>
+            <template v-else>当前筛选里没有带工作指纹的 agent（工作指纹只在 claude 日志里）。</template>
+            · 值取轮内<em>最后一次声明</em>（会话中途切分支/切权限，后面的才是当前值）· 未声明/无此维度的轮单列「未声明」，不冒充默认值。
+            <span class="ana-refresh" @click="loadWork">重新统计</span>
+          </div>
+          <div class="wf-dims" v-if="workData">
+            <!-- 维度选择：三个维度的表格共用一块屏，点标签切换（与 ana.sub 同一模式） -->
+            <div class="ana-tabs">
+              <span class="st-tab" :class="{on: work.dim==='branch'}" @click="work.dim='branch'">git 分支</span>
+              <span class="st-tab" :class="{on: work.dim==='permMode'}" @click="work.dim='permMode'">权限模式</span>
+              <span class="st-tab" :class="{on: work.dim==='cliVer'}" @click="work.dim='cliVer'">产品版本</span>
+            </div>
+            <div v-loading="work.loading" class="ana-body">
+              <template v-if="workRows.length">
+                <div class="sess-sum">
+                  <span>共 <b>{{ workData.totals.count }}</b> 轮</span>
+                  <span>合计 <b>{{ fmtN(workData.totals.total) }}</b> token</span>
+                  <span>总耗时 <b>{{ fmtDurBig(workData.totals.dur) }}</b></span>
+                  <span v-if="curDim.noVal">未声明 <b>{{ curDim.noVal }}</b> 轮</span>
+                </div>
+                <div class="wf-note">条形长度 = 该档 token 占合计的比例（绝对占比，不按第一名归一）；失败轮数只数 status=error 的轮。</div>
+                <div class="ana-list">
+                  <div v-for="(r, i) in workRows" :key="r.key" class="ana-row wf-row">
+                    <span class="sn">#{{ i + 1 }}</span>
+                    <span class="st-preview wf-key" :title="r.key">{{ r.key }}</span>
+                    <span class="st-mtrack"><i class="st-mseg" :style="{ width: r.w + '%', background: 'var(--s-in)' }"></i></span>
+                    <span class="wf-num">{{ fmtN(r.total) }}</span>
+                    <span class="wf-share">{{ r.shareText }}</span>
+                    <span class="wf-cnt">{{ r.count }} 条<template v-if="r.err"> · <b class="wf-err">{{ r.err }} 失败</b></template></span>
+                    <span class="wf-dur">{{ fmtDurBig(r.dur) }}</span>
+                  </div>
+                  <!-- 未声明/无此维度单列一行：token 恒为 0（无此维度的 agent 本来就没有这些字段的 token 也一样被算进 total？）
+                       注意：noValTotal 是这些轮的 token，照样要显示出来，否则「各行 + 未声明」对不上 totals -->
+                  <div v-if="curDim.noVal" class="ana-row wf-row wf-noval">
+                    <span class="sn">—</span>
+                    <span class="st-preview wf-key">(未声明 / 无此维度)</span>
+                    <span class="st-mtrack"></span>
+                    <span class="wf-num">{{ fmtN(curDim.noValTotal) }}</span>
+                    <span class="wf-share">{{ curDim.noValShareText }}</span>
+                    <span class="wf-cnt">{{ curDim.noVal }} 条</span>
+                    <span class="wf-dur">{{ fmtDurBig(curDim.noValDur) }}</span>
+                  </div>
+                </div>
+              </template>
+              <div v-else-if="!work.loading" class="empty">当前筛选里没有带工作指纹的条目</div>
+            </div>
+          </div>
+        </template>
         <template v-else>
           <div class="ana-tabs">
             <span class="st-tab" :class="{on: ana.sub==='lat'}" @click="ana.sub='lat'">最慢轮</span>
             <span class="st-tab" :class="{on: ana.sub==='tools'}" @click="ana.sub='tools'">工具调用</span>
             <span class="st-tab" :class="{on: ana.sub==='cache'}" @click="ana.sub='cache'">缓存命中率</span>
+            <span class="st-tab" :class="{on: ana.sub==='fail'}" @click="ana.sub='fail'">工具失败画像</span>
           </div>
           <div class="st-note">
             耗时 = 各轮「首条记录 → 末条记录」的时间差（含挂机/隔夜，p95 会被少数超长轮拉高）。
@@ -192,7 +250,7 @@ AACTA.DialogStats = {
                 </div>
               </template>
               <!-- 缓存命中率排行：命中率最高的 TopN（命中率 = 缓存 / 合计） -->
-              <template v-else>
+              <template v-else-if="ana.sub==='cache'">
                 <div class="sess-sum">
                   <span>共 <b>{{ ana.data.count }}</b> 轮</span>
                   <span>有 token 记录的轮 <b>{{ ana.data.byCacheRate.length }}</b> 轮（取命中率 Top {{ ana.data.byCacheRate.length }}）</span>
@@ -204,6 +262,50 @@ AACTA.DialogStats = {
                     <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
                     <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
                     <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }} · 缓存 {{ fmtN(s.tcache) }}</span>
+                  </div>
+                </div>
+              </template>
+              <!-- I6 工具失败画像：分子 = 搜索分片里逐轮的 tools[].error 计数，分母 = 同一批轮上的 toolNames 次数 -->
+              <template v-else>
+                <div class="st-note">
+                  只认解析器落好的<b>结构化工具失败标志</b>（<code>tools[].error</code>），一个字正文都不扫 ——
+                  「输出里恰好写着 error」不算失败。失败数按<b>工具名 × agent</b> 分桶，<b>不跨 agent 并名字</b>
+                  （同一家里 <code>Edit</code> 与 <code>edit</code> 是两种写法，跨家同名更是两回事）。
+                  <span class="ana-refresh" @click="loadAnalyze">重新统计</span>
+                </div>
+                <div class="sess-sum">
+                  <span>共 <b>{{ ana.data.count }}</b> 轮</span>
+                  <span>带工具调用的轮 <b>{{ tfSum.turns }}</b></span>
+                  <span>已核对 <b>{{ tfSum.known }}</b><i v-if="tfSum.unknown"> · 另有 <b>{{ tfSum.unknown }}</b> 轮还没索引到（不算进分母）</i></span>
+                  <span>含失败工具的轮 <b>{{ tfSum.failTurns }}</b><template v-if="tfSum.known">（{{ fmtPct(tfSum.failTurns / tfSum.known) }}）</template></span>
+                </div>
+                <div v-if="tfSum.building" class="st-note">后台正在建索引，「已核对」还会往上涨 —— 现在这张画像是不全的。</div>
+                <div v-if="tfRowsView.length" class="st-note tf-howto">
+                  条形 = 失败率（该工具失败次数 ÷ 它在这一批轮里被调用的次数），<b>按本次最高的那个率归一</b>，
+                  所以最长的条不一定等于「最该修的」。左边 <b>N×</b> 才是绝对失败次数；
+                  分母 &lt; {{ tfData.minTotal }} 的行标了「样本不足」，别拿它的率做结论。
+                </div>
+                <div class="ana-list">
+                  <div v-for="(s, i) in tfRowsView" :key="s.agent + '\u0000' + s.name" class="ana-row tf-row"
+                       :title="s.tip">
+                    <span class="sn">#{{ i + 1 }}</span>
+                    <span class="ana-dur">{{ s.fail }}×</span>
+                    <span class="ana-pct tf-rate" :style="{ opacity: s.lowDenom ? .45 : 1 }">{{ s.rateText }}</span>
+                    <span class="st-preview">{{ s.name }}<i v-if="s.lowDenom" class="tf-low">样本不足</i></span>
+                    <span class="st-mtrack tf-track"><i class="st-mseg" :style="{ width: s.w + '%', background: 'var(--red)' }"></i></span>
+                    <span class="ana-meta">{{ s.agent }} · 调用 {{ s.total }} 次</span>
+                  </div>
+                  <div v-if="!tfRowsView.length" class="empty">{{ tfEmptyText }}</div>
+                </div>
+                <!-- 覆盖度按 agent×来源如实摊开：没有信号的档位一律说明「这里空着的原因」，不画 0 -->
+                <div v-if="tfCovView.length" class="tf-cov">
+                  <div class="tf-cov-h">覆盖度（按来源；这一层决定哪些格子是空的、为什么空）</div>
+                  <div v-for="c in tfCovView" :key="c.agent + '\u0000' + c.kind" class="tf-cov-row">
+                    <span class="tf-cov-a">{{ c.agent }}</span>
+                    <span class="tf-cov-k">{{ c.kind || '—' }}</span>
+                    <span class="tf-cov-t" :class="'tier-' + c.tier">{{ c.tierText }}</span>
+                    <span class="tf-cov-n">带工具 {{ c.turns }} 轮 · 已核对 {{ c.known }}<template v-if="c.unknown"> · 未索引 {{ c.unknown }}</template></span>
+                    <span class="tf-cov-r">{{ c.rateText }}</span>
                   </div>
                 </div>
               </template>
@@ -448,11 +550,46 @@ AACTA.DialogStats = {
       return '本次统计里有 ' + bad.length + ' 天的耗时由单个挂轮主导，别当工作量看：' + list + (bad.length > 3 ? ' 等' : '') + '。';
     });
 
-    // ---- R8 排行分析（时延维度：最慢轮 TopN + p50/p95，不与用量统计的 token 排行重叠）----
-    // 打开「时延分析」tab 时按当前筛选拉 /api/analyze（不随统计打开自动请求）。
-    // R8 剩余：分析区再做两个条目级排行子 tab —— 工具调用次数 TopN / 缓存命中率 TopN，
-    // 三者共用同一份 ana.data（一次拉回），点行都走 gotoEntry 下钻回主列表原条目。
-    const ana = Vue.reactive({ loading: false, data: null, sub: 'lat' });   // sub: lat|tools|cache
+    // ---- R8 排行分析（时延维度：最慢轮 TopN + p50/p95）+ I6 工具失败画像 ----
+    // 打开「时延分析」tab 时按当前筛选拉一次 /api/analyze（不随统计打开自动请求），
+    // 四个子 tab（最慢轮 / 工具调用 / 缓存命中率 / 工具失败画像）共用同一份 ana.data，切换不再取数。
+    const ana = Vue.reactive({ loading: false, data: null, sub: 'lat' });   // sub: lat|tools|cache|fail
+    // ---- I15 工作指纹（git 分支 / 权限模式 / 产品版本）----
+    // 打开「工作指纹」tab 时按当前筛选拉一次 /api/work（懒加载，与时延分析同款）。三个维度
+    // （branch / permMode / cliVer）共用一份 work.data，切换维度只换视图不动请求。
+    const work = Vue.reactive({ loading: false, data: null, dim: 'branch' });
+    async function loadWork() {
+      work.loading = true;
+      try {
+        // 用 req.qs 打底（左侧区间 + 筛选）：/api/work 与 /api/daily 同口径（agent/project/range/from/to）
+        const q = new URLSearchParams((props.req || {}).qs || '');
+        const j = await getJSON('/api/work?' + q.toString());
+        work.data = j.ok ? j : null;
+      } catch { work.data = null; }
+      finally { work.loading = false; }
+    }
+    // 当前维度分桶的视图行：条形按**本次最大 token**归一（与统计主图同理），token 并列按条数、再按名字
+    const workData = Vue.computed(() => work.data || null);
+    const curDim = Vue.computed(() => {
+      const d = workData.value;
+      if (!d || !d[work.dim]) return { rows: [], noVal: 0, noValTotal: 0, noValDur: 0, noValShareText: '' };
+      const dim = d[work.dim];
+      const tot = (d.totals && d.totals.total) || 1;
+      return {
+        ...dim,
+        noValShareText: dim.noValTotal ? (dim.noValTotal / tot * 100).toFixed(1) + '%' : '',
+      };
+    });
+    const workRows = Vue.computed(() => {
+      const dim = curDim.value;
+      const maxTotal = dim.rows.reduce((m, r) => Math.max(m, r.total || 0), 0) || 1;
+      const tot = (workData.value && workData.value.totals && workData.value.totals.total) || 1;
+      return dim.rows.map(r => ({
+        ...r,
+        w: Math.max(2, Math.round((r.total || 0) / maxTotal * 100)),
+        shareText: r.total ? (r.total / tot * 100).toFixed(1) + '%' : '0%',
+      }));
+    });
     async function loadAnalyze() {
       ana.loading = true;
       try {
@@ -470,6 +607,45 @@ AACTA.DialogStats = {
       return { background: 'var(--s-cache)', opacity: Math.max(0.25, 0.25 + 0.75 * p) };
     }
 
+    // ---- I6 工具失败画像（同一个 /api/analyze 返回里的 toolFails；不另发请求、不前端二次聚合）----
+    const tfData = Vue.computed(() => (ana.data && ana.data.toolFails) || { rows: [], agents: [], minTotal: 0 });
+    const tfSum = Vue.computed(() => {
+      const o = { turns: 0, known: 0, unknown: 0, failTurns: 0, building: 0 };
+      for (const c of tfData.value.agents || []) {
+        o.turns += c.turns || 0; o.known += c.known || 0; o.unknown += c.unknown || 0; o.failTurns += c.failTurns || 0;
+      }
+      o.building = tfData.value.building || 0;
+      return o;
+    });
+    // 条形按**本次最高的那个率**归一，不按 100% 归一：真实失败率都在个位数百分比，
+    // 按满刻度画会得到一排看不见的空条；而相对归一的代价在下面那行小字里写明了。
+    const tfRowsView = Vue.computed(() => {
+      const rows = tfData.value.rows || [];
+      const maxRate = rows.reduce((m, r) => Math.max(m, r.rate || 0), 0) || 1;
+      return rows.map(r => ({ ...r,
+        w: Math.max(2, Math.round((r.rate || 0) / maxRate * 100)),
+        rateText: r.rate == null ? '—' : fmtPct(r.rate),
+        tip: r.agent + ' 的 ' + r.name + '：失败 ' + r.fail + ' 次 / 调用 ' + r.total + ' 次'
+          + (r.rate == null ? '' : '（' + fmtPct(r.rate) + '）')
+          + (r.lowDenom ? '\n分母不足 ' + tfData.value.minTotal + ' 次，这个率是偶发而不是倾向' : '')
+          + '\n失败判定 = 解析器落在 tools[].error 上的结构化标志（不扫正文）',
+      }));
+    });
+    // 空列表有两种完全不同的原因：核对过确实没失败 vs 根本没核对到。并成一句就是把「还不知道」
+    // 说成「没问题」，这条画像最容易造的假绿就在这儿。
+    const tfEmptyText = Vue.computed(() => tfSum.value.known
+      ? '已核对的 ' + tfSum.value.known + ' 轮里，没有一个工具带失败标志。'
+      : (tfSum.value.unknown
+        ? '带工具的轮还一轮都没索引到（' + tfSum.value.unknown + ' 轮待索引）—— 现在给不出失败画像，等后台建完索引或点「重新统计」。'
+        : '这一批筛选里没有带工具调用的轮。'));
+    const TF_TIER_TEXT = { signal: '有失败信号', noDetail: '源头不给工具明细', noFlag: '工具行没有失败标志', unknown: '来源未登记' };
+    const tfCovView = Vue.computed(() => (tfData.value.agents || []).map(c => ({ ...c,
+      tierText: TF_TIER_TEXT[c.tier] || c.tier,
+      rateText: c.tier !== 'signal' ? '不画（' + (TF_TIER_TEXT[c.tier] || '未知来源') + '）'
+        : c.known > 0 ? fmtPct(c.failTurns / c.known) + ' 的轮含失败工具'
+          : c.unknown > 0 ? '未核对' : '无数据',
+    })));
+
     // 打开时按递进来的 req 拉一次；开着的时候 agent/筛选变了会再递一份（n 变），也走这儿。
     // visible 关掉时源值归 0 —— 不会误触发。
     Vue.watch(() => (props.visible && props.req ? props.req.n : 0), n => { if (n) load(!!(props.req && props.req.keepRange)); });
@@ -480,6 +656,8 @@ AACTA.DialogStats = {
       stats, hoverDay, ST_GAP, statsRange, statsTiles, statsBars, statsTickEvery, statsReadout,
       statsViewTotals, statsTableRows, statsModels, isHeavyDay, statsHeavyNote,
       statsDisabledDate, statsShortcuts, ana, loadAnalyze, cachePctColor, onAgentChange, gotoEntry, reload,
+      tfData, tfSum, tfRowsView, tfEmptyText, tfCovView,
+      work, loadWork, workData, curDim, workRows,
       fmtN, fmtDur, fmtDurBig, fmtTime, fmtPct,
     };
   }

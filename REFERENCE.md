@@ -157,6 +157,12 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
   **跟随左侧 agent / 项目 / 时间范围筛选**（同一个筛选集，不会出现「侧栏选了项目、会话列表却没跟着收窄」）。
   - 会话级汇总：轮数 / 累计 token（输入·输出·缓存）/ 总耗时 / 起止时间 / 涉及模型。数据来自 `GET /api/sessions` + `/api/session`，
     **服务端算**（页面手里只有最多 5000 条的窗口，客户端分组会漏会话、汇总会偏）。
+  - **会话名单取「产品自己起的标题」**（2026-09-23，I14）：`name` 来自各 agent 自带的标题 ——
+    claude 系取转录里的 `ai-title`（字段 `aiTitle`，没有则退回 `last-prompt`），dsh / gemini / buddy /
+    zcode / traedb / opencode / hermes / cursor 各有各的源头。都没有时 `name` 为 `null`，
+    列表退回显示会话 key（裸 UUID/sessionId）——**不拿文件名冒充标题**。
+    claude 系是这次**新接上**的（此前 101 个会话 0% 有名字、全是裸 UUID）；因 `ai-title` 平均落在
+    文件 48.8% 处，老会话必须重扫才补得上（`PARSER_REV.claude` 已 7→8）。
   - 点开某一轮：**dsh** 会画出**真实时间轴** —— 每一步的等待（TTFT）、流式解码段、每次工具的真实耗时，
     横轴按真实时间比例（**不给任何段画等宽**）；顶部的会话总览条按同一套比例画段，点击可定位到对应轮次并高亮。
     概览条**不支持滚轮缩放/拖动**（这是既有决策，见 `agent-log-next-steps.md`）。
@@ -174,8 +180,13 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     分母来自「上下文窗口」查表的（`/api/session` 的 `ctxTbl`，即 claude / kimi）还会写明「表里填错曲线就跟着错」。
   - **压缩红点**落在该轮占用率的高度上，拿不到分母时改画**基线空心点**（只说「这轮压过」，高度不带含义）。
     画法对所有 agent 生效，但字段目前**只有 qoder 一家真的落**（`compacts/compPre/compPost` 认的是
-    `system/compact_boundary` 那行，claude 转录没有它，见 I7 在 `agent-log-ideas.md` 的落地实况）——
-    将来哪个解析器开始落，点上就自动有，不需要再改页面。
+    `system/compact_boundary` 那行）。
+    ⚠️ **2026-09-23 更正**：这里原先写的理由是「claude 转录没有它」—— **该理由不成立**。本机实测
+    `~/.claude/projects` 下有 39 条 `compact_boundary`，且 `parsers/claude.mjs:120-126` **本来就无条件**
+    解析并累计了这三个字段；丢掉它们的是 `emitClaudeTurns` 的 `isQoder` 守卫（`:56-59`）。也就是说
+    目前「只有 qoder 有」是**落盘侧的结果**、不是源头的限制。要放开需 bump `PARSER_REV['claude']`
+    （7→8），已作为候选 **I12** 立档，见 `agent-log-ideas.md`。将来哪个解析器开始落，点上就自动有，
+    不需要再改页面。
   - 卡片页脚的 session 链接仍然打开原来的会话时间线弹层（那是「一轮一行」的旧视图，两者并存）。
 - **历史归档**（侧栏第 4 项，R28）：浏览 `~/.agent-acta/archive/` 里被冻结的历史条目。
   左侧是 agent → 日期文件的树（带条数与最近归档日），每个 agent 前的箭头单独管**折叠/展开**
@@ -221,8 +232,8 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
 atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQLCipher 库等）完整说明见 **LOGFORMATS.md**。
 
 - **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）
-- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax`
-  在 `~/.<name>`、`%APPDATA%\<name>`、Application Support/<name>、`~/.config/<name>` 等位置自动嗅探，命中即注册（`source:auto`），目录消失自动摘除。
+- **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax / openclaw`
+  在 `~/.<name>`、`%APPDATA%\<name>`、Application Support/<name>、`~/.config/<name>` 等位置自动嗅探，命中即注册（`source:auto`），目录消失自动摘除。mimocode 的会话不在 `~/.<name>` 那套约定里，而在 `~/.local/share/mimocode/memory`（`candidateBases('mimocode')` 单独补这条真路径命中），见下面「mimocode」一节。
   注意 **zcode 是例外形态**：它的会话不在目录里，而在 SQLite 库 `~/.zcode/cli/db/db.sqlite`（只读）——所以「ZCode 聊了几轮、这里却扫不到」在 1.8.4 起不再发生
   **opencode 也是例外形态**：会话全在 `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，**不需要密钥**），
   按内容认库（`session`/`message`/`part` + `event`/`event_sequence` 五张表齐才算），手工添加填 `opencode.db` 文件或数据根都认——
@@ -237,6 +248,12 @@ atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQL
   真实用量从同目录 `logs/agent.log` 的 `API call #N` 行按轮窗口配对 —— 日志滚掉时该轮退回 0 token，口径见 LOGFORMATS.md 的 hermes 一节。
    **minimax 也是例外形态**：会话在 `~/.minimax/v2/sessions/YYYY/MM/DD/<…-session_<id>>/messages.jsonl`（`v2/sessions` 要下探四层才到会话目录），
    usage/model/stopReason 全在消息行的 `message` 里；token 口径是 `tin = input` 直接取（input 不含 cache），ctx 分母取同目录 `llm-call.json` 的 `maxTokens`，见 LOGFORMATS.md 的 minimax 一节。
+   **mimocode 也是例外形态**：它落盘的是 **SQLite 库**（`~/.local/share/mimocode/mimocode.db`，Drizzle ORM 之上），`memory/` 下那些 `checkpoint.md`/`notes.md`/`MEMORY.md` 只是库导出的展示层（本机实测 `task` 表为空、任务只活在 markdown）。
+   解析器**以 mimocode.db 为权威源**：**一条 user `message` 开一轮**，其后所有 assistant `message` 并入该轮 → 映射成 AgentActa 一条 entry（⚠️ 别退回「一条 message 一条 entry」：mimocode 的 agent 循环是「想一步→调工具→看结果→再想一步」，一次提问会落十几到几十条 assistant message —— 本机实测一句「hello，我能去哪找你的应用图标的svg」落了 19 条 assistant / 20 次工具调用，逐条灌 entry 就是一张卡变 20 张，与 claude/opencode 的轮语义也对不上）。`rounds=calls=`轮内 LLM 调用数、`tools=`轮内 tool 碎片数；token 逐次累加（`tin=Σtokens.input` / `tout=Σ(tokens.output+reasoning)`，推理 token 属输出侧 / `tcache=Σcache.read+write`）；模型进 `models[]`（⚠️ **assistant 的模型在顶层 `modelID`/`providerID`**，`user` 才是 `model.{providerID,modelID}` —— 两者位置不同，只读后者会让助手侧模型全空）、`part` 里的 tool 碎片进 `tools[]/calls[]`（`state.status==='error'` 的 → 轮 `status='error'`）、`time` 用轮内最早 `message.data.time.created` **原样毫秒**（全项目统一 13 位毫秒，**不要除以 1000**，否则条目全落到 1970）、`dur` 取「轮内最晚 completed − 最早 created」的**毫秒**（与 claude/opencode 同口径，页面 `fmtDur` 按毫秒读）。详情里的「用户输入」会**剥掉 `<system-reminder>` 注入块**（库会把运行上下文当 text 碎片塞进 user message，本机实测一个 2014 字的注入块里真用户输入只有 21 字，不剥则预览与搜索全废）。库读不动时回退 markdown 层（token/工具恒 0，详情 `note` 说明）。整份重解析 + 库 `{mtime,size}`（含 `-wal`）签名跳过，不进 `OFF_KINDS`；但**登记 `PARSER_REV.mimocode`** —— 它不管 index 落盘（本 kind 不落），管的是 `~/.agent-acta/search/` 分片的作废（轮口径变了必须 bump，否则老分片按旧 `turn` 下标返回错轮正文且不会自愈），见 LOGFORMATS.md 的 mimocode 一节。
+   ⚠️ **嗅探判据必须与 opencode 互斥**：mimocode.db 与 opencode.db 是**同源 schema**（都源自 session/message/part + event/event_sequence），opencode 原本的判据（那五张表）在 mimocode.db 上**全为真** —— 不挡就会把 mimocode 的库接走，mimocode 恒 0 条且静默。两家各靠**独有表**互斥（mimocode：`history_fts_idx`/`actor_registry` 等；opencode：`session_message`/`session_input` 等），见 `discovery.mjs` 的 `MIMOCODE_ONLY_TABLES`。
+   另：`mimocode` 的 `sessions` 就是**应用根本身**（不是「根下的某层」），重新嗅探时不能对它取 `dirname` —— 曾因此爬到 `~/.local/share`、被 opencode 的相对候选 `share/opencode/opencode.db` 抢走并把 kind 改写，且因 `dirTaken` 对称判据**永不自愈**（详见 `agent-acta-server.mjs` 的 `ROOT_SESSIONS_AGENTS` 与 `ownConfFor`）。
+   **openclaw 也是例外形态**：会话不在 `~/.<name>` 顶层，而在 `<stateDir>/agents/<agentId>/sessions/<sessionId>.jsonl`（`stateDir` 默认 `~/.openclaw`、老版本 `.clawdbot`，`OPENCLAW_STATE_DIR`/`OPENCLAW_HOME` 可整体改写）。
+   判据 = **首行**是会话头（`type:"session"` + `version` + `id`，只读头 2KB），并硬排同样以 `.jsonl` 结尾的 `<id>.trajectory.jsonl`（运行轨迹，不是会话树）；`sessions` 填 `stateDir` 本身（转录在它下面的 `agents/<id>/sessions/`），手工填 `stateDir / agents / agents/<id> / agents/<id>/sessions` 任意一层都认。⚠️ `agent/models.json` 里带 `apiKey`，解析器只取 `id` 与 `contextWindow`，绝不外带。口径见 LOGFORMATS.md 的 openclaw 一节。
 - **手动添加**：侧栏 Agent 标题右侧 `+`，填名字（留空路径自动探测）或直接指定 `sessions` / `projects` / `traces` 目录
 - 目录在但格式没认出来 → 用 `GET /api/diagnose`（侧栏「环境诊断」）逐条看原因
 
@@ -349,9 +366,13 @@ GET  /api/entry?id=&full=1 详情（full=1 返回未截断内容）
                            口径与验收见 AGENTLOG-HISTORY.md §30（原 agent-log-r6-trajectory-task.md 已并入归档）
 GET  /api/session?key=&agent=&project=
                            单个会话的聚合 + 正序轮次。**实测返回字段**（别按直觉猜，这里踩过一次）：
-                           {ok, session, count, tin, tout, tcache, dur, calls, tools,
+                           {ok, session, name?, count, tin, tout, tcache, dur, calls, tools,
                             agents{}, projects{}, from, to, models[], entries[]}
                            · session = 回显的会话键；agents / projects 是**计数表**（{名字: 条数}）；
+                           · **`name`（2026-09-23，I14 加）= 会话名**（同 /api/sessions 的那一档，
+                             任一轮有标题即可，都没有则**整个键不出现**）；页面标题走
+                             `sessPick.name || sessCur.name || sessCur.session`，所以不带 sessPick
+                             直接按 key 打开也不会退回裸 UUID；
                            · **calls / tools 在这里是数字**（会话内合计），跟 /api/entry 里的同名
                              字段（那是**数组**）不是一个东西 —— 同一个名字两种类型，写代码时注意；
                            · **没有 `total`**（只有 tin/tout/tcache 三项，要合计得自己加），
@@ -363,7 +384,8 @@ GET  /api/session?key=&agent=&project=
                              另有一批**按需透传**的键（没有就是 undefined、序列化时直接掉，别当必然存在）：
                              `ctx`（窗口容量）/ `ctxUsed`（该轮结束时的占用）/ `ctxTbl`（这个 `ctx` 来自
                              「上下文窗口」查表而非日志，逐轮现算自 `srcs.kind`，不落盘）/ `compacts` +
-                             `compPre` + `compPost`（压缩，目前只有 qoder 落）/ `credits` + `ctxRatio`（同样 qoder 专属，
+                             `compPre` + `compPost`（压缩，**目前只有 qoder 落**；claude 的源里有该事件但被
+                             emit 守卫丢掉，见上方「压缩红点」那段的 2026-09-23 更正与候选 I12）/ `credits` + `ctxRatio`（同样 qoder 专属，
                              页面据此决定逐轮用量图画积分还是画 token）。
                            agent / project 是**可选**收窄参数：都不传 = 只按 session 匹配（老行为，
                            页面的会话时间线弹层走的就是它）；传了才能精确命中重名的 session。
@@ -374,6 +396,8 @@ GET  /api/sessions?agent=&project=&range=&from=&to=&limit=
                            **会话列表 + 会话级汇总**（页面「按会话浏览」用的就是它）
                            {ok,range,count,capped,sessions[{key,agent,project,projectKey,name,turns,
                            tin,tout,tcache,total,dur,calls,tools,from,to,status,models[],hasTimeline}]}
+                           · name = 会话名（各 agent 自带的标题，如 claude 系的 ai-title；都没有则 null，
+                             页面退回显示 key）—— 见页面上方「按会话浏览」那条的说明；
                            · 参数与 /api/daily 完全一致（可叠加），同样**不吃「条/页」窗口** ——
                              会话级汇总必须覆盖整个筛选集，否则会和逐轮累加对不上账；
                            · 聚合键 = **agent + projKey(project) + session**。三者缺一都不行：
@@ -544,11 +568,16 @@ AI 回复正文、工具入参/返回压根不在条目上。于是「上周那�
 **索引落在哪、长什么样**：`~/.agent-acta/search/<kind>.json`，一个**源标识**一条记录：
 
 ```jsonc
-{ "v": 1, "rev": 7, "files": [ { "a": "claude", "f": "<源标识>", "sig": "m:…:s:…:o:…",
-                                  "t": { "<轮次>": "该轮正文" } } ] }
+{ "v": 2, "rev": 7, "files": [ { "a": "claude", "f": "<源标识>", "sig": "m:…:s:…:o:…",
+                                  "t": { "<轮次>": "该轮正文" },
+                                  "tf": { "<轮次>": 0 } } ] }
 ```
 
 - 条目 id **不冻进索引**（id 的构造规则属于各解析器），查询时用 `(源标识, 轮次)` 反查 `srcs` 拿 id。
+- `tf`（v2 起，I6 工具失败画像）= 逐轮的工具失败计数，**三态**：`{"Bash":2}` 有失败、`0` 核对过没失败、
+  **键缺失** 没索引到。它与正文是同一次 `entryContent` 抽出来的（`indexFailsOf`），**不额外读一遍盘**；
+  内存视图按 `(源标识, 轮次)` 键、不按条目 id —— id 要经 `srcs` 反查，而「载入那一刻首扫跑完没有」
+  是不该影响正确性的外部状态（刚重启时会有一大批条目盘上有数据却查成"未知"）。
 - `sig` = 扫描链 `files` 里那份**同一套**判活签名（整份重解析的 kind 用 `data.sig`，增量读的用 `mtime/size/off`）；
   签名没变就整条跳过。扫描链里没有该源状态时退回 `fs.statSync` 兜底（见下）。
 - `rev` = `PARSER_REV[解析器 kind]`，对不上就**整片丢弃重扫**（与 `index/` 分片同一条纪律）。
@@ -687,7 +716,7 @@ qoder 与别家混比时，「积分」行的别家一侧、Token 行的 qoder �
   ① 能切：`extractable:true` + `lines[]`，`note` 里写清「本文件第 N–M 行（1-based，与磁盘一致，空行已跳过）」；
   ② 源不是单文件 JSONL（数据库 / 多帧压缩 / 内存转录 / 多文件）：只给 `file` 路径 + 一句说明；
   ③ 源文件未载入内存（还没扫到或已淘汰）、或按开轮判定定位不到那一轮（源被轮转/截断）：同样退回说明文字。
-  ②③ 不是 bug，是设计边界 —— 能切的这八家：`claude / codex / buddyjsonl / doubao / minimax / kimi / copilot / generic-jsonl`。
+  ②③ 不是 bug，是设计边界 —— 能切的这九家：`claude / codex / buddyjsonl / doubao / minimax / kimi / copilot / generic-jsonl / openclaw`。
 - 坏 id 或条目已淘汰 → **404** `{ ok:false, error:'找不到该条目…' }`。
 
 **「原始片段」的归轮口径**：从这一轮的**用户输入行**起，到**下一轮开始前**止，含该轮内的模型响应、工具调用与
@@ -711,6 +740,49 @@ qoder 与别家混比时，「积分」行的别家一侧、Token 行的 qoder �
 
 **回归**：`test/repro-test.mjs`（隔离 HOME，四条验收：形状 / claude 按开轮精准切片 / `filters` 回显 / 坏 id 退 404），
 已登记进 `test/selftest.mjs` 的 `cli` 组。**没做**：zip 解压回验、多轮合并打包、不可提取 kind 的尽力重读。
+
+## 工具失败画像（统计弹层 →「时延分析」→ 第 4 个子 tab，I6）
+
+**回答的问题**：「哪个工具最常把我绊倒」。同一段筛选里给出每个 **agent × 工具名** 的
+`失败次数 / 调用次数 / 失败率`，外加一张按 `agent × 来源 kind` 摊开的**覆盖度表**（谁有信号、谁为什么是空的）。
+
+入口在「用量统计 → 时延分析」下面，与最慢轮 / 工具调用 / 缓存命中率共用同一次 `/api/analyze` 取数
+（切子 tab 不再发请求）。
+
+```
+GET /api/analyze?range=30d&top=10        →  { …slowest, byTools, byCacheRate,
+    toolFails: { minTotal: 10, building: 0, truncated: 0, totalKinds: 61,
+      rows:   [ { agent, name, fail, total, rate, lowDenom } ],   // 按 fail 倒序，只含 fail>0
+      agents: [ { agent, kind, tier, turns, known, unknown, failTurns, turnRate } ] } }
+```
+
+- `fail` 来自搜索分片的逐轮计数，`total` 来自条目的 `toolNames`，**且只累加"分子那一批同集合的轮"** ——
+  没核对过的轮连分母一起不算，否则失败率会被"根本没看过的轮"稀释成假的低值。
+- `tier` 三档（`signal` / `noDetail` / `noFlag`）与「未索引」是四件事，页面分开交代；
+  后三种**一律不画 0**（那里的空是"没有这个信息"，不是"从不出错"）。
+- `lowDenom=1` = 分母不足 `minTotal`（默认 10 次）。这么定的原因很实在：本机实测
+  `StopCommand 1/1 = 100%`、`ExitPlanMode 1/2 = 50%`，而真正天天绊人的 `Bash` 只有 1.0%~4%。
+  排行主序按**绝对失败次数**，率只作并列维度与第二列；条形按本次最高的那个率归一（不是按 100% 归一 ——
+  真实失败率都在个位数，按满刻度画会得到一排看不见的空条）。
+- `building=1` = 后台还在建索引，`unknown` 那批还会往下降；此时画像不完整，页面顶上有这一句。
+
+**为什么挂在搜索索引上**：工具失败标志只存在于**详情侧**（`tools[].error`，见 `LOGFORMATS.md`
+「工具失败信号」），而逐条读详情的代价极高（claude 一条 41ms —— 每次 `readFileSync` 整份转录）。
+`search.mjs` 建索引那一遍本来就在逐条 `entryContent`，I6 就顺手在同一遍里抽出 `tf` 计数落进分片：
+**零额外读盘、零解析器改动、不 bump `PARSER_REV`**（分片自己的 `SHARD_V` 1→2，老搜索分片自愈重建）。
+
+**与「异常巡检」（R9）的 `fail` 规则不重叠**：那条按 agent 统计**轮级** `status != ok` 的占比，
+而工具失败在多数 agent 里根本不冒泡成轮 err（claude 全体非 ok 2.9%，抽样带工具的轮 20% 含失败工具）。
+
+**没做**：超时与软失败分列 —— 本机实测 claude 源里有结构化的 `toolUseResult.timedOutAfterMs`（137 份转录命中 30 次），
+但**那些行的 `is_error` 全是 undefined**，所以 `!!error` 这一档对超时天生失明；解析器目前也不读 `toolUseResult` 那一层。
+归候选池 **I13**（`tf` 扩成 `error / timeout / soft` 三分类）。其余：点行下钻回"该工具失败的那些轮"（要新的筛选维度）；
+MCP 面新增工具（`slowest_turns` 不受影响）；补 codex / generic 的失败信号（属解析口径，要单独立项 + bump）。
+
+**回归**：`test/tool-fail-test.mjs`（隔离 HOME + claude fixture，两阶段 18 条：没建索引时必须报
+`unknown` 而不是"零失败" / 分片 `tf` 三态落盘 / 排行与分母同批 / `lowDenom` 两档 / 按天筛选同时收窄分子分母 /
+`PARSER_REV` 未动），`test/platform-test.mjs` 第 5 节钉住三态在载入与剪枝后仍可区分。已登记进
+`test/selftest.mjs` 的 `cli` 组。
 
 ## 数据与配置
 
@@ -918,8 +990,9 @@ stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-tes
 
 ### runner 的三条口径
 
-- **串行，绝不并行**：脚本里的端口是硬编码的（`14592` 被 gemini / generic-jsonl / parser-rev 三个共用，
-  `14593`/`14594`/`14599`/`14652` 各有两个），还有 `%TEMP%\dsh-home` 这类固定名临时目录 —— 并行必互踩。
+- **串行，绝不并行**：脚本里的端口是硬编码的，但已做到**全 `test/` 唯一**（14589–14658 那一带 + 14677 + 14690–14703，
+  外加 `mimocode` 的派生号 `PORT+1`）；另有 `%TEMP%\dsh-home` 这类固定名临时目录 —— 仍是串行跑的理由：
+  两条会话同时跑同一批脚本，哪怕端口不撞，也会互相**改写对方的隔离 HOME / 数据目录**。
 - **成败只认退出码**：这些脚本没有统一的 JSON 结果协议，末行文案还有八个都是「✓ 全部通过」，光看文字分不出是谁。
   超时、被信号打死、脚本自己 `exit 1` 三者**判得分开**（超时不是「解析器坏了」，报错了要说清是哪一类）。
 - **默认清单必须不依赖仓库外的东西**：要 `../dist` 历史包的、要真实 `~/.dsh` 的、靶子是常驻 14570 的，

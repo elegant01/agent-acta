@@ -61,7 +61,10 @@ AACTA.SessView = {
         <template v-else>
           <div class="sv-head">
             <div style="min-width:0">
-              <h1 class="sv-title">{{ (sessPick && sessPick.name) || sessCur.session || '(无标题会话)' }}</h1>
+              <!-- I14：标题三档兜底。sessPick.name 来自会话列表（/api/sessions）；
+                   sessCur.name 来自 /api/session 的会话级字段 —— 列表那一份拿不到时（如直接带 key 进来，
+                   sessPick 为空）也不该退回裸 UUID。两者都无才是「这个来源没有标题」 -->
+              <h1 class="sv-title">{{ (sessPick && sessPick.name) || sessCur.name || sessCur.session || '(无标题会话)' }}</h1>
               <div class="statline">{{ sessPick.agent }} · {{ sessPick.project || '—' }} · {{ sessCur.session }}</div>
             </div>
           </div>

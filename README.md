@@ -3,7 +3,7 @@
 本地 AI agent 请求日志面板：聚合多款 AI agent 写在磁盘上的会话日志，在浏览器里查看每一「轮次/请求」的耗时、token、缓存命中、上下文占用与工具调用明细。
 
 - 本地常驻服务 + SSE 实时推送，**无外部依赖、无网络上报、纯只读旁路**（不注入、不改各 agent 的配置）
-- 一个页面看 19 家 agent：atomcode / codebuddy / workbuddy / claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax
+- 一个页面看 21 家 agent：atomcode / codebuddy / workbuddy / claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax / mimocode / openclaw
 - 另有桌面悬浮卡片（Electron 小窗）：今日/累计 token + 最新卡片流
 
 要求：机器上有 `node`（`node -v` 可用即可，`>=22.5`）。**Windows 是主要验证平台**；mac / Linux / 鸿蒙 PC
@@ -90,8 +90,12 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
   索引由服务在后台增量维护（`~/.agent-acta/search/`），首次启动约一分钟后可搜
 - **卡片**：点任意卡片展开用户输入、AI 输出、执行链路、LLM 调用明细与工具调用
 - **右上角状态徽标** = SSE 连接状态，点它可调刷新频率；旁边下拉可开「空闲自停」（30 分钟 / 2 小时 / 6 小时，默认关）
-- **按会话浏览**（侧栏第 2 项）：以 session 为单位看完整多轮演进；dsh / zcode / trae 的会话带真实时间轴
-- **用量统计**（工具栏折线图标）：按天聚合 token 与耗时 + 按模型聚合，跟随当前筛选
+- **按会话浏览**（侧栏第 2 项）：以 session 为单位看完整多轮演进；dsh / zcode / trae 的会话带真实时间轴。
+  会话名取**产品自己起的标题**（I14：claude 系读转录里的 `ai-title`、没有则退回 `last-prompt`；dsh / gemini /
+  buddy / zcode / traedb / opencode / hermes 各有各的源头），都没有才退回显示会话 key —— **不拿文件名冒充标题**
+- **用量统计**（工具栏折线图标）：按天聚合 token 与耗时 + 按模型聚合，跟随当前筛选；
+  「时延分析」里有四个排行子 tab —— 最慢轮 / 工具调用 / 缓存命中率 / **工具失败画像**（I6：哪个工具最常失败，
+  含覆盖度表：哪几家源头根本没有逐工具失败信号，那里空着不是"从不出错"）
 - **导出**（工具栏下载图标 → JSON / CSV / Excel）：导的就是列表此刻这份筛选集，并且**把筛选条件一起写进文件**
   （CSV 头两行、Excel 说明行、JSON 的 `meta.filters`）—— 事后能自证「这批数是按什么筛出来的」。展开某一轮后
   详情底部还有**导出该轮完整详情**（走 `/api/entry?full=1`，工具入参/返回不截断）。纯浏览器下载，服务端不写盘；
@@ -144,6 +148,7 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 | `GET /api/snapshot?limit&agent=&project=&range=&scan=1` | 条目快照（列表主数据） |
 | `GET /api/daily` | 按自然日聚合 token/耗时（不吃 limit，算整个筛选集） |
 | `GET /api/models` | 按模型聚合（参数同上） |
+| `GET /api/analyze?range=&agent=&project=&from=&to=&top=` | 排行分析：`slowest` / `p50` / `p95` / `byTools`（本轮工具次数）/ `byCacheRate` + `toolFails`（**I6 工具失败画像**：`rows` 按 agent×工具名出 `fail/total/rate`，`agents` 出覆盖度与「未索引」数）。`top` 上限 50，默认 10 |
 | `GET /api/entry?id=&full=1` | 单轮详情（dsh/zcode/traedb 额外返回逐事件 `events[]`） |
 | `GET /api/search?q=&re=1&agent=&project=&status=&from=&to=&limit=&offset=` | **全文搜索**（页面搜索框回车走的就是它）。`from`/`to` 只在页面勾了「限定当前时间范围」时才传，**不传 = 不限时间**；每条的 `_snip` 是命中片段（三段纯文本，页面自己转义再高亮）。空的 `q` 与非法正则都回 400 + 原话 |
 | `GET /api/search/status` | 全文索引的覆盖度：`{entries, files, total, building, unreadable, noState, bytes, at, maxChars}` —— 页面横幅「已索引 A/B 条」用的就是前四个 |

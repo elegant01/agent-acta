@@ -28,7 +28,10 @@ import path from 'node:path';
 let DEPS = null;   // { dataDir, entries, srcs, files, entryContent, parserRev, maxChars, readOnly }
 export function searchRoot() { return path.join(DEPS.dataDir, 'search'); }
 
-const SHARD_V = 1;              // 分片格式版本：结构变了才 +1（与 PARSER_REV 管的是两件事）
+// 导出来是给测试用的：platform-test 要造一份「当前格式」的分片来验剪枝，写死字面量的话
+// 每次 +1 都会把那个测试弄红（v1→v2 时就红过一回）。生产代码请继续用这个常量，别再抄数字。
+export const SHARD_V = 2;        // 分片格式版本：结构变了才 +1（与 PARSER_REV 管的是两件事）
+                                // v2（I6 工具失败画像）：每个源多带一张 `tf` 逐轮工具失败计数表
 const TEXT_CAP = 8000;          // 每条轮次的正文上限（用户拍板；见 indexTextOf 的逐段上限）
 const MAX_QUERY = 200;          // 查询词长度上限：再长也不像人搜的东西，而正则的代价随长度暴涨
 const QUERY_BUDGET_MS = 2000;   // 单次查询墙钟预算（只对正则模式有意义，见 searchEntries）
@@ -36,13 +39,17 @@ const QUERY_BUDGET_MS = 2000;   // 单次查询墙钟预算（只对正则模式
 // 落盘结构：一个**解析器 kind** 一片，一个源标识一条记录。
 // 增量粒度跟源文件走（与 loadIndex 校验 files 状态的签名同一套思路）：没动就整条跳过，动了就把这
 // 一个文件的全部轮次重算一遍 —— 一个文件的记录要么整体换掉、要么原样不动，不做半截更新。
-//   SHARDS: kind -> { v, rev, files: Map<源标识, {a, f, sig, t: {turn: 正文}}> }
+//   SHARDS: kind -> { v, rev, files: Map<源标识, {a, f, sig, t: {turn: 正文}, tf: {turn: 失败数|0}}> }
 // 条目 id **不冻进索引**：id 的构造规则属于各解析器（claude 是 'c#路径#轮号'、atomcode 是另一套），
 // 冻进来等于把 id 规则复制了一份，解析器一改这里就悄悄对不上。查询时用 (源标识, 轮次) 反查 srcs 拿 id。
 const SHARDS = new Map();
 // 查询用的扁平视图：id -> { k, f, u, x }（x = 正文原文，**不是**小写副本 —— 大小写不敏感靠正则的 i 标志，
 // 见 searchEntries 里那段）。由 reindex() 从 SHARDS + srcs 现推。
 const IDX = new Map();
+// I6 的扁平视图：`源标识\u0000轮次` -> 该轮的工具失败计数（`0` = 已核对且无失败，`{Bash:2}` = 有失败）。
+// **读不到就是查不到这个键**（`toolFailsOf` 回 undefined），不写成 0 —— 把"没数据"记成"没失败"
+// 正是这条画像最容易造的假绿：一个从没被索引过的 agent 会显示成「一次都没错过」。
+const FAILIDX = new Map();
 
 let unreadable = 0;    // 上次建索引时读不出正文的条数（详情为 null / 命中了读失败占位串）
 let noState = 0;       // 上次建索引时「扫描链没给出这个源的签名、又没有旧记录」而跳过的源数
@@ -179,6 +186,7 @@ export function loadSearch() {
 // 每个 turn 都去扫一遍会变成平方级。
 function reindex() {
   IDX.clear();
+  FAILIDX.clear();
   const byFileTurn = new Map();
   for (const [id, s] of DEPS.srcs) {
     if (!s || s.file == null || s.turn == null) continue;
@@ -187,6 +195,8 @@ function reindex() {
   for (const [kind, rec] of SHARDS) {
     for (const f of rec.files.values()) {
       const t = f.t || {};
+      const tf = f.tf || {};
+      // tf 覆盖的轮集合与 t **不完全相同**（正文抽不出、但工具失败读得出的轮只有 tf），所以两张表各走各的键。
       for (const k of Object.keys(t)) {
         const id = byFileTurn.get(f.f + '\u0000' + k);
         // 反查不到 = 这一条已不在扫描链里（被 LRU 淘汰）。正文**留在盘上**不动：它回来时立刻又能搜到，
@@ -194,10 +204,28 @@ function reindex() {
         if (id == null) continue;
         IDX.set(id, { k: kind, f: f.f, u: k, x: t[k] });
       }
+      // FAILIDX **按 (源标识, 轮次) 键，不按条目 id**：id 要经 srcs 反查，而「载入分片的那一刻 srcs
+      // 齐不齐」是不该影响正确性的外部状态 —— 刚重启、首扫还没跑完时反查会漏掉一大批，盘上明明有数据
+      // 却查得到"未知"（本机实测 zcode 154 轮、qoder-cn 208 轮就是这么被吞的）。改按键存之后
+      // 由 toolFailsOf 在**调用时**现查 srcs，拿到的永远是当前这份扫描链状态。
+      for (const k of Object.keys(tf)) FAILIDX.set(f.f + '\u0000' + k, tf[k]);
     }
   }
   return IDX.size;
 }
+
+// I6 取数入口：这一轮的工具失败计数（`undefined` = 还没索引到 / 详情读不出，与 `0` = 无失败是两回事）。
+// 挂 ensureLoaded：--status / MCP 这类没走定时建索引的进程第一次问也能拿到盘上那份，而不是全场「未知」。
+// srcs 在**调用时**查（不在 reindex 那一刻预解），理由见上面 FAILIDX 的注释。
+export function toolFailsOf(id) {
+  ensureLoaded();
+  const s = DEPS.srcs.get(id);
+  if (!s || s.file == null || s.turn == null) return undefined;
+  return FAILIDX.get(s.file + '\u0000' + s.turn);
+}
+// 建索引是否正在进行（页面据此说明「画像可能不全」）。**只读这个位，别拿 searchStatus()**：
+// 那个函数每次都要 stat 一遍分片目录算体积，排行接口不该摊上这笔开销。
+export function searchBuilding() { return building; }
 
 export function saveSearch(kinds) {
   // 只读库模式（MCP 进程）：索引分片只有常驻服务那一份写者（与 saveIndex / saveConfig 同一条理由）。
@@ -264,6 +292,32 @@ function indexTextOf(c) {
   return joined.length > TEXT_CAP ? joined.slice(0, TEXT_CAP) : joined;
 }
 
+// I6（工具失败画像）的逐轮计数。**只认解析器已经落好的结构化标志** `!!tools[].error`，
+// 一个字的正文都不扫 —— 两条理由：① 「输出里恰好含 error 字样」是原条目自己警告过的误判来源；
+// ② claude / codex / kimi 这些 OFF_KINDS 在扫描侧根本不保留正文，要做文本启发式就得么漏判、
+// 么把正文烤进索引（现况 claude.json 已 1.2MB），两头都不划算。
+// 返回值三态，别把「没数据」写成 0：
+//   null   = 这一条的详情读不出（safeDetail 已经吞了异常）→ 键不落盘 = 未知
+//   0      = 看过、可判定、这一轮没有失败的工具
+//   {名:n} = 有失败的工具，按名字计数
+// ⚠️ 对 `cursor` / `codearts` 这类详情**本来就回 `tools:[]`** 的 kind，这里回的是 0 ——「看过、没有失败」
+// 在字面上没错，但它是「没有可看的东西」而不是「这个 agent 从不出错」。那层区分属于**能力口径**、
+// 按 kind 静态给定（见主文件的 TOOL_FAIL_TIER），不在这里逐轮编码。
+const FAIL_NAME_CAP = 60;
+function indexFailsOf(c) {
+  if (!c) return null;
+  if (typeof c.user === 'string' && c.user.startsWith('[内容读取失败')) return null;   // 同 indexTextOf 那道闸
+  const tools = Array.isArray(c.tools) ? c.tools : null;
+  if (!tools) return null;      // 详情连 tools 字段都不给的 kind：未知，不当成 0
+  const m = {};
+  for (const tl of tools) {
+    if (!tl || !tl.error) continue;
+    const nm = String(tl.name || '?').slice(0, FAIL_NAME_CAP);
+    m[nm] = (m[nm] || 0) + 1;
+  }
+  return Object.keys(m).length ? m : 0;
+}
+
 // ---------------- 建索引（增量） ----------------
 // maxPerRun 按**文件**封顶，检查点只在文件边界：一个文件的记录要么整体换掉、要么原样不动。
 // （不按条目数封顶是因为「一个文件多少条」差几个数量级，按条数切会把一个文件的更新切成两半。）
@@ -290,6 +344,7 @@ export async function searchRun(opts) {
     const stat = {
       files: groups.size, processed: 0, entries: 0, indexed: 0, skipped: 0,
       unreadable: 0, noState: 0, chars: 0, cut: 0, capped: false,
+      failsKnown: 0,   // I6：这一轮认得出「有无失败工具」的条数（分母；剩下的都是未知）
       // 载入时剪掉的死记录（源不在本机）：与上面几个数一样是**如实交代**的一部分 ——
       // 换平台/换机器后的第一轮必然非 0，那正是这套自愈机制在干活，不该悄悄发生。
       pruned: (() => { const n = pruneReport; pruneReport = 0; return n; })(),
@@ -315,10 +370,16 @@ export async function searchRun(opts) {
       // 不能当成「变了」—— 否则一个拿不到状态的源会每轮重建一次。
       if (!o.force && prev && prev.sig === sig) { stat.skipped++; continue; }
 
-      const t = {};
+      const t = {}, tf = {};
       for (const r of g.rows) {
         stat.entries++;
-        const text = indexTextOf(safeDetail(r.id));
+        // **一次 safeDetail 喂两个消费者**：I6 的失败计数就是顺着这同一次详情读出来的，
+        // 不另开一遍「按需拉 5000 条详情」的读盘（claude 的详情是每次 readFileSync 整份转录，
+        // 实测 41ms/条；单独为画像跑一遍就是分钟级）。
+        const c = safeDetail(r.id);
+        const fails = indexFailsOf(c);
+        if (fails != null) { tf[r.turn] = fails; stat.failsKnown++; }
+        const text = indexTextOf(c);
         if (text == null) { stat.unreadable++; unreadable++; continue; }
         // 存**原文**，不做 toLowerCase。小写化能省掉匹配时的 i 标志，但片段是从这段文本里切出来的 ——
         // 一旦烤进小写，页面上就会显示「命中 timeout」而卡片上写着「Timeout」，用户照着找找不到，
@@ -328,7 +389,7 @@ export async function searchRun(opts) {
         if (text.length >= TEXT_CAP) stat.cut++;
       }
       const e0 = DEPS.entries.get(g.rows[0] && g.rows[0].id) || {};
-      shard.files.set(g.file, { a: e0.agent || '', f: g.file, sig, t });
+      shard.files.set(g.file, { a: e0.agent || '', f: g.file, sig, t, tf });
       stat.indexed++;
       dirty.add(kind);
       if (o.log && stat.processed % 50 === 0) o.log('建全文索引… ' + stat.processed + '/' + stat.files + ' 个源');

@@ -147,7 +147,10 @@ try {
     const orphanBytes = write(path.join(idxDir, 'nosuchkind.json'), JSON.stringify({ v: 2, rev: 1, files: [] }));
     const j2 = await usage(PORT, true);
     const sh = {}; for (const s of j2.indexShards) sh[s.kind] = s;
-    ok('认得的 kind 片：字节准、rev 报当前值、标为会落盘', sh.claude && sh.claude.bytes === shardBytes && sh.claude.rev === 7 && sh.claude.persisted === true,
+    // rev 断言的是「接口报的是**当前代码**里那个值」——盘上这片写的是 7，接口得报 9 才说明它没回显盘上的旧值。
+    // ⚠️ 这个数字是**故意写死的哨兵**：PARSER_REV.claude 一被 bump 这里就红（第一眼能看到谁动了 claude 口径）。
+    //    最近一次 8→9 是 I15 工作指纹（落盘 turns 每轮多了 分支/权限/版本），不是本测试的功能。
+    ok('认得的 kind 片：字节准、rev 报当前值、标为会落盘', sh.claude && sh.claude.bytes === shardBytes && sh.claude.rev === 9 && sh.claude.persisted === true,
       JSON.stringify(sh.claude));
     ok('孤儿片：字节照报，persisted=false（不再落盘）', sh.nosuchkind && sh.nosuchkind.bytes === orphanBytes && sh.nosuchkind.persisted === false,
       JSON.stringify(sh.nosuchkind));

@@ -5,7 +5,7 @@
 //      独立端口、配置与索引全落在隔离目录，**真实索引一个字节不动**。
 //      套路照抄 pack-smoke.mjs。
 //        node r6-verify.mjs
-//        R6_PORT=14600 node r6-verify.mjs          # 换端口
+//        R6_PORT=14618 node r6-verify.mjs          # 换端口（默认就是 14618）
 //
 //   2) 对已运行的服务复验（部署/重启后跑这个）：
 //        R6_BASE=http://127.0.0.1:14570 node r6-verify.mjs
@@ -37,7 +37,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // R6_SRC=… 指向**别处的**服务脚本：典型用途是指向 `npm pack` 解包出来的那份，
 // 用来证明「包里带的不只是路由，口径也对」。
 const SRC = process.env.R6_SRC || path.join(here, '..', 'agent-acta-server.mjs');
-const PORT = Number(process.env.R6_PORT || 14599);
+const PORT = Number(process.env.R6_PORT || 14618);
 const work = path.join(os.tmpdir(), 'al-r6-' + Date.now());
 const profile = path.join(work, 'profile');
 // 两种模式：

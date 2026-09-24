@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(ROOT, '..', 'agent-acta-server.mjs');
-const PORT = 14594;
+const PORT = 14616;
 
 const work = path.join(os.tmpdir(), 'al-doctor-' + Date.now());
 const profile = path.join(work, 'profile');
@@ -102,7 +102,7 @@ try {
   ok('.tmp 残留要点名（上次落盘被打断）', has(rA, /\[warn\] 索引：1 个 \.tmp 残留.*kimi\.json\.tmp/), line(rA, /\.tmp 残留/));
   ok('旧单文件索引要被提醒（会被迁成 .bak）', has(rA, /\[warn\] 索引：旧单文件索引 agent-log-index\.json 还在/), line(rA, /旧单文件索引/));
   ok('对得上的索引片报 ok、并给出文件数与体积', has(rA, /\[ok\]\s+索引 codearts：1 个文件状态 · [\d.]+ ?B/), line(rA, /索引 codearts/));
-  ok('pid 文件残留（端口空闲时）', has(rA, /\[warn\] 服务：端口 14594 空闲，但 pid 文件还在（记着 pid 999999）/), line(rA, /\[warn\] 服务/));
+  ok('pid 文件残留（端口空闲时）', has(rA, /\[warn\] 服务：端口 14616 空闲，但 pid 文件还在（记着 pid 999999）/), line(rA, /\[warn\] 服务/));
   ok('页面文件检查：占位符 + /page/ 资源齐', has(rA, /\[ok\]\s+页面：主页面 \+ \d+ 个 \/page\/ 资源齐、占位符在/), line(rA, /页面/));
   ok('还没有归档时报还没归档（不是错误）', has(rA, /\[info\] 归档：还没有归档/), line(rA, /归档/));
   ok('有失败项时退出码为 1（脚本要用它）', rA.status === 1, 'exit=' + rA.status);
@@ -152,7 +152,7 @@ try {
   try {
     const rC2 = runDoctor(env2);
     ok('服务在跑时报「在跑 + 与本包一致」', has(rC2, /\[ok\]\s+服务：在跑 \d+\.\d+\.\d+ \([\da-f]+\)，与本包一致 · pid \d+/), line(rC2, /\[ok\]\s+服务/));
-    ok('服务在跑时不再是「没在跑」', !has(rC2, /端口 14594 空闲/), line(rC2, /\[info\] 服务|\[warn\] 服务|\[fail\] 服务/));
+    ok('服务在跑时不再是「没在跑」', !has(rC2, /端口 14616 空闲/), line(rC2, /\[info\] 服务|\[warn\] 服务|\[fail\] 服务/));
     ok('退出码 0（服务在跑但一切都对）', rC2.status === 0, 'exit=' + rC2.status);
     ok('索引已经落盘 → 报的是片而不是「目录是空的」', has(rC2, /\[ok\]\s+索引 codearts：1 个文件状态/), line(rC2, /索引 codearts/));
   } finally {

@@ -57,7 +57,7 @@ import { createRequire } from 'node:module';
 import { initArchive, archiveRun, archiveIndex, archiveEntries, archiveEntry, pruneArchive, archiveRoot, fmtBytes } from './archive.mjs';
 
 // ---------------- 全文搜索索引（R33 / 候选池 I10，见 search.mjs 开头的四条硬设计） ----------------
-import { initSearch, loadSearch, searchRun, searchEntries, searchStatus, searchRoot, foreignPath } from './search.mjs';
+import { initSearch, loadSearch, searchRun, searchEntries, searchStatus, searchRoot, foreignPath, toolFailsOf, searchBuilding } from './search.mjs';
 
 // ---------------- 解析器（parsers/，2026-09-17 从本文件拆出，纯搬家零逻辑改动） ----------------
 import { files, entries, srcs, pidCwd, dirty, removedIds, agentNotices, kindDirty, sorted,
@@ -79,10 +79,12 @@ import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
 import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/opencode.mjs';
 import { scanHermes, hermesScanErr, hermesEntryContent } from './parsers/hermes.mjs';
 import { scanMavis, mavisEntryContent } from './parsers/minimax.mjs';
+import { scanOpenclaw, openclawEntryContent, openclawUserText } from './parsers/openclaw.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr, copilotTurnStart } from './parsers/copilot.mjs';
 import { scanGeneric, genericEntryContent, validateGenericRules, genericRulesHash, genericTurnStart } from './parsers/generic.mjs';
+import { scanMimocode, mimocodeEntryContent } from './parsers/mimocode.mjs';
 // I8：单轮「复现包」的原始日志片段提取（复用各解析器的开轮判定，保证与扫描口径一致，不另写一份）。
 // 只针对「单文件逐行 jsonl」的 kind 做提取；其余 kind（数据库 / 内存 / 多文件）诚实标不可提取。
 import { readCompleteLines } from './parsers/shared.mjs';
@@ -281,7 +283,7 @@ const DEFAULT_AGENTS = {
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 // traework 与 trae 都在名单里：装在同一台机器上的两个产品（Trae CN / Trae Work / Trae SOLO）
 // 各自走 NAME_ALIASES 中的不同别名，被 sniffBase 区分成 tracecode 与 tracework 两个 kind。
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'minimax'];
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'minimax', 'mimocode', 'openclaw'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
 
@@ -1056,6 +1058,37 @@ function confAvailable(c) {
   return rootsOf(c).some(isDir) || (c.traces && isDir(c.traces));
 }
 
+// 这几个 agent 的 conf.sessions **本身就是根目录**，不是「根目录下的某个子目录」：
+//   copilot  = <base>/session-state
+//   minimax  = <base>/v2/sessions
+//   mimocode = <base>（mimocode 应用根，库在它下面）
+//   openclaw = <base>（OpenClaw stateDir，转录在它下面的 agents/<id>/sessions/）
+// 重新嗅探时若对它们取 path.dirname 会爬到**上层**，从而认成隔壁 agent（mimocode 的真实事故）
+// 或退化成 atomcode。按 name 判断，不按 kind —— kind 正是可能被改坏的那个字段。
+const ROOT_SESSIONS_AGENTS = new Set(['copilot', 'minimax', 'mimocode', 'openclaw']);
+
+// 只用**本 agent 自己的**候选路径重新推导配置（candidateBases + sniffBase）。
+// 用途：配置里的 sessions 被别的 agent 抢走 / 被改错时，回到本源把它找回来。
+// 为什么不复用下面那段「爬一层重嗅探」：那段是从**已被改坏的 sessions** 出发的，
+// 已被改坏时它只会再次返回对方的 kind（mimocode 顶着 opencode.db 时正是如此），永远自愈不了。
+//
+// 挑选规则（两条都不能省）：
+//   ① 跳过被**别的 agent** 占着的候选（dirTaken）—— 否则 ~/.local/share 这种上层路径
+//      会认成 opencode，等于把抢来的东西又认一遍；
+//   ② kind 与 name **同名**的优先（mimocode / opencode 这类一一对应的），
+//      没有同名命中时（qoder→claude、trae→traedb、traework→tracework 这类多对一）退回第一份未被占的。
+function ownConfFor(name) {
+  const cands = [];
+  for (const base of candidateBases(name)) {
+    const conf = sniffBase(base);
+    if (!conf) continue;
+    if (dirTaken(conf, name)) continue;      // ①
+    cands.push(conf);
+    if (conf.kind === name) return conf;     // ②
+  }
+  return cands[0] || null;
+}
+
 function discoverAgents() {
   for (const name of KNOWN_AGENTS) {
     const cur = agentConfs.get(name);
@@ -1071,16 +1104,58 @@ function discoverAgents() {
       }
       // source:auto 的 kind 可能因解析器升级而过时（如 codex 早期被当成 atomcode），重新嗅探自愈
       if (cur.source === 'auto' && cur.sessions) {
-        // copilot / minimax 的 sessions 本身就是「根目录」（copilot=session-state、minimax=v2/sessions），
-        // dirname 会爬到更上层导致重新嗅探认错成 atomcode —— 这两种直接拿 sessions 本身重嗅探。
-        const base = (cur.kind === 'copilot' || cur.kind === 'minimax') ? cur.sessions : path.dirname(cur.sessions);
+        // ⚠️ 先处理「被抢」这一种：cur 指向的那份 sessions 同时被**另一个 agent** 声称。
+        // 本机真实事故：mimocode 的 kind 被改写成 opencode、sessions 被改成 opencode.db，
+        // 于是两个 agent 的 sessions 完全相同 —— 而 dirTaken 是**对称**判据，两边互指对方是 owner，
+        // 谁先被判谁先被删（opencode 排在 KNOWN_AGENTS 前面，于是被删的是 opencode），
+        // 剩下 mimocode 顶着 opencode 的 kind 跑 → 恒 0 条，且**永远不会自愈**。
+        // 所以这里不能只做「爬一层重嗅探」：必须回到**本 agent 自己的候选路径**上重新推导。
+        const poachedBy = dirTaken(cur, name);
+        if (poachedBy) {
+          const own = ownConfFor(name);
+          if (own) {
+            const old = cur.kind + ' @ ' + cur.sessions;
+            cur.kind = own.kind; cur.sessions = own.sessions; cur.traces = own.traces;
+            purgeAgent(name);
+            saveConfig();
+            console.log('[discover] reclaimed:', name, old, '->', own.kind, own.sessions, '(曾被 ' + poachedBy + ' 占用)');
+          } else {
+            // 自己的候选路径一个都认不出来，那这份 sessions 确实该归对方 —— 原样让位
+            purgeAgent(name);
+            agentConfs.delete(name);
+            saveConfig();
+            agentNotices.push({ removed: name });
+            console.log('[discover] removed (dir owned by ' + poachedBy + '):', name);
+          }
+          continue;
+        }
+        // copilot / minimax / mimocode / openclaw 的 sessions 本身就是「根目录」（copilot=session-state、
+        // minimax=v2/sessions、mimocode=应用根、openclaw=stateDir），dirname 会爬到更上层导致重新嗅探认错：
+        //   ⚠️ mimocode 踩过一次真实事故 —— 它的应用根是 ~/.local/share/mimocode，dirname 爬到
+        //   ~/.local/share，而 opencode 的相对候选里正好有 `share/opencode/opencode.db`，
+        //   于是 kind 被改写成 opencode（上半段 reclaimed 分支负责把它救回来）。
+        //   ⚠️ 这里按 **name** 判断而不是按 cur.kind：cur.kind 正是可能被改坏的那个字段
+        //   （mimocode 顶着 opencode 时按 kind 判断会走 dirname 分支，等于又嗅一遍 opencode）。
+        const base = ROOT_SESSIONS_AGENTS.has(name) ? cur.sessions : path.dirname(cur.sessions);
         const re = sniffBase(base);
-        if (re && (re.kind !== cur.kind || re.sessions !== cur.sessions)) {
+        if (re && !dirTaken(re, name) && (re.kind !== cur.kind || re.sessions !== cur.sessions)) {
           const old = cur.kind;
           cur.kind = re.kind; cur.sessions = re.sessions; cur.traces = re.traces;
           purgeAgent(name);
           saveConfig();
           console.log('[discover] kind updated:', name, old + ' -> ' + re.kind);
+        } else {
+          // 上面那条从**当前 sessions** 出发，sessions 本身被改坏时它只会再认一次对方。
+          // 兜底：回到本 agent 自己的候选路径重新推导（跳过被别的 agent 占着的），
+          // 认出来跟现状不同就采纳 —— 这是「mimocode 顶着 opencode.db」能自愈的关键一步。
+          const own = ownConfFor(name);
+          if (own && (own.kind !== cur.kind || own.sessions !== cur.sessions)) {
+            const old = cur.kind + ' @ ' + cur.sessions;
+            cur.kind = own.kind; cur.sessions = own.sessions; cur.traces = own.traces;
+            purgeAgent(name);
+            saveConfig();
+            console.log('[discover] kind updated:', name, old, '->', own.kind, own.sessions);
+          }
         }
       }
       continue;
@@ -1318,6 +1393,8 @@ function scanBranch(conf) {
     case 'doubao': return { kind: 'doubao', list: conf.sessions };
     // minimax（Mavis 本地运行时）：list = v2/sessions 根，解析器内部按 y/m/d/session_<id> 四层下探
     case 'minimax': return { kind: 'minimax', list: conf.sessions };
+    // openclaw（OpenClaw）：list = stateDir（默认 ~/.openclaw），解析器内部枚举 agents/<id>/sessions/*.jsonl
+    case 'openclaw': return { kind: 'openclaw', list: conf.sessions };
     case 'generic-jsonl': return { kind: 'generic-jsonl', list: conf.sessions };
     case 'buddyjsonl': return { kind: 'buddyjsonl', list: conf.sessions };
     case 'codex': return { kind: 'codex', list: conf.sessions };
@@ -1335,6 +1412,8 @@ function scanBranch(conf) {
     // 解析器内部枚举 <timestamp>/window1/renderer.log
     case 'tracecode': return { kind: 'tracecode', list: conf.sessions };
     case 'tracework': return { kind: 'tracework', list: conf.sessions };
+    // mimocode（记忆/检查点类 agent）：list = memory 根目录，解析器内部枚举 sessions/<id> 与 projects/<pid>/MEMORY.md
+    case 'mimocode': return { kind: 'mimocode', list: conf.sessions };
     default: return { kind: 'atomcode', list: conf.sessions }; // 未分类 kind = 原子码式「hash 会话目录」
   }
 }
@@ -1397,6 +1476,9 @@ function scanOneAgent(agent, conf, onlyFile) {
     // minimax（Mavis 本地运行时）：v2/sessions/YYYY/MM/DD/<session-id>/messages.jsonl，逐行 off 增量
     // 续读；usage/model/stopReason 都在消息行内、不必依赖旁路日志（见 parsers/minimax.mjs）。
     else if (b.kind === 'minimax') scanMavis(agent, b.list);
+    // openclaw（OpenClaw）：<stateDir>/agents/<id>/sessions/<uuid>.jsonl，追加式会话树，逐行 off 增量续读；
+    // token/模型在 assistant 消息行的 usage 里（input **不含** cache），不必依赖旁路日志（见 parsers/openclaw.mjs）。
+    else if (b.kind === 'openclaw') scanOpenclaw(agent, b.list, onlyFile);
     // traedb：库优先 + 读不出来回退 renderer.log（两边的取舍见 scanTraeAgent）
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
     // kimi 可能有多个根（CLI 的 ~/.kimi-code + 桌面版的 runtime/kimi-code/home），逐个扫
@@ -1404,6 +1486,7 @@ function scanOneAgent(agent, conf, onlyFile) {
     // tracecode / tracework：sessions 是 logs 根目录，解析器内部枚举 <timestamp>/window1/renderer.log
     else if (b.kind === 'tracecode') scanTraecode(agent, b.list, onlyFile);
     else if (b.kind === 'tracework') scanTraework(agent, b.list, onlyFile);
+    else if (b.kind === 'mimocode') scanMimocode(agent, b.list);
     else for (const dir of atomcodeDirs(b.list)) {
       const names = listDirCached(dir);
       if (!names) continue;
@@ -1749,11 +1832,14 @@ function entryContent(id, full) {
     // minimax（Mavis 本地运行时）：详情不走内存——重读 messages.jsonl 按 src.turn 过滤，
     // 正文分段、工具按 toolCallId 回填、calls 逐次明细（usage 取 assistant 行 message.usage）。
     if (src.kind === 'minimax') return mavisEntryContent(src, full);
+    // openclaw：同 minimax —— 重读转录按 src.turn 过滤，工具按 toolCallId 回填，calls 带逐次 usage
+    if (src.kind === 'openclaw') return openclawEntryContent(src, full);
     // tracecode / tracework：详情从 renderer.log 重解析指定 sessionId 的全部事件
     //（扫描只存了 entry 概要，详情页要逐事件展开；与 codearts/codex 同款「重读文件按 turn 过滤」）
     if (src.kind === 'tracecode' || src.kind === 'tracework') {
       return traeEntryContent(src, full) || { user: '', assistant: '', tools: [] };
     }
+    if (src.kind === 'mimocode') return mimocodeEntryContent(src, full);
   } catch (e) { return { user: '[内容读取失败: ' + e.message + ']', assistant: '', tools: [] }; }
   return null;
 }
@@ -1765,7 +1851,7 @@ function entryContent(id, full) {
 // 解析结果（entryContent）仍是完整、可信的。绝不为了「都有片段」而编造。
 // 返回：{ kind, file, extractable, lines|null, note }。lines 是**原始文本行数组**（trim 后非空、未解析），
 // 下标与磁盘行号对齐（1-based 行号 = 下标+1），复现时直接 cp 这一段即可。
-const REPRO_JSONL_KINDS = new Set(['claude', 'codex', 'buddyjsonl', 'doubao', 'minimax', 'kimi', 'copilot', 'generic-jsonl']);
+const REPRO_JSONL_KINDS = new Set(['claude', 'codex', 'buddyjsonl', 'doubao', 'minimax', 'kimi', 'copilot', 'generic-jsonl', 'openclaw']);
 function reproRaw(src, e) {
   const out = { kind: src.kind, file: src.file || null, extractable: false, lines: null, note: '' };
   const fstate = files.get(src.file);
@@ -1830,6 +1916,12 @@ function isTurnStart(kind, j, e) {
     const msg = j.message || {};
     const role = msg.role || (msg.toolCallId ? 'toolResult' : null);
     return role === 'user' && !!mavisUserText(msg.content);
+  }
+  // openclaw：追加式会话树，开轮行 = type:"message" 且 message.role="user" 且正文非空
+  if (kind === 'openclaw') {
+    if (j.type !== 'message') return false;
+    const msg = j.message || {};
+    return msg.role === 'user' && !!openclawUserText(msg.content);
   }
   if (kind === 'kimi') return j.type === 'turn.prompt';
   if (kind === 'copilot') return j.type === 'user.message' && copilotTurnStart(j);
@@ -2111,18 +2203,38 @@ const multiParam = (u, single, multi) => {
   const m = (u.searchParams.get(multi) || '').trim();
   return m || (u.searchParams.get(single) || '');
 };
+// I15 工作指纹：从查询串里取 branch= / permMode= / cliVer=（与 agent= / project= 一样，单值键，
+// 多值走逗号分隔的 branchs= / permModes= / cliVers= 键；没有就回落单值键）。返回 { branch, permMode, cliVer }，
+// 三个键都是「逗号分隔集合」的字符串或 ''。只有 claude 源带这些字段，别家筛选结果天然为空 ——
+// 页面按「无此维度」提示，不印 0（见 I15 条目约定）。
+const workParam = (u) => {
+  const pick = (single, multi) => {
+    const m = (u.searchParams.get(multi) || '').trim();
+    return m || (u.searchParams.get(single) || '').trim();
+  };
+  return { branch: pick('branch', 'branchs'), permMode: pick('permMode', 'permModes'), cliVer: pick('cliVer', 'cliVers') };
+};
 
 // 快照与按天聚合**共用同一套筛选口径**（agent / 项目 / 时间范围），区别只在下游：
 // 快照还要再切「条/页」这个显示窗口，聚合要的是**整个筛选集**——不能被 2000 条的窗口截断，
 // 否则「今天烧了多少」会随着条/页档位变来变去。
 // agent / project 筛选值兼容多值：R10 独立多选下拉传 `agents=a,b` / `projects=k1,k2`（逗号分隔），
 // 老的单值键 agent= / project= 语义不变（单值天然是"逗号分隔的一项"）。空段忽略。
-function filterEntries(agentFilter, projectFilter, range, from, to) {
+// I15 追加 work 筛选：{ branch, permMode, cliVer } 三者任一非空即按对应维度收窄（AND 组合）。
+// 三个维度的取值都是「逗号分隔集合」（与 agents/projects 同一种多值语义）；值为 undefined 时不筛。
+function filterEntries(agentFilter, projectFilter, range, from, to, work) {
   let all = sortedEntries();
   const aset = new Set(String(agentFilter || '').split(',').map(s => s.trim()).filter(Boolean));
   if (aset.size) all = all.filter(e => aset.has(e.agent));
   const pset = new Set(String(projectFilter || '').split(',').map(s => s.trim()).filter(Boolean));
   if (pset.size) all = all.filter(e => pset.has(projKey(e.project)));
+  const w = work || {};
+  const bset = new Set(String(w.branch || '').split(',').map(s => s.trim()).filter(Boolean));
+  if (bset.size) all = all.filter(e => bset.has(e.branch));
+  const mset = new Set(String(w.permMode || '').split(',').map(s => s.trim()).filter(Boolean));
+  if (mset.size) all = all.filter(e => mset.has(e.permMode));
+  const vset = new Set(String(w.cliVer || '').split(',').map(s => s.trim()).filter(Boolean));
+  if (vset.size) all = all.filter(e => vset.has(e.cliVer));
   const rb = customBounds(from, to) || rangeBounds(range);
   if (rb) all = all.filter(e => e.time >= rb.from && e.time <= rb.to);
   return { list: all, rb };
@@ -2132,8 +2244,8 @@ function filterEntries(agentFilter, projectFilter, range, from, to) {
 function newBucket(day) {
   return { day, count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, maxDur: 0, calls: 0, tools: 0, agents: {} };
 }
-function dailyAgg(agentFilter, projectFilter, range, from, to) {
-  const { list, rb } = filterEntries(agentFilter, projectFilter, range, from, to);
+function dailyAgg(agentFilter, projectFilter, range, from, to, work) {
+  const { list, rb } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const map = new Map();
   for (const e of list) {
     const k = dayKey(e.time);
@@ -2197,8 +2309,8 @@ function dailyAgg(agentFilter, projectFilter, range, from, to) {
 //
 // 归属：一条轮次挂多个模型时（本机 20/4717），token **全部归给 models[0]**（数据里它就是主模型），
 // 并把条数回在 multi 里让页面写出来 —— 不静默挑一个。这样 Σ(各模型) == 合计 永真，能进对账脚本。
-function modelAgg(agentFilter, projectFilter, range, from, to) {
-  const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
+function modelAgg(agentFilter, projectFilter, range, from, to, work) {
+  const { list } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const map = new Map();
   let noModel = 0, noModelTotal = 0, noModelCredits = 0, multi = 0;
   for (const e of list) {
@@ -2247,13 +2359,73 @@ function modelAgg(agentFilter, projectFilter, range, from, to) {
   };
 }
 
+// ---------------- 工作指纹聚合（I15，2026-09-23） ----------------
+// 回答「这周我在 yxz 分支上烧了多少」「升到 2.1.263 之后失败率变了吗」「plan 模式下的轮是不是更贵」。
+// 三个维度（git 分支 / 权限模式 / 产品版本）各自按「值 × 条目数 / token / 耗时 / 失败轮数」分桶。
+// 与按模型同一套筛选口径、同样不吃「条/页」窗口；只覆盖 claude（源里带这三样）。
+// ⚠️ 覆盖边界（I15 条目约定）：别家**没有这些维度**，一律如实标「无此维度」，不印 0 ——
+//    与 qoder「无 token 就不印 0」同一条约定。故返回里带 covered（哪些 agent 有数据），页面据此说明。
+//    另：值取「轮内最后一次声明」（见 parsers/claude.mjs 的 curBranch/curVer/curPerm 游标注释），
+//    未声明的轮（permissionMode 有约 302 轮没声明）落在 noVal 里单列，不冒充「default」。
+function workAgg(agentFilter, projectFilter, range, from, to, work) {
+  const { list, rb } = filterEntries(agentFilter, projectFilter, range, from, to, work);
+  // 三个维度各自的分桶
+  const dim = () => ({ buckets: new Map(), noVal: 0, noValTotal: 0, noValDur: 0 });
+  const D = { branch: dim(), permMode: dim(), cliVer: dim() };
+  const covered = new Set();   // 有工作指纹数据的 agent（如实标覆盖，不替无此维度的 agent 印 0）
+  for (const e of list) {
+    const wf = { branch: e.branch, permMode: e.permMode, cliVer: e.cliVer };
+    for (const k of ['branch', 'permMode', 'cliVer']) {
+      const v = wf[k];
+      if (v == null || v === '') {
+        // 无此维度 / 未声明：如实单列。claude 系以外全落这里（它们没有这些字段）。
+        D[k].noVal++; D[k].noValTotal += e.total || 0; D[k].noValDur += e.dur || 0;
+        continue;
+      }
+      covered.add(e.agent);
+      let o = D[k].buckets.get(v);
+      if (!o) { o = { key: v, count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0, err: 0, agents: {} }; D[k].buckets.set(v, o); }
+      o.count++;
+      o.tin += e.tin || 0; o.tout += e.tout || 0; o.tcache += e.tcache || 0;
+      o.dur += e.dur || 0; o.calls += e.calls || 0; o.tools += e.tools || 0;
+      if (e.status === 'error') o.err++;
+      o.agents[e.agent] = (o.agents[e.agent] || 0) + 1;
+    }
+  }
+  const out = {};
+  for (const k of ['branch', 'permMode', 'cliVer']) {
+    const d = D[k];
+    const rows = [...d.buckets.values()].map(o => {
+      o.total = o.tin + o.tout + o.tcache;   // 同按天/按模型：合计现算，四个数必然自洽
+      return o;
+    });
+    // 排序：token 多的在前（token 并列按条数、再按名字），保证每次算出来顺序一致 —— 与按模型同一套
+    rows.sort((a, b) => (b.total - a.total) || (b.count - a.count) || String(a.key).localeCompare(String(b.key)));
+    out[k] = { rows, noVal: d.noVal, noValTotal: d.noValTotal, noValDur: d.noValDur };
+  }
+  const totals = list.reduce((a, e) => ({
+    count: a.count + 1, tin: a.tin + (e.tin || 0), tout: a.tout + (e.tout || 0), tcache: a.tcache + (e.tcache || 0),
+    dur: a.dur + (e.dur || 0), calls: a.calls + (e.calls || 0), tools: a.tools + (e.tools || 0),
+  }), { count: 0, tin: 0, tout: 0, tcache: 0, total: 0, dur: 0, calls: 0, tools: 0 });
+  totals.total = totals.tin + totals.tout + totals.tcache;
+  return {
+    ok: true, range: range || 'all', label: rb ? rb.label : '全部时间',
+    covered: [...covered].sort(),   // 有哪些 agent 真的带工作指纹数据（页面据此说明覆盖）
+    totals, ...out,
+  };
+}
+
 // ---------------- 按会话聚合（R6） ----------------
 // session 值来自各解析器落的条目字段（e.session），同一会话的多轮共享同一个值。
 // 返回该 session 的全部轮次（时间正序）+ 会话级汇总。轮次正文不在这里给——前端拿到 id 列表后
 // 仍走 /api/entry 懒加载，避免一个大会话一次性读爆。
-function sessionAgg(sessionKey, agentFilter, projectFilter) {
+function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
   if (!sessionKey) return null;
   const list = [];
+  const w = work || {};
+  const bset = new Set(String(w.branch || '').split(',').map(s => s.trim()).filter(Boolean));
+  const mset = new Set(String(w.permMode || '').split(',').map(s => s.trim()).filter(Boolean));
+  const vset = new Set(String(w.cliVer || '').split(',').map(s => s.trim()).filter(Boolean));
   for (const e of entries.values()) {
     if (e.session !== sessionKey) continue;
     // agent / project 是**可选**收窄：都不传 == 老行为（只按 session 匹配）。
@@ -2269,6 +2441,10 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
       const pk = projKey(e.project);
       if (pk !== projectFilter && pk !== projKey(projectFilter)) continue;
     }
+    // I15 工作指纹筛选（可选）：与 filterEntries 同一套「逗号分隔集合」多值语义
+    if (bset.size && !bset.has(e.branch)) continue;
+    if (mset.size && !mset.has(e.permMode)) continue;
+    if (vset.size && !vset.has(e.cliVer)) continue;
     list.push(e);
   }
   if (!list.length) return null;
@@ -2283,6 +2459,11 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
   };
   const modelSet = new Set();
   for (const e of list) {
+    // I14：会话名（各 agent 的「产品自写标题」）。会话列表走 sessionsAgg 已经能拿到，这里补一份
+    // 是为了**只按 key 打开会话**的路径：页面 sess-view 的标题是 `sessPick.name || sessCur.session`，
+    // 不带 sessPick 直接进来时会退回裸 UUID。名字可能只落在其中几轮上（ai-title 只写一次），
+    // 任一轮有值即可，故取第一个命中的。
+    if (!agg.name && e.name) agg.name = e.name;
     agg.tin += e.tin || 0; agg.tout += e.tout || 0; agg.tcache += e.tcache || 0;
     agg.dur += e.dur || 0; agg.calls += e.calls || 0; agg.tools += e.tools || 0;
     agg.agents[e.agent] = (agg.agents[e.agent] || 0) + 1;
@@ -2297,7 +2478,7 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
   // ctxTbl 不走解析器、只问已落盘的 srcs.kind：CTX_WINDOW_KINDS 里那几家的窗口容量日志里根本没有，
   // 是分母只能查表（可在侧栏「上下文窗口」改）的 —— 占用率线据此标出「这个百分比是查表算的」，
   // 免得表里填错时曲线读起来像个硬事实。自带窗口的 agent 为 undefined，同样零增量。
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
+  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
   return { ok: true, ...agg };
 }
 
@@ -2320,8 +2501,8 @@ function sessionAgg(sessionKey, agentFilter, projectFilter) {
 // 是为了让「接一个新 agent」这件事只需要改**一行**，而不是去满仓库找散落的 agent === 'dsh'。
 const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode', 'hermes']);
 
-function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
-  const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
+function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
+  const { list } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const map = new Map();
   for (const e of list) {
     const sk = e.session || '';
@@ -2371,15 +2552,48 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit) {
 // ---------------- 排行分析（R8） ----------------
 // 只做用量统计没有的两个时延维度：最慢轮 TopN（可跳回原条目）、时延 p50/p95。
 // 按 agent/项目/时间范围同一套筛选口径（filterEntries），不吃「条/页」窗口。
-// R8 剩余：同一套 /api/analyze 再补两个**条目级**排行（与最慢轮同级，点行都可下钻回原条目）——
-//   · byTools      工具调用次数 TopN（按轮内 tools 计数倒序，并列以耗时/时间作次维度保证稳定）；
-//   · byCacheRate  缓存命中率 TopN（命中率 = tcache / (tin+tout+tcache)，分母为零的轮无意义不参与）。
+// R8 剩余两项（byTools / byCacheRate）已于 v2.39 结案，见 history.md「R8 排行与分析」。
+// I6 追加 byToolFails（工具失败画像），数据来自搜索分片，见下面 TOOL_FAIL_TIERS 的说明。
 // slowest 字段与其形状保持不动，mcp-server 的 slowest_turns 与既有断言不受影响。
-function analyzeAgg(agentFilter, projectFilter, range, from, to, topN) {
-  const { list } = filterEntries(agentFilter, projectFilter, range, from, to);
+
+// I6：**哪些 kind 的详情带得出「结构化工具失败标志」**（`tools[].error`，源头给的就是布尔/字符串 flag，
+// 不是正文里的 error 字样）。与 EVENT_AGENTS 同一类东西 —— 一份**能力声明**，接新 agent 改这里一行。
+// 三档的差别必须让用户看得见：只有 signal 档谈得上「谁最常失败」，另外两档的画像是空的，
+// 而空的原因是「源头没这个信息」，不是「这个 agent 从不出错」（把 0 印成结论就是造假日绿，
+// 与 qoder 那边「拿不到 token 就不印 0」同一条约定）。
+// 各家信号出处：dsh:290 / zcode:265 / traedb:247 / opencode:127 / hermes:199 / gemini:172 /
+//   atomcode:279 / claude:219(详情回填) / kimi:243 / buddy:253 / doubao:399 / minimax:482 /
+//   openclaw:468(详情回填 toolResult.isError) / copilot:187 / trace 系由 span 现算（本文件 entryContent 的 trace 支路）。
+// ⚠️ signal 档 = 「有失败信号」，不等于「看得见所有不出错的调用」：**超时不在里面**。本机实测
+//   138 份 claude 转录里 30 条 `toolUseResult.timedOutAfterMs`，其 `tool_result.is_error` **一律明确写着 false**
+//   （不是缺键）⇒ `!!error` 判据把它们读成"核对过、没问题"。要分列超时/软失败是候选池 I13
+//   （`tf` 扩成三分类 = `SHARD_V` 再 +1）。另外 41 条第三态（`returnCodeInterpretation` 的
+//   No matches found / Files differ）实测 `is_error` 也全是 false ⇒ **v1 没有把"rg 没搜到"算成失败**。
+// noFlag 那几家是查过代码才归进来的：codex 的 error 建好后从不赋值（codex.mjs:172）、
+//   tracecode/tracework 源里明写「工具返回不落地」（tracecode.mjs:335）、generic 的 rules 没有 result 规则。
+const TOOL_FAIL_TIERS = {
+  signal: new Set(['claude', 'jsonl', 'dsh', 'zcode', 'traedb', 'opencode', 'hermes', 'gemini',
+    'kimi', 'buddyjsonl', 'doubao', 'minimax', 'copilot', 'trace', 'atomcode', 'openclaw']),
+  noDetail: new Set(['cursor', 'codearts']),
+  noFlag: new Set(['codex', 'tracecode', 'tracework', 'generic-jsonl']),
+};
+// 没点名的 kind 一律 'unknown'：宁可说「口径里没登记过这个来源」，也不替它默认「有信号」。
+function toolFailTier(kind) {
+  if (TOOL_FAIL_TIERS.signal.has(kind)) return 'signal';
+  if (TOOL_FAIL_TIERS.noDetail.has(kind)) return 'noDetail';
+  if (TOOL_FAIL_TIERS.noFlag.has(kind)) return 'noFlag';
+  return 'unknown';
+}
+// 分母下限：一次没试过的工具与只跑过一次的偶发失败都不配上排行。实测本机样本里
+// `StopCommand 1/1` 与 `ExitPlanMode 1/2` 会顶着 100% 排到最前，而 `Bash` 只有 1.0% 却因量大霸榜 ——
+// 低于这个下限的行照样返回（带着 `lowDenom` 标记），由页面排到「样本不足」那一档，不当结论。
+const TOOL_FAIL_MIN_TOTAL = 10;
+
+function analyzeAgg(agentFilter, projectFilter, range, from, to, topN, work) {
+  const { list } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const durs = list.map(e => e.dur || 0).filter(d => d > 0).sort((a, b) => a - b);
   const pct = p => durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * p))] : 0;
-  const row = e => ({ id: e.id, time: e.time, dur: e.dur, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total, tcache: e.tcache });
+  const row = e => ({ id: e.id, time: e.time, dur: e.dur, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total, tcache: e.tcache, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer });
   const slowest = [...list].sort((a, b) => (b.dur || 0) - (a.dur || 0)).slice(0, topN).map(row);
   const byTools = [...list].sort((a, b) => (b.tools || 0) - (a.tools || 0) || (b.dur || 0) - (a.dur || 0)).slice(0, topN)
     .map(e => ({ ...row(e), tools: e.tools || 0 }));
@@ -2389,6 +2603,40 @@ function analyzeAgg(agentFilter, projectFilter, range, from, to, topN) {
     .map(e => ({ ...row(e), rate: (e.tcache || 0) / e.total }))
     .sort((a, b) => (b.rate - a.rate) || (b.tools || 0) - (a.tools || 0) || (b.time || 0) - (a.time || 0))
     .slice(0, topN);
+  // ---- I6 工具失败画像 ----
+  // 分子来自搜索分片（search.mjs 建索引那一遍**顺手**抽的 `tf`，见其 indexFailsOf），这里只是一次
+  // Map 累加、不再读盘 —— 详情侧读一次 claude 转录实测 41ms/条，为画像单开一遍就是分钟级。
+  // 分母走条目自带的 `toolNames`，但**只累加分子那一批同集合的轮**：没被索引到的轮连分母一起不计，
+  // 否则率会被「根本没看过的轮」稀释成假的低值。
+  const tfRows = new Map();    // agent\0name -> {agent, name, fail, total}
+  const tfCov = new Map();     // agent\0kind -> {agent, kind, tier, turns, known, failTurns}
+  const tfRow = (agent, name) => {
+    const k = agent + '\u0000' + name;
+    let r = tfRows.get(k);
+    if (!r) { r = { agent, name, fail: 0, total: 0 }; tfRows.set(k, r); }
+    return r;
+  };
+  for (const e of list) {
+    if (!(e.tools > 0)) continue;              // 没有工具调用的轮：对这个画像既不分子也不分母
+    const kind = srcs.get(e.id)?.kind || '';
+    const ck = e.agent + '\u0000' + kind;
+    let c = tfCov.get(ck);
+    if (!c) { c = { agent: e.agent, kind, tier: toolFailTier(kind), turns: 0, known: 0, failTurns: 0 }; tfCov.set(ck, c); }
+    c.turns++;
+    const tf = toolFailsOf(e.id);
+    if (tf === undefined) continue;            // 未索引 / 详情读不出 = **未知**，绝不能当 0
+    c.known++;
+    for (const [nm, n] of Object.entries(e.toolNames || {})) tfRow(e.agent, nm).total += n || 0;
+    if (tf === 0) continue;
+    c.failTurns++;
+    for (const [nm, n] of Object.entries(tf)) tfRow(e.agent, nm).fail += n || 0;
+  }
+  // 排序按**绝对失败次数**倒序 —— 「最常失败」问的就是次数；率只作为并列维度与页面第二列。
+  // 为什么不用率排：样本 1 次的工具能排到 100%（见 TOOL_FAIL_MIN_TOTAL 上方那句实测）。
+  const byToolFails = [...tfRows.values()]
+    .filter(r => r.fail > 0)
+    .map(r => ({ ...r, rate: r.total > 0 ? r.fail / r.total : null, lowDenom: r.total < TOOL_FAIL_MIN_TOTAL ? 1 : 0 }))
+    .sort((a, b) => (b.fail - a.fail) || ((b.rate || 0) - (a.rate || 0)) || String(a.name).localeCompare(String(b.name)));
   return {
     ok: true,
     count: list.length,
@@ -2397,6 +2645,19 @@ function analyzeAgg(agentFilter, projectFilter, range, from, to, topN) {
     slowest,
     byTools,
     byCacheRate,
+    // topN 只截工具行；覆盖度那几张表按 agent 数收敛，不跟 topN 走（它是图例不是排行）。
+    toolFails: {
+      minTotal: TOOL_FAIL_MIN_TOTAL,
+      rows: byToolFails.slice(0, topN),
+      truncated: byToolFails.length > topN ? 1 : 0,
+      totalKinds: byToolFails.length,
+      // 每个 agent×kind 一档：turns = 本轮筛选里带工具的轮数，known = 其中索引到的，failTurns = 有失败的
+      // 顺序按样本量倒排（页面图例直接跟着这个顺序渲染，不再排一次）
+      agents: [...tfCov.values()].sort((a, b) => (b.turns - a.turns) || a.agent.localeCompare(b.agent)).map(c => ({ ...c,
+        turnRate: c.known > 0 ? c.failTurns / c.known : null,
+        unknown: c.turns - c.known })),
+      building: searchBuilding() ? 1 : 0,
+    },
   };
 }
 
@@ -3128,6 +3389,8 @@ const server = http.createServer((req, res) => {
     // R10：多选下拉走新键 agents= / projects=（逗号分隔合集），单值键仍兼容
     const agentFilter = multiParam(u, 'agent', 'agents');
     const projectFilter = multiParam(u, 'project', 'projects');
+    // I15：工作指纹筛选（branch= / permMode= / cliVer=，多值走 branchs= / permModes= / cliVers=）
+    const workFilter = workParam(u);
     // 边界由服务端每次请求现算（见 rangeBounds），页面挂过午夜也不会拿着昨天的边界过滤。
     // R22：也接受显式 from=/to=（YYYY-MM-DD）自然日区间 —— 与 /api/daily 同一条 filterEntries、
     // 同一套 customBounds 口径（两者同给时显式区间优先），页面不再传算好的时间戳。
@@ -3137,7 +3400,7 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       if (forceScan) scanNow();
-      const { list, rb } = filterEntries(agentFilter, projectFilter, rangeFilter, fromFilter, toFilter);
+      const { list, rb } = filterEntries(agentFilter, projectFilter, rangeFilter, fromFilter, toFilter, workFilter);
       // 计数仍是全量：侧栏与项目下拉要的是全局数字，不能跟着这个窗口缩水
       const { agents, projects } = counts();
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3151,7 +3414,7 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      try { res.end(JSON.stringify(dailyAgg(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'), u.searchParams.get('range') || '', u.searchParams.get('from') || '', u.searchParams.get('to') || ''))); }
+      try { res.end(JSON.stringify(dailyAgg(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'), u.searchParams.get('range') || '', u.searchParams.get('from') || '', u.searchParams.get('to') || '', workParam(u)))); }
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
@@ -3161,7 +3424,18 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      try { res.end(JSON.stringify(modelAgg(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'), u.searchParams.get('range') || '', u.searchParams.get('from') || '', u.searchParams.get('to') || ''))); }
+      try { res.end(JSON.stringify(modelAgg(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'), u.searchParams.get('range') || '', u.searchParams.get('from') || '', u.searchParams.get('to') || '', workParam(u)))); }
+      catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
+    });
+    return;
+  }
+  // I15 工作指纹聚合：参数与 /api/daily 一致（agent/project/range/from/to + 可选的 work 筛选本身），
+  // 不吃「条/页」窗口。返回 branch / permMode / cliVer 三个维度的分桶 + covered（哪些 agent 有数据）。
+  if (u.pathname === '/api/work') {
+    whenReady(() => {
+      if (res.writableEnded) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      try { res.end(JSON.stringify(workAgg(multiParam(u, 'agent', 'agents'), multiParam(u, 'project', 'projects'), u.searchParams.get('range') || '', u.searchParams.get('from') || '', u.searchParams.get('to') || '', workParam(u)))); }
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
@@ -3175,7 +3449,7 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify(analyzeAgg(agent, project, range, from, to, topN)));
+      res.end(JSON.stringify(analyzeAgg(agent, project, range, from, to, topN, workParam(u))));
     });
     return;
   }
@@ -3188,7 +3462,7 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      const s = sessionAgg(key, agent, project);
+      const s = sessionAgg(key, agent, project, workParam(u));
       res.end(JSON.stringify(s || { ok: false, error: '未找到该会话（可能已被淘汰出索引或 session 为空）' }));
     });
     return;
@@ -3204,7 +3478,7 @@ const server = http.createServer((req, res) => {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      try { res.end(JSON.stringify(sessionsAgg(agent, project, range, from, to, limit))); }
+      try { res.end(JSON.stringify(sessionsAgg(agent, project, range, from, to, limit, workParam(u)))); }
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
@@ -4125,7 +4399,7 @@ export const LIBRO = {
   },
   // 长驻的 MCP 进程要靠它取新日志（客户端不会自己重开进程）：只扫一轮，不落盘（saveHook 已是空函数）。
   refresh() { const t0 = Date.now(); scanAllSync(); return { ok: true, scanMs: Date.now() - t0, entries: entries.size }; },
-  agentsList, counts, filterEntries, dailyAgg, modelAgg, analyzeAgg, sessionsAgg, sessionAgg, entryContent,
+  agentsList, counts, filterEntries, dailyAgg, modelAgg, workAgg, analyzeAgg, sessionsAgg, sessionAgg, entryContent,
   // R33：全文搜索的**只读**面（loadSearch 读盘、searchEntries 只查内存、searchStatus 只报数）。
   // 刻意不给 searchRun —— MCP 进程是第二个读者，建索引是常驻服务的活（见 search.mjs 里 readOnly 那道闸）。
   loadSearch, searchEntries, searchStatus,

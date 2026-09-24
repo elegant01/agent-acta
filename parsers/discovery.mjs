@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 import { hasMavisSession } from './minimax.mjs';
+import { OPENCLAW_STATE_DIRNAMES, openclawTranscripts } from './openclaw.mjs';
 
 // 各平台候选根目录：win / mac / linux / harmonyos(ohos 走 POSIX 分支)
 // 名字别名：codeart 的真实目录是 codearts-agent（华为 CodeArts IDE）
@@ -23,9 +24,10 @@ import { hasMavisSession } from './minimax.mjs';
 const NAME_ALIASES = {
   codeart: ['codearts-agent'], codearts: ['codearts-agent'], kimi: ['kimi-code'],
   trae: ['Trae CN', 'TraeCN', 'Trae Code', 'TraeCode'],
-  traework: ['Trae Work', 'TraeWork', 'Trae SOLO', 'TraeSOLO'],
+  traework: ['Trae Work', 'TraeWork', 'Trae SOLO', 'TraeSOLO', 'TRAE SOLO CN', 'Trae SOLO CN'],
   qoder: ['qoder-cn'],
   minimax: ['minimax', 'Mavis'],
+  mimocode: ['mimocode'],
 };
 // 「只给诊断看、**不参与自动发现**」的候选路径。
 //
@@ -156,6 +158,29 @@ function candidateBases(name, c) {
   // basesFor 铺的 ~/.minimax + %APPDATA%/%LOCALAPPDATA% 下的同名目录都不够深，自动发现靠
   // 这条 v2/sessions 真路径命中（嗅探首行 JSON 形状，再由 hasMavisSession 下探）。
   if (name === 'minimax') out.push(path.join(home, '.minimax', 'v2', 'sessions'));
+  // openclaw（OpenClaw）：stateDir 默认 ~/.openclaw（源码 dist/config-utils-*.js 的 resolveStateDir：
+  // NEW_STATE_DIRNAME=".openclaw"、LEGACY_STATE_DIRNAMES=[".clawdbot"]），且 OPENCLAW_STATE_DIR 可整体改写。
+  // 会话在 <stateDir>/agents/<id>/sessions/*.jsonl —— 所以铺的是 stateDir 本身，不是它的某个子目录。
+  // basesFor 铺的 ~/.openclaw 已覆盖默认摆法；这里再补「环境变量指哪儿认哪儿」与老版本的 .clawdbot。
+  if (name === 'openclaw') {
+    if (env.OPENCLAW_STATE_DIR) {
+      const sd = String(env.OPENCLAW_STATE_DIR).trim();
+      if (sd) out.push(sd.startsWith('~') ? path.join(home, sd.replace(/^~[\\/]?/, '')) : sd);
+    }
+    if (env.OPENCLAW_HOME) {
+      const oh = String(env.OPENCLAW_HOME).trim();
+      if (oh) out.push(path.join(oh, OPENCLAW_STATE_DIRNAMES[0]));
+    }
+    for (const n of OPENCLAW_STATE_DIRNAMES) out.push(path.join(home, n));
+  }
+  // mimocode（记忆/检查点类 agent）：真源是 <home>/.local/share/mimocode/mimocode.db。
+  // Windows 实测就是 C:\Users\<u>\.local\share\mimocode\mimocode.db（mac/Linux 同源，XDG 式摆法，
+  // 没有 Electron 的 %APPDATA% 分支）。memory/ 是库导出的展示层，在 db 下一层。
+  // 真路径 hit 靠下面两条：应用根（直接命中 mimocode.db）优先，memory/ 作为兜底。
+  if (name === 'mimocode') {
+    out.push(path.join(home, '.local', 'share', 'mimocode'));
+    out.push(path.join(home, '.local', 'share', 'mimocode', 'memory'));
+  }
   return [...new Set(out)];
 }
 
@@ -193,7 +218,8 @@ export function hasTraeRendererLogs(logsDir) {
         const buf = Buffer.alloc(Math.min(262144, st.size));  // 256KB
         const n = fs.readSync(fd, buf, 0, buf.length, 0);
         const head = buf.toString('utf8', 0, n);
-        if (head.includes('[ai-chat/v2]')) return true;
+        // 锚点认两种日志 tag：老版 [ai-chat/v2]，新版（TRAE SOLO CN）[trae-chat-core]，否则新版机器识别不了自己的日志根。
+        if (/\[ai-chat\/v2\]|\[trae-chat-core\]/.test(head)) return true;
       } finally { fs.closeSync(fd); }
     } catch {}
   }
@@ -441,6 +467,122 @@ export function hasDshSessions(base) {
   return false;
 }
 
+// ---------------- mimocode（记忆/检查点类 agent） ----------------
+// mimocode 的**真源是 SQLite 库** mimocode.db（Drizzle ORM 之上）；memory/ 下那些 checkpoint.md/notes.md/
+// MEMORY.md 只是库导出的展示层（本机实测 task 表为空）。库的位置：<mimocode 应用根>/mimocode.db，
+// 而用户给的 memory 根在 <应用根>/memory/ 下 —— 所以嗅探/扫描都要**往上爬一层**找到 mimocode.db。
+// 应用根通常是 <home>/.local/share/mimocode（Windows 实测 C:\Users\<u>\.local\share\mimocode）。
+//
+// 判据优先级：① 先看 base 这一层及往上数层有没有 mimocode.db（真源，命中即认）；② 没有库时退回到
+// memory 展示层判据（sessions/projects/global 目录 + 目标文件存在），作为「库读不动」时的只读兜底根。
+// mimocode 库的**内容**判据（与 opencode/zcode 一样按表认，不按文件名）。
+//
+// ⚠️ 为什么必须按内容认：mimocode.db 与 opencode.db 是**同源 schema**（都源自同一套
+// session/message/part + event/event_sequence），opencodeDbVerify 的判据（那五张表）在
+// mimocode.db 上**全为真**（本机实测）—— 光按表名认，mimocode 的库会被 opencode 探针接走，
+// 结果是 mimocode 一条都出不来（与 dsh/kimi 当初被 atomcode 兜底接走同源）。
+// 区分点在各自**独有**的表上：
+//   mimocode 独有：history_fts(_idx) / actor_registry / inbox / task / workflow_run / memory_fts
+//   opencode 独有：session_message / session_input / credential / project_directory
+// 两边互相排斥，顺序就不再重要（本机实测各自独有表稳定存在）。
+export const MIMOCODE_ONLY_TABLES = ['history_fts_idx', 'actor_registry', 'memory_fts_idx', 'workflow_run', 'task_event'];
+export function mimocodeDbVerify(fp) {
+  if (!isFile(fp)) return false;
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    if (!names.has('session') || !names.has('message') || !names.has('part')) return false;
+    // 至少命中一张 mimocode 独有表才算数（一张就够，别把「多了一张表」当必要条件）
+    return MIMOCODE_ONLY_TABLES.some(t => names.has(t));
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+
+export function hasMimocodeDb(root) {
+  if (!isDir(root)) return false;
+  const probe = p => {
+    if (!isFile(p)) return false;
+    // node:sqlite 不可用（Node < 22.5）时退回纯文件名判据：此时反正读不了库、要回退 markdown，
+    // 且旧环境里不会同时装着 opencode 的库，认错的代价仅是「回退层能扫到东西」。
+    if (!sqliteMod()) return true;
+    return mimocodeDbVerify(p);
+  };
+  if (probe(path.join(root, 'mimocode.db'))) return true;
+  // 往上爬几层（memory -> mimocode 应用根）
+  let cur = root;
+  for (let i = 0; i < 4; i++) {
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    if (probe(path.join(up, 'mimocode.db'))) return true;
+    cur = up;
+  }
+  return false;
+}
+export function hasMimocodeSessions(root) {
+  const s = path.join(root, 'sessions');
+  if (!isDir(s)) return false;
+  let n = 0;
+  for (const sid of listDirCached(s) || []) {
+    if (++n > 8) break;
+    const d = path.join(s, sid);
+    if (!isDir(d)) continue;
+    if (isFile(path.join(d, 'checkpoint.md')) || isFile(path.join(d, 'notes.md'))) return true;
+  }
+  return false;
+}
+export function hasMimocodeProjects(root) {
+  // projects 与 global 两者任一存在且非空就算命中（global 是 projects/global 的平级目录）。
+  // 先探 projects：下面 <pid>/MEMORY.md 才算数；
+  const p = path.join(root, 'projects');
+  if (isDir(p)) {
+    for (const pid of listDirCached(p) || []) {
+      if (isFile(path.join(p, pid, 'MEMORY.md'))) return true;
+    }
+  }
+  return isFile(path.join(root, 'global', 'MEMORY.md'));
+}
+
+// 从用户填的任意一层路径解析出「mimocode 应用根」（含 mimocode.db 的那层），找不到返回 null。
+// 处理两层意思：① base 本身就是应用根（含 mimocode.db 或 memory/）；② base 是 memory 或更上层，
+// 沿 known 目录名（memory、mimocode）逐层下探 / 上爬，命中 mimocode.db 即认。
+export function mimocodeRoot(base) {
+  if (!base) return null;
+  // 直接是文件（用户误填 mimocode.db 本身）：那就是根
+  try {
+    if (fs.statSync(base).isFile()) {
+      if (path.basename(base).toLowerCase() === 'mimocode.db') return path.dirname(base);
+      return null;
+    }
+  } catch {}
+  if (!isDir(base)) return null;
+  if (hasMimocodeDb(base)) return base;
+  // ② 没库时回退到 memory 展示层判据（本函数上方注释写的「②」，此前只写了判据函数、
+  //    **从未接进来** —— 后果是库被删/被锁的机器上，memory/ 会被 atomcode 兜底接走
+  //    （isDir(sessions) 就认），解析器一个文件都匹配不到 → 0 条且静默。
+  //    这正是 mimocode-test 里「隔离 HOME、只拷 memory」那条用例长期红的根因。）
+  if (hasMimocodeSessions(base) || hasMimocodeProjects(base)) return base;
+  // 往下探：memory / mimocode 子目录
+  for (const d of ['memory', 'mimocode']) {
+    const p = path.join(base, d);
+    if (isDir(p) && (hasMimocodeDb(p) || hasMimocodeSessions(p) || hasMimocodeProjects(p)))
+      return mimocodeRoot(p);
+  }
+  // 往上爬：找 mimocode.db
+  let cur = base;
+  for (let i = 0; i < 5; i++) {
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    if (hasMimocodeDb(up)) return up;
+    cur = up;
+  }
+  return null;
+}
+// 兼容旧名：返回 memory 展示层根（库读不动时的兜底入口）
+export function mimocodeMemoryRoot(base) { return mimocodeRoot(base); }
+
 // ---------------- GitHub Copilot CLI（~/.copilot/session-state/<id>/events.jsonl） ----------------
 // Copilot 的 ~/.copilot/ide/*.lock 只是 IDE/MCP 通信锁；真正的会话正文落在 session-state 下。
 // 判据与扫描器共用 copilotSessionFiles，避免“探测认得、扫描读不到”的漂移。
@@ -510,8 +652,12 @@ export function opencodeDbVerify(fp) {
   try {
     db = new mod.DatabaseSync(fp, { readOnly: true });
     const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    return names.has('session') && names.has('message') && names.has('part')
-      && names.has('event') && names.has('event_sequence');
+    if (!(names.has('session') && names.has('message') && names.has('part')
+      && names.has('event') && names.has('event_sequence'))) return false;
+    // ⚠️ 必须把 mimocode 的库挡回去：两家是**同源 schema**，上面五张表在 mimocode.db 上全为真
+    //（本机实测），不挡就会被这里接走 → mimocode 恒 0 条。判据见 MIMOCODE_ONLY_TABLES。
+    if (MIMOCODE_ONLY_TABLES.some(t => names.has(t))) return false;
+    return true;
   } catch { return false; }
   finally { try { db && db.close(); } catch {} }
 }
@@ -777,6 +923,11 @@ export function sniffBase(base) {
   // minimax（Mavis 本地运行时）：base 可能是会话目录、v2/sessions 根、或 ~/.minimax 应用根。
   // hasMavisSession 直接返回解析出的会话根（~/.minimax → ~/.minimax/v2/sessions），sniffBase 用它当 sessions。
   { const mv = hasMavisSession(base); if (mv) return { kind: 'minimax', sessions: mv, traces: null }; }
+  // openclaw（OpenClaw）：真源是 <stateDir>/agents/<id>/sessions/<uuid>.jsonl（stateDir 默认 ~/.openclaw）。
+  // 必须抢在 atomcode 兜底（isDir(sessions) 就认）之前认 —— 用户手工填 <stateDir>/agents/<id>/sessions 时，
+  // 那正是 atomcode 兜底要接的形状，而 openclaw 的条目在里面一条都匹配不到 → 0 条且静默（dsh/kimi 同源）。
+  // 判据是**内容**（首行必须是会话头 {"type":"session","version":…,"id":…}），名字猜错不会误接。
+  { const oc = openclawTranscripts(base); if (oc) return { kind: 'openclaw', sessions: oc.root, traces: null }; }
   if (!isDir(base)) return null;
   // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
   // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、
@@ -819,6 +970,12 @@ export function sniffBase(base) {
   // dsh：同理必须排在兜底前面 —— 它的 sessions/<slug>/<会话目录>/ 这个摆法会被 atomcode 兜底接走，
   // 而 atomcode 找的是 <hash>/<文件>.jsonl|.meta，对 dsh 一个都匹配不到 → 0 条且静默
   if (isDir(sessions) && hasDshSessions(sessions)) return { kind: 'dsh', sessions, traces: null };
+  // mimocode（记忆/检查点类 agent）：真源是 mimocode.db，位于 mimocode 应用根（通常为
+  // <home>/.local/share/mimocode，库在 memory/ 上一层）。memory/ 下的 markdown 只是展示层。
+  // 必须抢在 atomcode 兜底（isDir(sessions) 就认）前认，否则 memory/sessions/<id>/ 会被认成 atomcode
+  // （atomcode 解析器一个文件都匹配不到 → 0 条且静默，与 dsh / kimi 当初的处境同源）。
+  // sessions 字段存解析出的「应用根」（含 mimocode.db 或 memory/），扫描器内部再定位库 / 兜底 markdown。
+  { const mm = mimocodeRoot(base); if (mm) return { kind: 'mimocode', sessions: mm, traces: null }; }
   if (isDir(sessions)) return { kind: 'atomcode', sessions, traces: null };
   // 直接给的就是 projects 目录（或形如 projects 的目录：<slug>/*.jsonl）
   if (hasBuddyJsonl(base)) return { kind: 'buddyjsonl', sessions: base, traces: null };

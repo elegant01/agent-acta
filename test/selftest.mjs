@@ -6,8 +6,9 @@
 // （默认落 ~/.agent-acta/selftest.json，服务端只读它、绝不代替你跑）。
 //
 // 三条设计约束（都是这批脚本的实际形状逼出来的，不是偏好）：
-//   1) **串行，绝不并行**。端口是按脚本硬编码的：14592 被 gemini / generic-jsonl / parser-rev 三个共用，
-//      14593、14594、14599、14652 各有两个，另有 `%TEMP%\dsh-home` 这类固定名临时目录 —— 并行必互踩。
+//   1) **串行，绝不并行**。端口是按脚本硬编码的，且已做到**全 test/ 唯一**（14589–14658 / 14677 / 14690–14703，
+//      外加派生号如 mimocode 的 PORT+1）；另有 `%TEMP%\dsh-home` 这类固定名临时目录 —— 仍是串行跑的理由：
+//      两条会话同时跑同一批脚本，哪怕端口不同也会互相**改写对方的隔离 HOME / 数据目录**。
 //   2) **成败只认退出码**。这些脚本没有统一的 JSON 结果协议，末行文案还有 8 个都是「✓ 全部通过」，
 //      光看文字区分不了是谁 —— 所以每一行结果都由 runner 自己贴上文件名。
 //   3) **默认跑的那组必须不依赖仓库外的东西**。真机数据、`../dist` 的历史 tgz、git 特定修订、
@@ -63,12 +64,16 @@ const SUITES = [
   { f: 'codex-blocks-test.mjs', g: 'parser', t: 'codex 内容块形态输出' },
   { f: 'gemini-jsonl-test.mjs', g: 'parser', t: 'gemini 新版 .jsonl 会话' },
   { f: 'buddy-dedup-test.mjs', g: 'parser', t: 'buddy 同 id 消息开轮去重' },
+  { f: 'claude-title-test.mjs', g: 'parser', t: 'claude 会话命名（ai-title / last-prompt，I14）' },
+  { f: 'work-fingerprint-test.mjs', g: 'parser', t: 'claude 工作指纹（分支/权限/版本，I15）' },
   { f: 'doubao-test.mjs', g: 'parser', t: '豆包解析器全流程' },
   { f: 'minimax-test.mjs', g: 'parser', t: 'minimax（Mavis 本地运行时）解析器' },
+  { f: 'openclaw-test.mjs', g: 'parser', t: 'openclaw（追加式会话树）解析器' },
   { f: 'hermes-test.mjs', g: 'parser', t: 'hermes 解析器（fixture 自建库）' },
   { f: 'zcode-sqlite-test.mjs', g: 'parser', t: 'zcode SQLite 库解析' },
   { f: 'traedb-test.mjs', g: 'parser', t: 'Trae 加密库解析（fixture 手写页）' },
   { f: 'opencode-sqlite-test.mjs', g: 'parser', t: 'OpenCode SQLite 解析（fixture）' },
+  { f: 'mimocode-test.mjs', g: 'parser', t: 'mimocode（Drizzle SQLite 库）解析 + 判据互斥' },
   { f: 'copilot-test.mjs', g: 'parser', t: 'Copilot 接入' },
   { f: 'platform-test.mjs', g: 'parser', t: '跨平台：三平台候选目录 + 换平台的索引自愈（R34）' },
 
@@ -81,6 +86,7 @@ const SUITES = [
   { f: 'search-test.mjs', g: 'cli', t: '全文搜索：假命中 / 假漏检 / 片段形状（R33）' },
   { f: 'alert-test.mjs', g: 'cli', t: '异常巡检：规则持久化 / 命中集合 / 广播（R9）' },
   { f: 'repro-test.mjs', g: 'cli', t: '单轮复现包：/api/repro 形状与开轮切片（I8）' },
+  { f: 'tool-fail-test.mjs', g: 'cli', t: '工具失败画像：三态 / 分母同批 / 样本下限（I6）' },
 
   { f: 'pack-smoke.mjs', g: 'release', t: '打包冒烟（解包那份真跑一遍）', why: '要 ../dist 里有一个 tgz；刚 pack 完才有东西可验' },
   { f: 'cursor-detect-test.mjs', g: 'release', t: 'cursor 新旧版 A/B 对照', why: '要 dist 里那个 1.3.0 历史包 + 本机某一个具体转录文件；且 node:sqlite 缺失时会跳过 11 条却仍然报绿' },

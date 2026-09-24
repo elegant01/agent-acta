@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(ROOT, '..', 'agent-acta-server.mjs');
-const PORT = 14592;
+const PORT = 14614;
 
 // —— 口径指纹的金标准 ——
 // sha 变了 = 落盘 turns 的内容变了 = 口径变了 = 必须 bump PARSER_REV 并更新这里。

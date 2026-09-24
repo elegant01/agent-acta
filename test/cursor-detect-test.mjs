@@ -18,6 +18,11 @@
 //
 //   node cursor-detect-test.mjs
 //
+// 前提（两件都在仓库外/本机特定位置，缺任一件 → 开头就说清并 exit 1，不抛原始栈）：
+//   · `../../dist/agent-log-viewer-1.3.0.tgz`（旧产品名的历史包，A 组对照用）
+//   · 本机 `~/.cursor/...` 里那份真转录（fixture 的样本）
+//   缺件时判红而不是跳过：A/B 对照缺一半没意义，「跳过」等于加一个永远绿的检查（口径见 selftest.mjs）。
+//
 // 有没有牙（两处都实测过）：
 //   · 把 `if (++slugs > 5)` 改回 `> 3` 并恢复「首行放弃 + 只认数组 message」→ B 组变红（诊断写「目录在但未识别」）；
 //   · 把 cursorTranscriptFiles 里的平铺分支删掉 → 平铺那个项目从快照里整个消失、条目 18 → 9。
@@ -34,6 +39,31 @@ const NEW_SERVER = path.join(ROOT, "..", "agent-acta-server.mjs");
 const OLD_TGZ = path.join(ROOT, '..', '..', 'dist', 'agent-log-viewer-1.3.0.tgz');
 const REAL_TRANSCRIPT = path.join(os.homedir(), '.cursor', 'projects', 'f-centos-next-admin',
   'agent-transcripts', '001cdbba-8d3b-43d6-985a-3680d7cfb389', '001cdbba-8d3b-43d6-985a-3680d7cfb389.jsonl');
+
+// —— 前提检查：外部件缺失时**说清楚再退出**，不要抛 tar / ENOENT 的原始栈 ——
+// 这两件都在仓库外或本机特定位置（本套件属 release 组：历史包「每发一版才有」、真转录「得在这台机器上
+// 真跑过一次 Cursor」），异机几乎必缺。缺了要判红 —— **不假装通过**（A/B 对照缺一半就没意义，
+// 弄成跳过等于加一个永远绿的检查）；但必须给人一条可执行的说明，而不是一句
+// 「tar (child): Cannot open: No such file」加一坨 Buffer。
+const missing = [];
+if (!fs.existsSync(OLD_TGZ)) missing.push({
+  what: '旧版包（A 组拿来对照的那版）', p: OLD_TGZ,
+  how: '把 1.3.0 那一版的 .tgz 放到该路径（注意是**旧产品名** agent-log-viewer，不是现在的 agent-acta）',
+});
+if (!fs.existsSync(REAL_TRANSCRIPT)) missing.push({
+  what: '本机真转录（fixture 拿它当样本）', p: REAL_TRANSCRIPT,
+  how: '在这台机器的 Cursor 里对 `f-centos-next-admin` 这个项目跑一次对话，或把本文件顶部的 REAL_TRANSCRIPT 指到别的真转录',
+});
+if (missing.length) {
+  console.log('✗ 前提缺失：本套件要的外部件不在这台机器上 —— 不是解析器坏了，也不是并发/端口问题。');
+  for (const m of missing) {
+    console.log('  · 缺：' + m.what);
+    console.log('    路径：' + m.p);
+    console.log('    补齐：' + m.how);
+  }
+  console.log('  （本套件属 release 组，默认不跑，见 test/selftest.mjs。凑齐两件后重跑即可。）');
+  process.exit(1);
+}
 
 const work = path.join(os.tmpdir(), 'al-cursor-verify-' + Date.now());
 const profile = path.join(work, 'profile');

@@ -139,9 +139,11 @@ console.log('[5] 搜索索引载入剪枝（换平台/换机器后自愈）');
   }
   files.set(chainKnown, { agent: 'claude', kind: 'claude', m: 5, s: 5, off: 5, data: { turns: [] } });
 
-  const rec = f => ({ a: 'claude', f, sig: 'sig:' + f, t: { 0: '正文-' + path.basename(f) } });
+  // tf 三态各留一份样本（I6）：有失败 = map、核对过没失败 = 0、这个键缺失 = 未索引（未知）。
+  const rec = (f, tf) => ({ a: 'claude', f, sig: 'sig:' + f, t: { 0: '正文-' + path.basename(f) }, tf: tf === undefined ? undefined : { 0: tf } });
   fs.writeFileSync(path.join(sdir, 'claude.json'), JSON.stringify({
-    v: 1, rev: null, files: [rec(alive), rec(gone), rec(chainKnown), rec(pseudo)],
+    v: S.SHARD_V, rev: null,
+    files: [rec(alive, { Bash: 2 }), rec(gone, { Bash: 2 }), rec(chainKnown, 0), rec(pseudo)],
   }));
 
   S.initSearch({
@@ -157,6 +159,14 @@ console.log('[5] 搜索索引载入剪枝（换平台/换机器后自愈）');
   ok('③ 剪掉的记录不再可查（解析不出条目 id 的东西留着只会让 A 虚高）', S.searchStatus().entries === 3, `entries=${S.searchStatus().entries}`);
   ok('③ 状态里如实报出剪枝数（换台机器后 A 变小要有个解释）', S.searchStatus().pruned === 1);
 
+  // I6：剪枝之外，这一节顺手钉住「三态在载入后仍然分得开」。为什么钉在这儿而不是 tool-fail-test：
+  // 那三种态在**内存分片**里最容易互相冒充（未索引被读成 0 = 假绿），而载入/剪枝正是它最容易错位的一步。
+  ok('③ tf 三态载入后仍分得开：有失败 / 核对过没失败 / 未索引',
+    JSON.stringify(S.toolFailsOf('e1')) === '{"Bash":2}' && S.toolFailsOf('e3') === 0 && S.toolFailsOf('e4') === undefined,
+    JSON.stringify([S.toolFailsOf('e1'), S.toolFailsOf('e3'), S.toolFailsOf('e4')]));
+  ok('③ 被剪掉那条的 tf 也不再可查（源不在了 = 未知，不是 0）', S.toolFailsOf('e2') === undefined,
+    JSON.stringify(S.toolFailsOf('e2')));
+
   // 落盘：借下一次写把盘上的死记录也清掉（不是只在内存里消失）
   const saved = S.saveSearch(['claude']);
   const after = JSON.parse(fs.readFileSync(path.join(sdir, 'claude.json'), 'utf8'));
@@ -169,7 +179,7 @@ console.log('[5] 搜索索引载入剪枝（换平台/换机器后自愈）');
     entryContent: () => ({ user: 'u', assistant: '', tools: [] }),
   });
   fs.writeFileSync(path.join(sdir, 'claude.json'), JSON.stringify({
-    v: 1, rev: null, files: [rec(alive), rec(gone)],
+    v: S.SHARD_V, rev: null, files: [rec(alive, 0), rec(gone, 0)],
   }));
   const L2 = S.loadSearch();
   const ro = S.saveSearch(['claude']);

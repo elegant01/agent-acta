@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(ROOT, '..', 'agent-acta-server.mjs');
-const PORT = 14593;
+const PORT = 14615;
 
 const work = path.join(os.tmpdir(), 'al-doubao-' + Date.now());
 const profile = path.join(work, 'profile');

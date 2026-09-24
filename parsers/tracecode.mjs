@@ -39,7 +39,9 @@ import path from 'node:path';
 import { files, addEntry, markKind, listDirCached, isDir, readCompleteLines } from './shared.mjs';
 
 // 行首时间戳：2026-09-17T15:47:57.011+08:00
-const TRAE_TS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\s+\[info\]\s+\[ai-chat\/v2\]\s+\[(\w+)\]\s+(.*)$/;
+// 模块 tag 不写死单个名字：老版本是 [ai-chat/v2]，新版 Trae（如 TRAE SOLO CN）改成了 [trae-chat-core]，
+// 写死就一整行匹配不上、整份 renderer.log 白扫。放宽成字符类后两类都认，HANDLERS 的 prefix 仍负责挑出真正的事件行。
+const TRAE_TS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})\s+\[info\]\s+\[[\w\-\/\.\s]+\]\s+\[(\w+)\]\s+(.*)$/;
 
 // 各类 Handler 的事件关键字（出现在 message 文字开头）
 // 注意：TRAE_TS 正则已经吃掉 `[Handler]`，所以 m[3] 直接从 message 开始，

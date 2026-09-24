@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { linkDir } from './lib/iso.mjs';
 
 const SRC = fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
-const PORT = 14652;
+const PORT = 14619;
 const SLOW = process.argv.includes('--slow');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

@@ -35,6 +35,11 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
     const total = t.tin + t.tout + t.tcache;
     addEntry(idBase + t.idx, {
       agent, project: data.cwd || slug, session: path.basename(fp, '.jsonl'),
+      // I14 会话命名：会话列表里这些会话以前全是裸 UUID，而名字**源头一直有** —— 就是产品自己
+      // 写的 ai-title（见下 scanClaude 里的落点）。name 落在每一轮上，会话列表（sessionsAgg）
+      // 取「任一轮有值即可」，所以 ai-title 出现在文件哪儿都不影响。
+      // 次级兜底是 last-prompt（用户最后一句原话）：qoder-cn 实测**只有它、没有 ai-title**。
+      name: data.title || data.lastPrompt || null,
       time: t.time, dur: Math.max(0, t.lastTs - t.time), status: t.err ? 'error' : 'ok',
       tin: t.tin, tout: t.tout, tcache: t.tcache, total,
       // ctx = 窗口容量：转录里没有这个字段，按模型名查 CTX_WINDOWS 表，认不出就是 0
@@ -46,6 +51,11 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
       // 而烤进去的原始 key（如 qoder 的 q37fmodel），恢复路径直接重放会显示假模型名。
       // 存原始 key 反而更好（保留源信息），这里用当前映射表纠正即可。
       models: modelList(t.models), preview: t.preview,
+      // I15 工作指纹（2026-09-23）：branch（git 分支）/ permMode（权限模式）/ cliVer（产品版本）。
+      // 只有 claude 源有这三样（见 scanClaude 里 curBranch / curVer / curPerm 三个游标）；
+      // qoder / qoder-cn 走同一个解析器但转录里没有这些字段 → undefined → JSON 序列化自动丢掉，
+      // 页面按「无此维度」如实为空、不印 0（与 qoder「无 token 就不印 0」同一条约定）。
+      branch: t.branch, permMode: t.permMode, cliVer: t.cliVer,
       // R19：claude 的转录没有「轮结束」标志（被打断就是戛然而止），服务端只能推算 ——
       // 后面还有轮 = 这一轮确定结束了；最后一轮收不了口，由页面按最后活动时间兜底。
       finished: i < data.turns.length - 1,
@@ -89,7 +99,11 @@ export function scanClaude(agent, root, onlyFile) {
         continue;
       }
       const off = prev?.off || 0;
-      const data = prev?.data || { cwd: '', turns: [], emitted: 0 };
+      // title / lastPrompt 是 I14 加的会话名（老 state 没有这两个键，undefined 即「还没读到」）
+      // curBranch / curVer / curPerm 是 I15 加的工作指纹游标（git 分支 / 产品版本 / 权限模式）：
+      // 行是顺序读的，游标 = 「到当前行为止最后一次声明」，开轮时快照进轮、行尾回写当前轮 ——
+      // 这样轮内取到的永远是**最后一次声明**（会话中途切分支/切权限，后面的才是当前值）。
+      const data = prev?.data || { cwd: '', title: '', lastPrompt: '', turns: [], emitted: 0 };
       if (s <= off) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; }
       try {
         const rd = readCompleteLines(fp, off, s);
@@ -99,6 +113,28 @@ export function scanClaude(agent, root, onlyFile) {
           if (!line.trim()) continue;
           let j; try { j = JSON.parse(line); } catch { continue; }
           if (j.cwd && !data.cwd) data.cwd = j.cwd;
+          // I15 工作指纹游标（2026-09-23）：git 分支 / 产品版本 / 权限模式。
+          //   gitBranch / version 在**几乎所有顶层行**上（user / assistant / attachment / system…）；
+          //   permissionMode 在 permission-mode 行（**无时间戳**，现有分支都不处理它，正好在此层收下）
+          //   与部分 user 行上。统一在这层更新游标：行是顺序读的，先声明、后续行覆盖，
+          //   最后一行 = 到当前为止的**最后一次声明**。轮内取最后一条（会话中途切分支/切权限，
+          //   后面的才是当前值）。qoder 转录没有这些字段 → 游标保持 undefined → 如实无此维度。
+          if (j.gitBranch) data.curBranch = String(j.gitBranch);
+          if (j.version) data.curVer = String(j.version);
+          if (j.permissionMode) data.curPerm = String(j.permissionMode);
+          // I14 会话命名：**产品自己起的标题**，源头一直有、只是以前没读 —— 会话列表里这 100 多个
+          // claude 会话以前全是裸 UUID（见 agent-log-ideas.md 的 I14）。
+          //   ai-title（本机 3718 条，{"aiTitle":"ZCode 日志数据源适配"}）是首选，质量就是给人看的会话名；
+          //   last-prompt（3737 条，用户最后一句原话）是次级兜底 —— qoder-cn 实测**只有它、没有 ai-title**。
+          // 两者都取**最后一条**：会话进行中产品会重写标题，后面的才是当前的。
+          // 这两行没有 timestamp，必须在下面取 ts 之前处理（它们不开轮、不进 lastTs）。
+          if (j.type === 'ai-title' && j.aiTitle) {
+            const s = String(j.aiTitle).replace(/\s+/g, ' ').trim();
+            if (s) data.title = s.slice(0, 60);
+          } else if (j.type === 'last-prompt' && j.lastPrompt) {
+            const s = String(j.lastPrompt).replace(/\s+/g, ' ').trim();
+            if (s) data.lastPrompt = s.slice(0, 60);
+          }
           const ts = j.timestamp ? Date.parse(j.timestamp) : 0;
           if (j.type === 'user') {
             const content = j.message?.content;
@@ -114,11 +150,20 @@ export function scanClaude(agent, root, onlyFile) {
               tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, ctxUsed: 0,
               credits: 0, ctxRatio: 0, compacts: 0, compPre: 0, compPost: 0, // qoder 专属，见 emitClaudeTurns
               models: [], mids: [], err: false, aborted: interrupted,
+              // I15：开轮时快照工作指纹游标（当前行已在上面更新过游标，快照即「本轮第一行的声明」；
+              // 之后每行行尾回写覆盖，最终 = 轮内最后一次声明）。
+              branch: data.curBranch, cliVer: data.curVer, permMode: data.curPerm,
               preview: text0.replace(/\s+/g, ' ').slice(0, 300),
               toolNames: {}, // R20：工具名去重计数（toolNameCounts 说的第二形态：逐行扫到就累计）
             });
           } else if (j.type === 'system' && j.subtype === 'compact_boundary' && data.turns.length) {
-            // qoder 的上下文压缩事件（claude 转录没有这个 subtype，别家扫到也不影响：字段不落盘）
+            // 上下文压缩事件。这里**无条件**解析并累计到轮状态（claude 与 qoder 都会走到）。
+            // ⚠️ 2026-09-23 更正：本行原注释写「claude 转录没有这个 subtype」——**错的**。
+            //    本机实测 ~/.claude/projects 下有 39 条 compact_boundary（trigger auto/manual、
+            //    preTokens/postTokens、durationMs、cumulativeDroppedTokens 齐全）。
+            //    目前「只有 qoder 落这三个字段」的真正原因是**下面 emitClaudeTurns 的 isQoder 守卫**
+            //    把非 qoder 的它们丢掉了 —— 即落盘侧的结果，不是源头的限制。
+            //    要放开需 bump PARSER_REV['claude']（见候选 I12 与 agent-log-ideas.md §3.5）。
             const cur = data.turns[data.turns.length - 1];
             const cm = j.compactMetadata || {};
             cur.compacts++;
@@ -168,6 +213,13 @@ export function scanClaude(agent, root, onlyFile) {
             }
             if (j.isApiErrorMessage) cur.err = true;
             if (ts) cur.lastTs = ts;
+          }
+          // I15：行尾把工作指纹游标回写到**当前轮**（若已开轮）—— 声明在开轮之后的行
+          // （permission-mode 无时间戳、可能落在 user 行之后；assistant 行也带 gitBranch/version）
+          // 也要让当前轮看到，保证「轮内最后一次声明」成立。快照与回写都做，游标本身也持久化。
+          if (data.turns.length) {
+            const curT = data.turns[data.turns.length - 1];
+            curT.branch = data.curBranch; curT.cliVer = data.curVer; curT.permMode = data.curPerm;
           }
         }
         files.set(key, { agent, kind: 'claude', m, s, off: newOff, data });
