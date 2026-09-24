@@ -6,7 +6,7 @@
 //      （服务端在只读库模式下已把 console.log 改道 stderr，这条要钉住，别哪天被改回来）；
 //   ② **一个字节都不许写** —— 常驻服务在同一个数据目录上落索引、写配置，MCP 进程跟着写就是互相覆盖。
 //      判据是整棵目录树（数据目录 + 源日志目录）逐字节不变，而不是「看起来没改」；
-//   ③ **六个工具都得真的能答**，且口径与页面/HTTP 同源（同一套 filterEntries / dailyAgg / analyzeAgg），
+//   ③ **七个工具都得真的能答**，且口径与页面/HTTP 同源（同一套 filterEntries / dailyAgg / analyzeAgg），
 //      所以断言只钉「答得出、数对得上」，不复制服务端算法。
 //
 //   node mcp-test.mjs
@@ -145,7 +145,7 @@ const toolText = t => JSON.stringify(t.result ?? t.raw ?? {});
 
 try {
   // 基线取在 spawn **之前**：只读库模式的首扫发生在子进程模块加载期，
-  // 从这一刻起到最后逐字节对比，覆盖的是它干过的每一件事（握手、六个工具、两轮补扫）。
+  // 从这一刻起到最后逐字节对比，覆盖的是它干过的每一件事（握手、七个工具、两轮补扫）。
   const snapBase = snapshot();
   const c = client();
   console.log('\n[1] 握手与工具面（stdout 只能有协议行）');
@@ -161,13 +161,13 @@ try {
   ok('ping 回空对象', ping.result && Object.keys(ping.result).length === 0);
   const list = await c.rpc('tools/list', {});
   const names = (list.result?.tools || []).map(t => t.name).sort();
-  ok('六个工具齐全', ['get_entry', 'list_sessions', 'overview', 'search_entries', 'slowest_turns', 'usage_stats'].join() === names.join(), names.join(' '));
+  ok('七个工具齐全', ['get_entry', 'list_sessions', 'overview', 'search_entries', 'slowest_turns', 'tool_fails', 'usage_stats'].join() === names.join(), names.join(' '));
   ok('每个工具都有 description 与 object 形 inputSchema',
     (list.result?.tools || []).every(t => t.description?.length > 20 && t.inputSchema?.type === 'object'));
   ok('search_entries 明说 text 不是全文检索（不让人以为问的是正文）',
     JSON.stringify(list.result?.tools?.find(t => t.name === 'search_entries')?.inputSchema).includes('不是全文检索'));
 
-  console.log('\n[2] 六个工具真的能答');
+  console.log('\n[2] 七个工具真的能答');
   const ov = await c.call('overview');
   ok('overview：报出接了什么', ov.result?.agents?.[0]?.agent === 'codearts' && ov.result.entries >= 2 &&
     ov.result.agents[0].kind === 'codearts' && Array.isArray(ov.result.notes),
@@ -198,6 +198,19 @@ try {
   ok('slowest_turns：p50/p95 + TopN 按耗时倒序', sl.result?.slowest?.length === 2 &&
     sl.result.slowest[0].dur >= sl.result.slowest[1].dur && sl.result.p95 >= sl.result.p50,
     'p50 ' + sl.result.p50 + ' p95 ' + sl.result.p95 + ' max ' + sl.result.maxDur);
+  // I13/I18：工具失败画像。这份 fixture 是 codearts（noDetail 档：详情不给 tools）+ 隔离数据目录里
+  // **没有任何搜索分片**（本进程只读、不建索引）⇒ 这一问的正确答案是「如实说还没索引到」：
+  // 行是空的、totals 全 0，但 agents 里要看得见「带工具调用的轮数」与「其中核对到 0 轮」。
+  // 钉住这条是因为它最容易退化成「印一个漂亮的零失败」——那正是画像最该避免的假绿。
+  const tfl = await c.call('tool_fails');
+  ok('tool_fails：索引没建时说实话（不编零失败、也不崩）',
+    tfl.result?.rows?.length === 0 && tfl.result?.agents?.[0]?.agent === 'codearts' &&
+    tfl.result.agents[0].known === 0 && tfl.result.agents[0].unknown === tfl.result.agents[0].turns &&
+    (tfl.result.agents[0].turns || 0) > 0 && tfl.result.agents[0].tsSig === 0,
+    'turns ' + tfl.result?.agents?.[0]?.turns + ' / known ' + tfl.result?.agents?.[0]?.known);
+  ok('tool_fails：把「为什么是空的」写在 notes 里（未索引 / 源里没这一层 / 口径）',
+    ['还没索引到', '没有超时/软失败这一层', 'fail = err + timeout'].every(s => (tfl.result?.notes || []).some(n => n.includes(s))),
+    (tfl.result?.notes || []).join(' | ').slice(0, 160));
   const ls = await c.call('list_sessions');
   ok('list_sessions：按 agent+项目+session 归组', ls.result?.sessions?.length === 2 &&
     ls.result.sessions.every(s => s.turns === 1) && ls.result.sessions[0].lastAt >= ls.result.sessions[1].lastAt,
@@ -278,5 +291,5 @@ try {
 }
 
 console.log(fail ? '\n✗ MCP（I4）：' + fail + ' 条断言未过' :
-  '\n✓ MCP（I4）：协议干净、六个工具答得出、整棵树逐字节没动 —— 三条不变式都成立');
+  '\n✓ MCP（I4）：协议干净、七个工具答得出、整棵树逐字节没动 —— 三条不变式都成立');
 process.exit(fail ? 1 : 0);

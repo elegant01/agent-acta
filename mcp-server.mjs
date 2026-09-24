@@ -101,7 +101,7 @@ function shrinkToFit(payload) {
   return payload;
 }
 
-// ---------------- 工具面（六个，全只读） ----------------
+// ---------------- 工具面（七个，全只读） ----------------
 const TOOLS = [
   {
     name: 'overview',
@@ -256,6 +256,41 @@ const TOOLS = [
       };
     },
   },
+  {
+    name: 'tool_fails',
+    description: '工具失败画像：哪个工具最常失败 / 超时（按失败次数倒序，附失败率与样本下限）+ 逐 agent 的覆盖度。' +
+      '超时算失败（fail = err + timeout）；软失败（rg 没搜到这类被判定为正常的结果）单列一档、不进失败率；' +
+      '源里没有超时/软失败这一层的 agent 出 null 而不是 0 —— 别把「源里没这层」读成「从没超时」',
+    inputSchema: {
+      type: 'object', properties: {
+        ...FILTER_PROPS,
+        top: { type: 'integer', minimum: 1, maximum: 100, description: '只回前 N 个工具行（默认 10，按失败次数倒序）' },
+      },
+    },
+    run: a => {
+      const r = LIBRO.analyzeAgg(...filters(a), num(a.top, 10, 1, 100));
+      const tf = r.toolFails;
+      const unknown = tf.agents.reduce((s, c) => s + (c.unknown || 0), 0);
+      const sig = tf.agents.filter(c => c.tsSig).map(c => c.agent);
+      const notes = [];
+      if (!tf.agents.length) notes.push('这次筛选里没有带工具调用的轮 ⇒ 画像是空的，别读成「零失败」');
+      if (tf.building) notes.push('后台正在建索引：画像不全，「已核对」还会往上涨，别现在下结论');
+      if (unknown > 0) notes.push('有 ' + unknown + ' 轮带工具调用但还没索引到：它们既不算分子也不算分母' +
+        '（画像读的是搜索分片，本进程只读、不建索引，常驻服务建好那份才看得见）');
+      // 只列**带**这一层的 agent（通常两三家）：列反了就是每次调用都甩一长串名字，把 context 占掉。
+      // 逐 agent 的 tsSig 在 agents[] 里都有，这里只是把结论先说出来。
+      if (tf.agents.length && sig.length < tf.agents.length) notes.push(sig.length
+        ? '这些 agent 源里带超时/软失败这一层：' + sig.join('、') +
+          '；其余 agent 没有超时/软失败这一层，它们的 timeout/soft 出 null（不是 0）'
+        : '本次筛选里的 agent 都没有超时/软失败这一层（源里没这个信息），timeout/soft 全是 null —— 不是 0');
+      notes.push('fail = err + timeout（超时算失败）；soft 单列、不进失败率；total 低于 minTotal 的行 lowDenom=1，率别当结论');
+      return {
+        matched: r.count, minTotal: tf.minTotal, totals: tf.totals,
+        totalKinds: tf.totalKinds, truncated: tf.truncated,
+        rows: tf.rows, agents: tf.agents, building: tf.building, notes,
+      };
+    },
+  },
 ];
 
 // ---------------- 协议处理 ----------------
@@ -274,8 +309,9 @@ function handle(msg) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'agent-acta', version: LIBRO.version, title: 'AgentActa 本地 agent 日志（只读）' },
         instructions: '数据是本机各 AI agent 的会话日志（只读）。回答任何一条结论都要能指回条目 id：先 overview 看清有哪些 agent，' +
-          '再 search_entries / usage_stats / slowest_turns 收窄，最后 get_entry 取证。' +
-          'token 为 0 别直接说「没花钱」（见 overview.notes）。',
+          '再 search_entries / usage_stats / slowest_turns / tool_fails 收窄，最后 get_entry 取证。' +
+          'token 为 0 别直接说「没花钱」（见 overview.notes）；问「哪个工具最常超时/失败」用 tool_fails，' +
+          '它的 timeout/soft 为 null 表示源里没这一层、不是 0。',
       });
     }
     case 'notifications/initialized':

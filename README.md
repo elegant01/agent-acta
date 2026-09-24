@@ -3,7 +3,7 @@
 本地 AI agent 请求日志面板：聚合多款 AI agent 写在磁盘上的会话日志，在浏览器里查看每一「轮次/请求」的耗时、token、缓存命中、上下文占用与工具调用明细。
 
 - 本地常驻服务 + SSE 实时推送，**无外部依赖、无网络上报、纯只读旁路**（不注入、不改各 agent 的配置）
-- 一个页面看 21 家 agent：atomcode / codebuddy / workbuddy / claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax / mimocode / openclaw
+- 一个页面看 24 家 agent：atomcode / codebuddy / workbuddy / claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / devin / minimax / mimocode / kilo / openclaw / cline
 - 另有桌面悬浮卡片（Electron 小窗）：今日/累计 token + 最新卡片流
 
 要求：机器上有 `node`（`node -v` 可用即可，`>=22.5`）。**Windows 是主要验证平台**；mac / Linux / 鸿蒙 PC
@@ -75,6 +75,7 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 | `list_sessions` | 按会话聚合：几轮、多少 token、跨多久 |
 | `usage_stats` | `by=day` 逐日 / `by=model` 按模型的汇总 |
 | `slowest_turns` | 最慢的 N 轮 + p50/p95 |
+| `tool_fails` | 哪个工具最常失败 / 超时（三分类排行 + 逐 agent 覆盖度，超时算失败、软失败单列） |
 
 工具口径与页面/HTTP API 同源（同一批聚合函数），不另算一套。完整说明与逐客户端配置在 REFERENCE 的「作为 MCP server 接入」。
 
@@ -92,7 +93,7 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 - **右上角状态徽标** = SSE 连接状态，点它可调刷新频率；旁边下拉可开「空闲自停」（30 分钟 / 2 小时 / 6 小时，默认关）
 - **按会话浏览**（侧栏第 2 项）：以 session 为单位看完整多轮演进；dsh / zcode / trae 的会话带真实时间轴。
   会话名取**产品自己起的标题**（I14：claude 系读转录里的 `ai-title`、没有则退回 `last-prompt`；dsh / gemini /
-  buddy / zcode / traedb / opencode / hermes 各有各的源头），都没有才退回显示会话 key —— **不拿文件名冒充标题**
+  buddy / zcode / traedb / opencode / kilo / hermes / devin 各有各的源头），都没有才退回显示会话 key —— **不拿文件名冒充标题**
 - **用量统计**（工具栏折线图标）：按天聚合 token 与耗时 + 按模型聚合，跟随当前筛选；
   「时延分析」里有四个排行子 tab —— 最慢轮 / 工具调用 / 缓存命中率 / **工具失败画像**（I6：哪个工具最常失败，
   含覆盖度表：哪几家源头根本没有逐工具失败信号，那里空着不是"从不出错"）

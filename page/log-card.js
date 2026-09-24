@@ -36,6 +36,10 @@ AACTA.LogCard = {
           <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>
           <span v-if="e.aborted" class="tag tag-plain">已打断</span>
           <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
+          <!-- I17 非 LLM 时间分解：墙钟里混着挂机/隔夜，卡片主 tag 是墙钟；真实工作时间（产品自报
+               turn_duration）明显更短时补一个哑色「实际」徽章说明差额，相等时不显示免得满屏噪声。 -->
+          <span v-if="e.rdur && e.rdur < e.dur" class="tag tag-plain tag-rdur"
+            :title="'实际工作时间（产品自报，已剥掉挂机/隔夜）：' + fmtDur(e.rdur) + '，墙钟为 ' + fmtDur(e.dur)">实际 {{ fmtDur(e.rdur) }}</span>
           <!-- I9 两轮 diff：勾选这条参与对比（点一下标入对比组，凑满两条自动弹开） -->
           <span class="cmp-pick" :class="{on: compareSel}" :title="compareSel ? '已选中，点一下取消；再选一条即可对比' : '选这条参与两轮对比（再选一条自动弹出对比）'"
             @click.stop="$emit('compare', e)">{{ compareSel ? '✓ 已选' : '对比' }}</span>
@@ -76,12 +80,16 @@ AACTA.LogCard = {
               <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtCredits(e.credits) }} <small>积分</small></span>
               <span v-if="e.compacts" class="m-val"><el-icon><Refresh></Refresh></el-icon>{{ e.compacts }} <small>压缩</small></span>
             </template>
-            <template v-else>
+            <template v-else-if="e.total || e.tin || e.tout || e.tcache">
               <span class="m-val"><el-icon><Top></Top></el-icon>{{ fmtN(e.tin) }}</span>
               <span class="m-val"><el-icon><Bottom></Bottom></el-icon>{{ fmtN(e.tout) }}</span>
               <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtN(e.total) }}</span>
               <span class="m-val"><el-icon><Files></Files></el-icon>{{ fmtN(e.tcache) }}</span>
             </template>
+            <!-- 一家源里没有逐轮 token（comate 只记上下文占用）就整栏留空，不印「0 0 0 0」：
+                 四个 0 读起来像「这轮没花钱」，而真相是「这个产品没记」—— 与下面 ctx 那栏
+                 「宁可少一根条，也不拿假分母凑」是同一条约定（hermes 日志滚掉时同理）。 -->
+            <span v-else class="m-val" style="color:var(--placeholder);font-weight:400">—</span>
           </div>
         </div>
         <div class="m-group">

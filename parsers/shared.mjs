@@ -112,6 +112,11 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             （git 分支 / 权限模式 / 产品版本），data 多了 curBranch / curVer / curPerm 三个游标。
 //             这三个字段在**每一行**都有（几乎整个转录都带 gitBranch / version），老 state 没有、
 //             且 off 已推到文件尾 ⇒ 不 bump 的话老会话永远显示「无此维度」，重扫补不回来。
+// claude:10 —— I17 非 LLM 时间分解（2026-09-24）：落盘 turns 每轮多了 rdur / rdurMsg
+//             （产品自报的 turn_duration.durationMs / messageCount = 轮的真实工作时间）。
+//             老会话的 turn_duration 早已落在 `off` 跳过的那一段里（事件在轮末、平均在文件靠后，
+//             但增量读的窗口后移后同样扫不到）⇒ 必须 bump 让老 index 作废重扫，否则只有新会话
+//             有这个字段。
 // doubao:1 —— 首次接入（R26）。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 model/usage 字段）
 //             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来。
 // minimax:2 —— 口径修正（2026-09-21 真库复核）：① usage.input **不含** cache（totalTokens =
@@ -132,7 +137,7 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             另：data 多了 uids 字段（已见用户消息 id），落盘内容变了，同样必须 bump。
 // openclaw:1 —— 首次接入。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 name/compaction 字段）
 //             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来（同 doubao:1 的逻辑）。
-//    · 不在 OFF_KINDS 里的 kind（dsh/gemini/cursor/opencode/zcode/hermes/traedb/mimocode）
+//    · 不在 OFF_KINDS 里的 kind（dsh/gemini/cursor/opencode/zcode/hermes/traedb/mimocode/kilo/cline）
 //      也**可以**登记编号 —— 它在那儿不管 index 落盘（本就不落），管的是
 //      `~/.agent-acta/search/` 那份全文索引分片：search.mjs 用 revOf(kind) 比对分片里的 rev，
 //      对不上就整片丢弃重扫（见 search.mjs loadSearch）。口径变了不 bump，老分片会一直
@@ -141,7 +146,27 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             「一条 user message 开一轮 = 一条 entry」（轮内 assistant message 聚合，
 //             rounds=轮内 LLM 调用数）。turn 下标语义整个变了，老搜索分片的键会对到错轮，
 //             必须 bump 让它作废重扫。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 9, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1 };
+// kilo:1 —— 首次接入（2026-09-24）：KiloCode（Kilo CLI）是 opencode 的 fork，复用
+//             parsers/opencode.mjs 的核心（口径实测一致），落盘 turns 的形状与 opencode 相同。
+//             本 kind 不进 OFF_KINDS（活源整库重解析），这条编号只管搜索分片作废；新 kind 一上来
+//             就给编号，以后动口径（如轮内聚合方式）必须 +1，否则老分片会按旧键返回错轮正文。
+// comate:1 —— 首次接入（2026-09-24）：百度 Comate，会话正文是 ~/.comate-engine/store/chat_session_<uuid>
+//             整份 JSON 原地重写（非逐行追加），不进 OFF_KINDS（与 cursor/gemini 同路数：
+//             整份重解析 + {mtime,size} 签名跳过）。这条编号管搜索分片作废；以后动落盘 turns
+//             口径（如补逐次 token 字段）必须 +1，否则老分片会按旧键返回错轮正文。
+// comate:2 —— 修一个正在显示的错数（2026-09-24）：轮耗时改为 **assistant.completedAt − 轮首 requestedAt**
+//             （缺失时退到「元素末点 epoch」→「轮首 + Σ metrics.duration」→ 都没有则 0）。
+//             原写法把 elements 的 lastModifiedTime（**epoch 毫秒**）当**时长**加到轮首上，
+//             本机三条轮全部倒出 dur≈1.79e12ms（≈56 年，页面渲染成「29837037m50s」）。
+//             落盘 turns 的 dur 值整个变了 ⇒ 必须 +1：搜索分片按旧 dur 建的那份不重扫就永远错着。
+// cline:1 —— 首次接入（2026-09-24）：Cline CLI 3.x，会话正文是
+//             <data>/sessions/<会话 id>/<会话 id>.messages.json（**整份 JSON、每次落盘整体重写**，不是 JSONL），
+//             按 {mtime,size} 签名整份重解析 ⇒ 不进 OFF_KINDS（与 comate/cursor/gemini 同路数）。
+//             这条编号管搜索分片作废；口径上有两处一上来就钉死、以后动必须 +1：
+//             ① 开轮只认「role==user 且 content 里有非空 text 块」（tool_result 也是 role:user，
+//                只看 role 会把 8 轮切成 23 轮）；② metrics.inputTokens **含**缓存（与 openclaw/minimax 相反），
+//                故 tin = input − cacheRead − cacheWrite、ctxUsed = 末次 input。
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 10, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

@@ -36,11 +36,16 @@
 // 品牌色 / 品牌图标映射（图标来自 @lobehub/icons 静态 SVG，已本地化到 /vendor/svg/）
 const AGENT_COLORS = { atomcode: '#3b74e7', codebuddy: '#18a058', workbuddy: '#7c5cd6', claude: '#d97757', zcode: '#0e9aa7' };
 const PALETTE = ['#3b74e7', '#18a058', '#7c5cd6', '#c26a1b', '#c2185b', '#0e9aa7', '#795548'];
-const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', traework: 'traework-v2.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', openclaw: 'openclaw-color.svg', qoder: 'qoder-color.svg', 'qoder-cn': 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg', gemini: 'gemini-color.svg', kimi: 'kimi.svg', 'zcode': 'zai.svg', 'dsh': 'deepseek-harness-whale.svg', hermes: 'hermesagent.svg', qwen: 'qwen-color.svg', doubao: 'doubao-color.svg', hunyuan: 'hunyuan-color.svg', grok: 'grok.svg', copilot: 'copilot.svg', windsurf: 'windsurf.svg', minimax: 'minimax-code-logo.svg', mimocode: 'mimo.svg' };
+const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-color.svg', codebuddy: 'codebuddy-color.svg', workbuddy: 'workbuddy-color.svg', trae: 'trae-color.svg', traework: 'traework-v2.svg', cursor: 'cursor.svg', codex: 'codex-color.svg', opencode: 'opencode.svg', kilo: 'kilocode.svg', openclaw: 'openclaw-color.svg', cline: 'cline.svg', qoder: 'qoder-color.svg', 'qoder-cn': 'qoder-color.svg', codeart: 'huawei-color.svg', codearts: 'huawei-color.svg', gemini: 'gemini-color.svg', kimi: 'kimi.svg', 'zcode': 'zai.svg', 'dsh': 'deepseek-harness-whale.svg', hermes: 'hermesagent.svg', devin: 'windsurf.svg', qwen: 'qwen-color.svg', doubao: 'doubao-color.svg', hunyuan: 'hunyuan-color.svg', grok: 'grok.svg', copilot: 'copilot.svg', windsurf: 'windsurf.svg', minimax: 'minimax-code-logo.svg', mimocode: 'mimo.svg' };
 // R16 遗留子项：只有图标、后端零检测的名字 —— 不会自动发现、没有解析器。
 // 用户在「添加 agent」里敲这些名字时会误以为能自动识别，必须明示（口径与需求书 R16 一致）。
 // doubao 已有解析器（R26）、hermes 已于 2026-09-21 接入（state.db SQLite + agent.log 辅源）、
 // openclaw 已于 2026-09-23 接入（~/.openclaw/agents/<id>/sessions/*.jsonl 追加式会话树），从名单里移除（图标仍在 AGENT_ICONS，正常显示）
+// devin 已于 2026-09-24 接入（%APPDATA%\Devin\cli\sessions.db 明文 SQLite）。图标**沿用 windsurf.svg**：
+//   装的这份 Devin 桌面版里，产品自己的扩展目录就叫 `extensions/windsurf`、displayName 写的是 "Devin"
+//   （库里 backend_type 也是 'windsurf'）—— 同一家同一个产品，本机拿不到单独的 Devin 品牌图。
+//   将来手上有官方 devin.svg 时，放进 vendor/svg/ 再把这里改成 devin.svg 即可。
+// kilo 已于 2026-09-24 接入（~/.local/share/kilo/kilo.db，opencode 的 fork）；图标用已有的 kilocode.svg。
 const ICON_ONLY_AGENTS = new Set(['qwen', 'hunyuan', 'grok']);
 const MODEL_ICONS = [
   ['claude', 'claude-color.svg'],
@@ -255,6 +260,8 @@ const MODEL_PREFIX_ICONS = [
   ['muse', 'meta-color.svg'], // Muse 系模型（muse-xxx）
   ['nemotron', 'nvidia-color.svg'], // Nemotron 系模型（nemotron-xxx）
   ['ling-', 'antgroup-color.svg'], // 蚂蚁百灵 Ling 系模型（ling-xxx）
+  ['sensenova', 'sensenova-color.svg'], ['sense-', 'sensenova-color.svg'], // 商汤（sensenova-u1 / sense-nova-xxx 两种写法）
+  ['nex-', 'nex-color.svg'], // Nex 系模型（Nex-N2.5-Pro/Mini/Max）
 ];
 const modelIcon = models => {
   const list = models || [];

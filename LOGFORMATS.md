@@ -13,7 +13,7 @@
 | codearts | `%APPDATA%/codearts-agent/User/logs` | 文本日志 | 轮 | ✅ | ✅ |
 | codebuddy / workbuddy | `~/.codebuddy/projects`、`~/.workbuddy/projects` | `<slug>/<会话 id>.jsonl`，每事件一行 | 轮（按 user 消息聚合） | ✅ 轮级 `durationMs` | ✅ 逐次调用累加（含缓存） |
 | gemini | `~/.gemini/tmp/<项目 slug>/` | `chats/session-*.jsonl`（会话正文，**新版 CLI 的行式格式**）+ `logs.json`（提示词流水，兜底） | 轮（按 user 消息聚合） | ✅ 时间戳差值 | ✅ 会话文件里有；仅剩 logs.json 的老会话没有 |
-| cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ✅ 新版取 `<timestamp>`；老版退回转录文件的 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
+| cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ❌ `dur` 恒为 0（源里的逐轮时间戳对不齐，见下面 cursor 一节）；**轮时间**另取新版每条 user 开头的 `<timestamp>`，老版退回转录文件 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | doubao（豆包 Work 智能体） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl` | OpenAI 风格逐行消息（`{role: user/assistant/tool, content, tool_calls}`） | 轮（role=user 开轮，其后 assistant/tool 归本轮） | ⚠️ 转录无时间戳，取同目录 `assignment.md` 的「## [时间] 需求」按**规范化文本**对齐（匹配不到 → 0，页面显示「—」） | ❌ 转录不落盘 token/模型（恒 0、模型留空，详情 callsNote 说明）；工具出入参按 `tool_call_id` 回填 |
@@ -21,10 +21,13 @@
 | mimocode（记忆/检查点类 agent） | `~/.local/share/mimocode/mimocode.db`（Drizzle/SQLite，**真源**）；`memory/` 下那些 `checkpoint.md`/`notes.md`/`MEMORY.md` 是库导出的展示层，仅作库读不动时的只读兜底 | SQLite：`session`(一次会话) / `message`(一条消息，**不是一轮**，`data` 含 `role`/`time.{created,completed}`/`tokens.{input,output,reasoning,cache}`/`cost`/`finish`/`error`；**assistant 的模型在顶层 `modelID`/`providerID`，user 才是 `model.{providerID,modelID}`**) / `part`(`data.type` ∈ text/reasoning/tool/step-start/step-finish；tool 碎片带 `callID`/`tool`/`state.{status,input,output}`/`time.{start,end}`) / `project`(`worktree`) | 轮（**一条 user `message` 开一轮**，其后所有 assistant `message` 并入该轮 —— 与 opencode 同款；首条非 user 也算一轮） | ✅ 轮内最早 `message.data.time.created`（**毫秒，原样透传**，与全项目 13 位毫秒口径一致） | ✅ 逐次累加：`tin=Σtokens.input` / `tout=Σ(tokens.output+reasoning)` / `tcache=Σ(cache.read+cache.write)` / `total` 优先取库自带 `tokens.total`（实测 = input+output+reasoning+cache）；`rounds=calls=`轮内 assistant message 数，`tools=`轮内 tool 碎片数，`state.status==='error'` 的碎片 → 轮 `status='error'`；`dur` = 轮内 (最晚 completed − 最早 created)，**毫秒**（与 claude/opencode 同口径，页面 `fmtDur` 按毫秒读）；`models` 取轮内 assistant 顶层 `modelID`（缺则 user 的 `model.modelID`）；`nollm` = 轮内无 assistant（用户刚发问）；详情 `user` **剥掉 `<system-reminder>` 注入块**（真用户输入常只有注入块的百分之一），`calls[]` 给逐次 LLM 调用明细；`ctx` 恒 0（库里没有窗口字段，页面按查表退化）。库读不动时回退 markdown 层（token/工具恒 0，详情 `note` 说明）。⚠️ **`PARSER_REV.mimocode` 管的是搜索分片**（本 kind 不落 index），改轮口径必须 bump 它 —— 否则老分片按旧 `turn` 下标返回错轮的正文且不会自愈 |
 | openclaw（OpenClaw） | `<stateDir>/agents/<agentId>/sessions/<sessionId>.jsonl`（`stateDir` 默认 `~/.openclaw`，老版本 `.clawdbot`，`OPENCLAW_STATE_DIR` 可整体改写） | 追加式**会话树**逐行 JSON：首行会话头（`{"type":"session","version":3,…}`）→ `message` 行（user/assistant/toolResult）→ `session_info`/`model_change`/`custom`/`compaction` 等标记行 | 轮（`message.role=user` 且正文非空开轮，下一条 user 收轮；空用户消息不开轮） | ⚠️ 轮级 = 下一轮 user 时间差（末轮 0）；转录不落逐次调用耗时，`calls[].dur` 恒 0 | ✅ assistant 行 `message.usage`（**`tin = input` 直接取 —— 源码写死 input 不含 cache**，`tcache = cacheRead+cacheWrite`）；ctx 分母 = 同 agent `agent/models.json` 里该模型的 `contextWindow`（取不到 → 0，退化为只显示占用） |
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
+| cline（Cline CLI 3.x） | `<data>/sessions/<会话 id>/<会话 id>.messages.json`（data 根默认 `~/.cline/data`；`CLINE_DATA_DIR` / `CLINE_SESSION_DATA_DIR` 可改写） | **整份 JSON 文档**（`{version, updated_at, agent, sessionId, messages[], system_prompt}`，会话进行中每次落盘**整体重写**，不是 JSONL） | 轮（`role=user` **且** content 里有非空 `text` 块才开轮 —— ⚠️ `tool_result` 也是 `role:user`） | ✅ 轮内末条 `ts` − 轮首 `ts`（逐次调用耗时不落盘，`calls[].dur` 恒 0；逐工具耗时能算） | ✅ assistant 消息的 `metrics`（⚠️ **`inputTokens` 含缓存** ⇒ `tin = input−cacheRead−cacheWrite`、`tcache` = 两个 cache 桶，与 openclaw 相反）；`ctx` 恒 0（模型目录只嵌在二进制里）；失败只有 `tool_result.content[]` 的**逐项** `success`/`error` |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
 | opencode（OpenCode CLI/桌面） | `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，不需要密钥/解密） | `session` / `message`(data JSON) / `part`(data JSON) + `event`·`event_sequence`（事件投影，不作第二数据源） | 轮（role=user 的 message 开轮；其后每条 assistant message = 一次 LLM 调用） | ✅ 消息 `time.created/completed` 差值；工具取 `state.time.{start,end}` | ✅ 每条 assistant message 的 `tokens`（input/output/reasoning/cache）逐次求和；上下文占用 = 最后一次调用的 input+cache |
+| kilo（KiloCode CLI） | `~/.local/share/kilo/kilo.db`（**明文** SQLite + WAL，不需要密钥/解密；opencode 的 fork，schema/口径同款） | `session` / `message`(data JSON) / `part`(data JSON) + `event`·`event_sequence`（事件投影，不作第二数据源）+ **自有扩展表** `kilo_board` / `kilo_board_message`（判据用；`session_context_epoch` 两家都有，**不算**） | 轮（同 opencode：role=user 的 message 开轮；其后每条 assistant message = 一次 LLM 调用） | ✅ 同 opencode：消息 `time.created/completed` 差值；工具取 `state.time.{start,end}` | ✅ 同 opencode：每条 assistant message 的 `tokens`（input/output/reasoning/cache）逐次求和；上下文占用 = 最后一次调用的 input+cache |
 | hermes（Hermes Agent） | Win=`%LOCALAPPDATA%\hermes\state.db`，mac/Linux=`~/.hermes/state.db`（`HERMES_HOME` 可整体改写）；**明文** SQLite + WAL | `sessions` / `messages`（OpenAI 风格行）/ `session_model_usage`（按 task 分行，含 title_generation 辅助调用，不作正文源）+ 辅源同目录 `logs/agent.log` | 轮（user 行开轮；只取 `active=1` 且非 `_compressed_summary` 的行） | ✅ 轮起止取消息时间戳差（DB 是秒、出门统一毫秒）；调用耗时取日志 `latency=`，工具 = tool 行 − 调用行 | ⚠️ **逐轮 token 只在 agent.log**（`API call #N` 行，`in` 含 cache）；日志滚掉 → 该轮 0 token、`_usage_anchor` 只兜每会话最后一轮。失败轮 = assistant 行 `finish_reason=NULL`，错误原文也只来自日志 |
+| devin（Devin CLI，库内 `backend_type='windsurf'`） | Win=`%APPDATA%\Devin\cli\sessions.db`，mac/Linux=`~/.local/share/devin/cli/sessions.db`；**明文** SQLite + WAL | `sessions`(一行一会话) / `message_nodes`(**消息森林**：`node_id`/`parent_node_id` + `chat_message` JSON 列) / `tool_call_state`(工具状态，另有空的 `prompt_history`/`rendered_commits`/`subagent_heads`) | 轮（user 节点开轮，**只走 `sessions.main_chain_id` 主线**；`role='tool'` 按 `tool_call_id` 回填，`role='system'` 跳过） | ✅ 轮起止取 `chat_message.metadata.created_at`（**ISO 纳秒，截到毫秒**；列 `created_at` 所有行同值不可用）；调用 `metrics.total_time_ms`/`ttft_ms`，工具 `chisel/tool_call_timing.duration_ms` | ✅ `chat_message.metadata.metrics` 的 `input_tokens`（**不含 cache**）/`output_tokens`/`cache_read_tokens`/`cache_creation_tokens` 逐次求和；上下文占用 = 最后一次调用的 input+cache_read+cache_creation；`ctx` 恒 0 |
 | tracecode / traework | `%APPDATA%\Trae CN\logs\<启动时间戳>\window1\renderer.log`（TraeWork 走 `%APPDATA%\Trae Work\` 或 `%APPDATA%\Trae SOLO\`） | 文本日志（每行一条 `[ai-chat/v2] [Handler] message {json}`） | 轮（每个 `MetadataHandler received metadata` 开一轮，与 claude/codex 同款） | ⚠️ `chat_start_time` 与 `DoneHandler` 行时间戳的差值 | ❌ **renderer.log 不含 token 用量**（`fee_usage` 恒为 null，计费在后端）；calls 固定 1（每轮一次 LLM 调用，无独立 token_count 事件）。**R23 起是回退源**：SQLCipher 库读不出来时才用它（见下方 traedb 一节） |
 | traedb（Trae CN / Trae Work 的 SQLCipher 库） | `<产品根>\ModularData\ai-agent\database.db`（**SQLCipher 4.x 加密**的 SQLite 库；产品根 = `%APPDATA%\Trae CN` / `%APPDATA%\Trae Work`） | `chat_session` / `chat_turn`（一轮一行）/ `chat_message_general`·`chat_message_task`·`chat_message_chat`（正文）/ `server_history_info`（逐次调用）/ `project` / `fts_session_title` | 轮（`chat_turn` 一行 = 一轮） | ✅ 轮起止取 `turn.context` 的 chat 时间；工具逐个取 `plan_item.timing` 的真实耗时 | ✅ `server_history_info` 的 `exact_*` 精确用量（逐次求和）；上下文占用与窗口分母都有（`prompt_max_tokens`）。**需要 `traeKey`**（见下），没配时回退 renderer.log |
 
@@ -141,6 +144,39 @@
 > / `message.updated.1` / `message.part.updated.1`），与 `message` / `part` 表内容重叠；
 > 把它当第二条数据源会重复计调用与工具。它只作为**判据**的一部分（见上）。
 
+## kilo（KiloCode）
+
+> **契约的 fork，不是新格式。** KiloCode CLI 的库在 `~/.local/share/kilo/kilo.db`
+> （XDG 路径，Windows 上也在 `~/.local/share` 下，与 opencode / mimocode 同款），
+> **明文** SQLite + WAL，页头就是 `SQLite format 3`。它的日志目录里也有 `opencode.log`——
+> 这就是它同源的直接证据。`session` / `message` / `part` 三张表连同字段形态、
+> `role=user` 开轮、assistant message = 一次 LLM 调用、`tokens.{input,output,reasoning,cache}`
+> 逐次求和的**口径与 opencode 逐字一致**（拿真实库对照过：库自带会话聚合
+> `tokens_input/output/reasoning` 与逐条 message 求和分毫不差）。
+> 因此解析层**不重复实现**——`parsers/kilo.mjs` 只是一层薄壳，通过
+> `opencodeFamilyApi(fam)` 复用 `parsers/opencode.mjs` 的同一份核心（切轮、token、工具、时间线全同）；
+> 差异只在描述符：`kind='kilo'`、id 前缀 `kl#`、版本前缀 `kl`、独立的 `kiloScanErr`。
+>
+> **判据必须双向排他**（本格式最需要小心的地方）：opencode 的判据（五张表 `session`/`message`/
+> `part`/`event`/`event_sequence` 齐）在 kilo.db 上**同样为真**——kilo 保留了这些表。
+> 所以只靠 opencode 判据会把 kilo 认成 opencode。区分点是 **kilo 独有的表**：
+> `kiloDbVerify()` 要求核心三表齐 **且** 命中 `KILO_ONLY_TABLES`（`kilo_board` / `kilo_board_message`）之一；
+> 同时给 `opencodeDbVerify()` 加了反向排除（表里出现 `kilo_board*` 就不是 opencode）。
+> `sniffBase()` 里 kilo 分支排在 opencode **之前**（先认 fork、再认本体），两条判据在真实库上互为假。
+>
+> ⚠️ **坑：`session_context_epoch` 不能当 kilo 独有表**。它名字看着像 kilo 新增，但**真实
+> opencode.db 里也有这张表**——把 `KILO_ONLY_TABLES` 加进它就等于让 `kiloDbVerify(真 opencode.db)=true`，
+> 而 kilo 又先判，会**静默抢走真 opencode 的会话**。所以判据只认 `kilo_board` / `kilo_board_message`。
+> 同理，kilo **保留**了 opencode 的 `credential` / `project_directory` / `session_input` / `session_message`，
+> 这些**不能**用作判据（两边都有）。
+>
+> **增量与 rev**：与 opencode 完全同路数——签名 = `kilo.db` 与 `-wal` 的 `{mtime,size}` 四元组，
+> 变了才整库重读（WAL 重放交给 `node:sqlite`）；**不进 `OFF_KINDS`**，每次启动整库重建，
+> 不靠 `PARSER_REV`。`PARSER_REV.kilo=1` 只登记用来作废搜索分片（本 kind 不落 index），
+> 与 opencode 一致：改轮口径要 bump 它，否则老分片按旧 `turn` 下标返回错轮正文。
+> 只读纪律同 opencode：`DatabaseSync(..., {readOnly:true})`、查完即关、不 checkpoint；
+> 读失败（独占锁/损坏）保留上轮数据并把原因写进 `kiloScanErr`，不崩、不误报「未安装」。
+
 ## hermes（Hermes Agent）
 
 > **会话集中在一个明文 SQLite 库**：Windows 原生 = `%LOCALAPPDATA%\hermes\state.db`，
@@ -183,6 +219,59 @@
 > **增量与只读纪律**同 opencode：签名 = state.db + `-wal` + `logs/agent.log` 三文件的 {mtime,size}，
 > 变了整库重读；`{readOnly:true}`；锁定/损坏时保留上一轮数据、原因写进「环境诊断」（`hermesScanErr`）。
 > 不进 `OFF_KINDS` / `PARSER_REV`。逐事件时间线为 `EVENT_AGENTS` 第五个成员。
+
+## devin（Devin CLI）
+
+> **会话集中在一个明文 SQLite 库**：Windows 原生 = `%APPDATA%\Devin\cli\sessions.db`，
+> mac / Linux = `~/.local/share/devin/cli/sessions.db`。WAL 模式、不加密，判据 = `SQLite format 3` 页头
+> + `sessions` / `message_nodes` / `tool_call_state` 三张独有表（见 `discovery.mjs` 的 `devinDbVerify`）。
+> 库内 `sessions.backend_type` 是 `'windsurf'`（Devin CLI 装在原 Windsurf 的应用目录下），所以侧栏图标复用
+> `vendor/svg/windsurf.svg` —— 本机 `E:\Devin` 全树只有 VS Code 自带的文件类型图标，没有独立 Devin 品牌图；
+> 侧栏名按其产品名挂 `devin`（历史保留名 `windsurf` 留给原产品，不混用）。
+>
+> **消息是一棵森林，不是一张表**（这个格式最容易踩的一处）：`message_nodes` 靠 `node_id`/`parent_node_id`
+> 连成树，`sessions.main_chain_id` 指向当前分支的叶节点，沿 `parent_node_id` 回溯再反转就是这一会话的**主线**。
+> 本机实测 261 个节点里只有 164 个在主线，余下全是「重新生成」留下的旁支（第一条 user 消息有 #2/#9/#16 三份、
+> 还有一份被顶掉的回复），旁支与主线共享前缀 —— **整表扫会把同一轮算三遍**（token 与工具全虚高）。
+> 所以解析只走主线：从 `main_chain_id` 回溯取链、反转成时序。
+>
+> **切轮与字段口径**（真库核验）：
+> - user 节点开轮 → 其后的 assistant 节点累加 → 下一条 user 收轮。一次 assistant 节点 = **一次 LLM 调用**
+>   （与 hermes 的一行日志一次调用同构），它可能带 0..N 个 `tool_calls`（实测有 2 个的）
+>   ⇒ `calls` 数 = assistant 节点数、`tools` 数 = `tool_calls` 总数。
+> - `role='tool'` 节点按 `tool_call_id` 回填上一条 call 的返回；中间穿插的 `role='system'` 节点
+>   （`<additional_metadata>` 之类注入）跳过；assistant 的 `thinking` 不是正文，进 `others[]`。
+> - 收轮判据 = assistant 的 `metadata.finish_reason === 'stop'`（工具轮是 `'tool_calls'`）。
+> - 模型名在**每次调用**的 `metadata.generation_model`（会话行的 `sessions.model` 只是同一份预设），
+>   两者取到哪个用哪个；会话项目取 `sessions.working_directory`、标题取 `sessions.title`。
+> - `hidden=1` 的会话**不过滤**（本机无样本；静默丢数据比多一行更难查）。
+> - `subagent_heads` 本机为空，不做子会话展开；主线上的子 agent 调用与返回本身仍带可见活动。
+>
+> **token 与时间口径**（逐次精确值都在库里，**不需要辅助日志** —— 这点与 hermes / minimax 不同）：
+> - `chat_message.metadata.metrics`：`input_tokens`（**不含 cache**，与 minimax 同款，别照抄 hermes 的
+>   「input 含 cache」） / `output_tokens` / `cache_read_tokens` / `cache_creation_tokens`。
+>   `tin = input_tokens`、`tout = output_tokens`、`tcache = cache_read`（+ creation 计入 tcache 侧）。
+> - 逐轮聚合 = 轮内各次相加；**上下文占用 `ctxUsed` = 轮内最后一次调用的 input + cache_read + cache_creation**；
+>   窗口容量源头没有 ⇒ `ctx` 恒 0（不编分母，页面按查表退化）。
+> - 轮起止取 `chat_message.metadata.created_at`（ISO-8601 **纳秒**、UTC）；调用耗时取 `metrics.total_time_ms`、
+>   TTFT 取 `metrics.ttft_ms`；工具耗时取 `chisel/tool_call_timing.duration_ms`。
+>
+> **两个真库踩过的坑**（fixture 都有断言钉住）：
+> - **`message_nodes.created_at`（列）不可用**：整库所有行同值（是写入时刻不是消息时刻）。真正的时间只在
+>   `chat_message.metadata.created_at` 里；且它是**纳秒精度**字符串，`Date.parse` 只认到毫秒、多出的小数位
+>   在部分运行时上直接 NaN ⇒ 必须截到 3 位再解析（`isoMs`），否则条目全落 1970。
+> - **根目录那批 py 探针说「token 大多是 null、只在服务端」是错的**：它们的 `copy_db.bat` 只拷了 `sessions.db`、
+>   没拷 `-wal`，读到的是过期快照。真库 `metadata.metrics` 每次调用都齐。
+>
+> **失败判据**：工具失败在本轮工具行上（`chisel/tool_result_meta.success === false`，与 `tool_call_state` 的
+> `status='failed'` 一一对应），**只给那个工具打 ✗**，不把整轮染红（跑错一条命令在 devin 里太常见）。
+> 轮级 `error` 只留给「这一轮一次都没结算」（后面还有新轮却没有任何带 metrics 的调用 ⇒ 没拿到模型回复）；
+> 被下一条 user 顶掉但调用是结算过的 ⇒ 用户打断（`aborted`，页面灰显「已打断」，不算失败）。
+>
+> **增量与只读纪律**同 hermes / opencode：签名 = `sessions.db` + `-wal` + `-shm` 三文件的 {mtime,size}
+> （主库在 WAL 模式下可能长时间不动，新行只进 `-wal`），变了整库重读、没变跳过；`{readOnly:true}`；
+> 锁定/损坏时保留上一轮数据、原因写进「环境诊断」（`devinDbErr`）。内存态、不落 index，
+> 故不进 `OFF_KINDS` / `PARSER_REV`。回归见 `test/devin-test.mjs`。
 
 ## traedb（Trae CN / Trae Work 的 SQLCipher 会话库）
 
@@ -384,8 +473,10 @@
 >
 > `PARSER_REV.openclaw = 1`（2026-09-23 首次接入即定档）。回归见 `test/openclaw-test.mjs`。
 
+## cursor（Cursor IDE 的 Agent 转录）
 
-> （时区偏移自己拆，不交给 `Date.parse` —— 它一律按本机时区解释）；老版本没这个块，
+> **轮时间取新版每条 user 消息开头那个 `<timestamp>` 块**（形如 `Tuesday, Sep 15, 2026, 3:44 PM (UTC+8)`，
+> 时区偏移自己拆，不交给 `Date.parse` —— 它一律按本机时区解释）；老版本没这个块，
 > 只能退回「整段会话共用文件 mtime」，那种会话里所有轮的时间会一模一样。
 > 另外新版每轮末尾有 `{"type":"turn_ended","status":…}`，非 `success` 会把该轮标成 error。
 
@@ -432,6 +523,57 @@
 > system prompt / tools / rules / 对话分类），不是计费用量。耗时也拿不到：源里只在
 > 少数消息上零星记了 `startedAtMs`/`completedAtMs`（150/117 个，共 382 个），`turnDurationMs` 更是
 > 只在 19 个上、且不在用户气泡上 —— 不足以按轮算耗时，所以 `dur` 恒为 0。详情里会写一段话说明。
+
+## cline（Cline CLI 3.x）
+
+> **落盘位置**：`<data>/sessions/<会话 id>/<会话 id>.messages.json`，data 根默认 `~/.cline/data`（Windows 与 mac/Linux 同）。
+> 位置可改写（从 `cline.exe` 里核出来的三个变量）：`CLINE_DATA_DIR` = data 根、`CLINE_SESSION_DATA_DIR` = 直接就是
+> sessions 根、`CLINE_DB_DATA_DIR` = 旁边的库目录（**不是**会话源）。手工添加时填 `~/.cline` / `data` / `sessions` /
+> 单个会话目录 / 那份 `*.messages.json` 五种写法都认。
+>
+> **⚠️ 主源是整份 JSON，不是 JSONL**：`{version, updated_at, agent, sessionId, origin, messages[], system_prompt}`，
+> 会话进行中**每次落盘都整份重写**（实测 33→37→39 条，`updated_at` 跟着变）。所以没有字节偏移可续读 ——
+> 与 comate / cursor / gemini 同一路数：按 `{mtime,size}` 签名整份重解析，签名没变就跳过，**不进 `OFF_KINDS`**。
+> 清单 `<会话 id>.json`（同目录）只取 `cwd` / `metadata.title` / `status`，签名也带上它 —— 换标题、会话结束都要触发重解析。
+>
+> **消息形状**：`{id, role, content[], ts(毫秒)}`，`modelInfo{id,provider}` 与 `metrics{…}` **只挂在 assistant 上**。
+> content 块只有三种：`text` / `tool_use{id,name,input(对象)}` / `tool_result{tool_use_id,name,content[]}`。
+>
+> **⚠️ `tool_result` 也是 `role:"user"`** —— 切轮只看 role 的话，本机那份 39 条的会话会从 **8 轮切成 23 轮**。
+> 开轮判据是「`role==="user"` **且** content 里有非空 `text` 块」，扫描侧与详情侧共用同一个函数（否则「扫到第 N 轮」
+> 与「详情第 N 轮」错位）。空 / 纯空白的用户消息同样不开轮。用户正文还被产品自己的标签包着
+> （`<user_input mode="act">…</user_input>`，切模式时另有 `<mode_notice>…</mode_notice>`），要剥壳。
+>
+> **token 口径：`metrics.inputTokens` 含缓存** —— 它就是整次请求的 prompt 总量，`cacheReadTokens` /
+> `cacheWriteTokens` 是它的**子集**（OpenAI 语义），与 openclaw / minimax 那种「input 不含 cache」**相反**
+> （hermes 与它同侧）。三条证据：二进制里的归一化取的是 `prompt_tokens` / `prompt_tokens_details.cached_tokens`；
+> 同一份二进制的成本函数拿 `inputTokens − cacheReadTokens − cacheWriteTokens` 才当未命中缓存的输入计价；
+> 实测逐次差值按「不含缓存」解释会出现 −510 的**负增长**，按「含缓存」解释则恰好对上中间消息的字符数。
+> ⇒ `tin = max(0, input − cacheRead − cacheWrite)`、`tcache = cacheRead + cacheWrite`、
+> `total = tin+tout+tcache = Σinput + Σoutput`（与清单 / 库里那个会话级 `usage` 是同一个数，逐条相加恒等）。
+> 上下文占用 `ctxUsed` = 轮内**末次**调用的 `inputTokens`。
+> ⚠️ 它**同会话内不单调**：`/compact` 之后第一次请求从 43662 掉到 19526（上下文换成了摘要）——
+> 既不能当累计值，也不能拿相邻差值推轮边界。
+>
+> **`ctx` 分母拿不到，恒 0**：模型目录（`contextWindow` / `maxInputTokens`）只嵌在 144MB 的 `cline.exe` 里，
+> `~/.cline` 全目录 grep `contextWindow` 零命中 —— 不编分母，页面退化成只显示占用。
+>
+> **失败判据只有一处**：`tool_result.content[]` 是**逐项**结果 `{query, result, success, error?}`，
+> 一次批量调用可以只错一项（本机实测 `Command exited with code 1` / HTTP 404 / 403 rate limit exceeded）。
+> 任一项失败 → 该工具标红 + 整轮 `status=error`（与 minimax / openclaw 的 `isError` 同口径），错误原话进详情 callsNote
+> （那一行装不下两条，失败原话优先 —— 口径说明在无失败的轮上照常给）。
+> **模型侧失败不落盘**：assistant 行没有 `stopReason` / `errorMessage`，请求挂掉就是少一行 ⇒ 没有通用的逐轮失败判据，
+> 认不出来就不标。逐轮也没有耗时 / 成本字段（会话级才有 `status` / `exit_code` / `totalCost`，本机第三方 provider
+> 的 totalCost 恒 0）⇒ `aborted` 恒 false、`calls[].dur` 恒 0；逐工具耗时算得出（`tool_result.ts − tool_use.ts`）。
+>
+> **不读的三样**：① `<会话 id>.compaction.json` —— `/compact` 的快照，实测写出它之后 messages.json
+> **一个字节都没改**、库里 `usage` 也不变 ⇒ 压缩是**纯投影、不是记账事件**，读它会把同一批消息数两遍；
+> ② `data/db/sessions.db` —— 清单的超集，只有 lineage（`parent_session_id` / `is_subagent`）是独有的，
+> 将来要标子会话再从它取；③ ⚠️ `data/settings/providers.json` —— **明文 apiKey**，一个字节都不许读，
+> 也不能出现在任何接口响应里（`test/cline-test.mjs` 有 canary 断言）。
+>
+> `PARSER_REV.cline = 1`（2026-09-24 首次接入即定档；本 kind 不落 index，这条编号管搜索分片作废）。
+> 回归见 `test/cline-test.mjs`。
 
 ## atomcode
 
@@ -482,17 +624,22 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）。
 
-**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / minimax / mimocode / openclaw`
+**自动发现**：服务启动与每轮扫描时，会对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / devin / minimax / mimocode / kilo / openclaw / cline`
 在 `~/.<name>`、`%APPDATA%\<name>`、`Application Support/<name>`、`~/.config/<name>` 等位置自动嗅探，
 命中即注册（`source:auto`）；对应目录消失时自动摘除，不报错。
 （zcode 的命中条件是 `~/.zcode/cli/db/db.sqlite` 这个库本身，按内容验证三张核心表，不是看目录名。
 hermes 同理：认 `state.db` 文件本身（Win=`%LOCALAPPDATA%\hermes`、mac/Linux=`~/.hermes`，
 `HERMES_HOME` 指到哪认到哪），按页头 + `sessions`/`messages`/`session_model_usage` 三张表验明正身。
+devin 同理：认 `sessions.db` 文件本身（Win=`%APPDATA%\Devin\cli`、mac/Linux=`~/.local/share/devin/cli`），
+按页头 + `sessions`/`message_nodes`/`tool_call_state` 三张表验明正身；**不**探老的 `~/.local/share/cognition/cli`
+（那是同一份库的向后兼容软链，两头都认会把同一个库注册两遍）。
 trae 同理：`%APPDATA%\Trae CN` 下先找 `ModularData/ai-agent/database.db`（SQLCipher 库，按「不是明文
 SQLite 头」验证），找不到才回退认 `logs` 目录里的 renderer.log —— 库是主源，日志是回退源。
 doubao 的命中条件见上面 doubao 一节：Windows 上走 `%LOCALAPPDATA%\DoubaoWork\…` 真路径，判据 = `agents/<id>/system/trajectory.jsonl` 的目录结构 + 首行 `role` 字段双保险。
 minimax 的命中条件见上面 minimax 一节：`~/.minimax` 下钻到 `v2/sessions` 的 `YYYY/MM/DD/<…-session_<id>>` 四层结构，判据 = 首行 JSON 含 `message_id` + `message.role` 取 user/assistant/toolResult 之一（只读头 2KB，不要求首行带 usage/model——真库首行永远是 user 消息）。
 openclaw 的命中条件见上面 openclaw 一节：`stateDir`（`OPENCLAW_STATE_DIR` › `OPENCLAW_HOME/.openclaw` › `~/.openclaw` › 老的 `~/.clawdbot`）下钻到 `agents/<id>/sessions/*.jsonl`，判据 = **首行**是会话头（`type:"session"` + `version` + `id`，只读头 2KB），并硬排同样以 `.jsonl` 结尾的 `<id>.trajectory.jsonl`；手工填 `stateDir / agents / agents/<id> / agents/<id>/sessions` 任意一层都认。
+kilo 的命中条件见上面 kilo 一节：认 `~/.local/share/kilo/kilo.db` 文件本身，判据 = 页头 + 核心三表 `session`/`message`/`part` 齐 **且** 命中自有扩展表 `kilo_board` / `kilo_board_message` 之一（**反向排除**：opencode 判据也要排掉带 `kilo_board*` 的库）；`sniffBase` 里 kilo 排在 opencode **之前**，两者在真实库上互为假。
+cline 的命中条件见上面 cline 一节：`~/.cline` 下钻到 `data/sessions/<会话 id>/`，判据 = 文件名以 `.messages.json` 结尾 **+** 头 2KB 里同时出现 `"sessionId"` 与 `"messages": [`（整份 JSON 是 pretty-printed，头几个键必在最前，所以只读 2KB）；`sniffBase` 里必须排在 atomcode 兜底之前，否则手工填 `…/data/sessions` 会被认成 atomcode 而 0 条静默。VS Code 系满地的 `nls.messages.json`（顶层是数组）被这条判据挡在外面。
 
 ## codex
 
@@ -545,34 +692,51 @@ openclaw 的命中条件见上面 openclaw 一节：`stateDir`（`OPENCLAW_STATE
 - `aborted`：源格式明确记录用户中断/取消。它与 `status:'error'` 独立；dsh 为保持既有验收口径，非 completed 结局仍可能同时是 error。
 - `toolNames`：工具名到次数的去重 map，例如 `{ "Bash": 12, "Read": 5 }`。详情仍保留完整工具调用；cursor 因源日志没有工具明细不提供摘要。
 
-列表卡片只展示前 5 个工具名，超出显示 `+M 更多`。R19/R20 改变了 claude、buddyjsonl、codex、kimi、codearts 的落盘 turns 口径，对应 `PARSER_REV` 已 bump；dsh、zcode、gemini、cursor、traedb、opencode 是签名全量重读，不依赖 rev。
+列表卡片只展示前 5 个工具名，超出显示 `+M 更多`。R19/R20 改变了 claude、buddyjsonl、codex、kimi、codearts 的落盘 turns 口径，对应 `PARSER_REV` 已 bump；dsh、zcode、gemini、cursor、traedb、opencode、kilo 是签名全量重读，不依赖 rev（kilo 仍登记了 `PARSER_REV.kilo=1`，管的是搜索分片作废，本 kind 不落 index）。
 
-## 工具失败信号（I6 判据，2026-09-23）
+## 工具失败信号（I6 判据，2026-09-23；I13 扩三分类，2026-09-24）
 
 「哪个工具最常失败」这条画像的判定只有一句：**解析器落在 `tools[].error` 上的结构化标志非空即算失败**
 （`!!error`）。不扫输出正文、不比字符串 —— 各家的取值形态本来就不统一（`dsh` 是布尔 `true`、
-`claude` / `doubao` / `minimax` 是字面串 `'error'`、`zcode` / `traedb` 是人话原文），
+`claude` / `doubao` / `minimax` 是字面串 `'error'`、`zcode` / `traedb` 是人话原文、
+`cline` 也是人话原文但**挂在逐项结果上** —— 它的 `tool_result.content[]` 每项各带
+`{query, result, success, error?}`，一次批量调用可以只错一项，取第一条失败项的 `error` 当标志），
 而「输出里恰好写着 error」更不是失败。
 
-**这一档只管"产品标了失败的调用"，超时与软失败天生不在里面**。本机实测（138 份 claude 转录 / 14222 个
-`tool_result` 块，`is_error` 分布 `true` 443 · `false` 5789 · **无此键** 7990）：
+**I13 起这一档扩成三分类**：`error`（`!!tools[].error`）/ `timeout`（`tools[].timeout` 有值）/
+`soft`（`tools[].soft` 有值）。判据仍然是同一句 —— **只读解析器落好的结构化标志、一个字正文都不扫**，
+变的只是"有几位可读"。三者的口径与归属：
 
-- **没有 `is_error` 键 ≠ 不知道**：claude 系走 Anthropic 协议，false 可以整个省略，所以 `!!error` 与
-  「缺键即正常」在这一家同义，缺键那 7990 个块是真的没失败。
-- **超时是另一种情况，而且更坑**：`toolUseResult.timedOutAfterMs` 命中 30 次（取值就是产品的超时档位
-  `45000 / 60000 / 90000 / 120000 / 180000 / 200000 / 300000 / 600000`），这 30 行的
-  `tool_result.is_error` **一律显式写着 `false`** —— 不是缺键。⇒ 它们在画像里不是"未知"，是被**明确记成"这一跑没问题"**。
-  一句更准确的表述：超时对 `!!error` 不是"看不见"，是"被读反了"。
-- **第三态同理但无害**：`returnCodeInterpretation`（`No matches found` 39 / `Files differ` 2）与
-  `staleRecovered` 16，实测这些行的 `is_error` 也全是 false ⇒ **v1 没有把「rg 没搜到」算成失败**，
-  不用担心画像被这类正常结果灌水。
+- **`error` 算失败**：产品标了失败的调用。
+- **`timeout` 也算失败**（`fail = error + timeout`）—— 它就是失败。
+- **`soft` 单列一档、不进失败率**：它是"判定为正常"的那些结果（见下），并进失败率就是把正常读成故障。
 
-解析器**目前根本不读 `toolUseResult` 这一层**，所以要把超时/软失败单列出来属于候选池 **I13**
-（`indexFailsOf` 扩成 `error / timeout / soft` 三分类 ⇒ `tf` 值形状变 ⇒ `SHARD_V` 再 +1，与 `PARSER_REV` 无关）。
+**没有 `is_error` 键 ≠ 不知道**：claude 系走 Anthropic 协议，false 可以整个省略，所以 `!!error` 与
+「缺键即正常」在这一家同义。本机实测 141 份 claude 转录 / 14167 个 `tool_result` 块，`is_error` 分布
+`true` 442 · `false` 5790 · **无此键** 7935 —— 缺键那批是真的没失败。
+
+**超时为什么要单独读一层**：`toolUseResult.timedOutAfterMs` 命中 30 次（取值就是产品的超时档位
+`45000 / 60000 / 90000 / 120000 / 180000 / 200000 / 300000 / 600000`），这 30 行的
+`tool_result.is_error` **一律显式写着 `false`** —— 不是缺键。⇒ 它们在旧口径下不是"未知"，是被**明确记成
+"这一跑没问题"**。一句更准确的表述：超时对 `!!error` 不是"看不见"，是"被读反了"。
+同理 `returnCodeInterpretation`（`No matches found` 39 / `Files differ` 2）与 `staleRecovered` 16
+实测 `is_error` 也全是 false ⇒ 它们进 `soft`，**不算失败**（"rg 没搜到"是最常见的正常结果）。
+
+**信号从哪来（claude 系，且只在详情侧）**：这三个字段在**记录级**的 `toolUseResult` 上，不在
+`tool_result` 块里 —— `parsers/claude.mjs` 的详情回填（`claudeEntryContent`）在回填工具结果时顺手
+把它们搬到 `tools[]` 上（`timeout` = 档位毫秒数、`soft` = 判定串 / `'staleRecovered'`）。
+**这一笔不动落盘 turns 口径，所以不 bump `PARSER_REV`**；它动的是搜索分片里的 `tf` 值形状 ⇒
+`tf` 从 `{名:次数}` 变成 `{名:{e,t,s}}`，`SHARD_V` 2→3（与 `PARSER_REV` 管的是两件事）。
+
+**别家没有这一层**：`TOOL_TIMEOUT_SIGNAL_KINDS`（主文件）目前只有 `claude` —— claude 与 qoder-cn
+共用 claude 解析器与这个 kind，两家转录实测都带全三层（claude 30 / 41 / 16，qoder-cn 80 / 72 / 29）。
+不在这个集合里的来源，聚合侧把它的 `timeout`/`soft` 置 **null 而不是 0**，页面**不印 0** ——
+那个 0 会被读成「这个 agent 一次没超时」，而真相是「源里根本没有这一层」。
+⚠️ 别把 `jsonl` 加进去：那是 atomcode 的解析器 kind（见 `search.mjs` 的 `parserKindOf`），不是 claude。
 
 **信号从哪读（详情侧，不是扫描侧）**：`entryContent(id)` 返回的 `tools[]` 上。
-各家出处 —— dsh `:290`、zcode `:265-267`、traedb `:247`、opencode `:127-130`、hermes `:199-203`、
-gemini `:172`、atomcode `:279`、claude `:219`、kimi `:243`、buddy `:253`、doubao `:399`、
+各家出处 —— dsh `:290`、zcode `:265-267`、traedb `:247`、opencode `:127-130`、kilo **同 opencode**（`parsers/kilo.mjs` 复用其 `addTool`）、hermes `:199-203`、
+devindb `:334`、gemini `:172`、atomcode `:279`、claude `:219`、kimi `:243`、buddy `:253`、doubao `:399`、
 minimax `:482`、copilot `:187`、trace 系由 span 现算（`agent-acta-server.mjs` 的 trace 支路）。
 
 **为什么不在扫描侧统计**：`claude` / `kimi` / `buddy` / `doubao` / `minimax` / `codex` 这些走 `off` 增量读的
@@ -587,7 +751,7 @@ I6 走的是「搜索索引那一遍本来就在逐条读详情」这条零额�
 
 | 档 | 含义 | 目前 |
 |---|---|---|
-| `signal` | 详情里有 `tools[].error` 可用 | claude 系（含 qoder-cn）、dsh、zcode、traedb、opencode、hermes、gemini、atomcode、kimi、buddy 系、doubao、minimax、copilot、trace |
+| `signal` | 详情里有 `tools[].error` 可用 | claude 系（含 qoder-cn）、dsh、zcode、traedb、opencode、kilo、hermes、devin、gemini、atomcode、kimi、buddy 系、doubao、minimax、copilot、trace |
 | `noDetail` | 详情**压根不回工具行**（`tools: []`） | cursor、codearts |
 | `noFlag` | 有工具行，但 `error` 恒空 / 源头不落地 | codex（`codex.mjs:172` 建好后从不赋值）、tracecode / tracework（`:335`「工具返回不落地」）、generic-jsonl（rules 无 result 规则、`output` 恒空） |
 

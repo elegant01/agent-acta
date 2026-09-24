@@ -30,8 +30,10 @@ export function searchRoot() { return path.join(DEPS.dataDir, 'search'); }
 
 // 导出来是给测试用的：platform-test 要造一份「当前格式」的分片来验剪枝，写死字面量的话
 // 每次 +1 都会把那个测试弄红（v1→v2 时就红过一回）。生产代码请继续用这个常量，别再抄数字。
-export const SHARD_V = 2;        // 分片格式版本：结构变了才 +1（与 PARSER_REV 管的是两件事）
+export const SHARD_V = 3;        // 分片格式版本：结构变了才 +1（与 PARSER_REV 管的是两件事）
                                 // v2（I6 工具失败画像）：每个源多带一张 `tf` 逐轮工具失败计数表
+                                // v3（I13 超时 / 软失败画像）：`tf` 的值从 `{名:次数}` 变成
+                                //     `{名:{e,t,s}}`（error / timeout / soft 三分类）
 const TEXT_CAP = 8000;          // 每条轮次的正文上限（用户拍板；见 indexTextOf 的逐段上限）
 const MAX_QUERY = 200;          // 查询词长度上限：再长也不像人搜的东西，而正则的代价随长度暴涨
 const QUERY_BUDGET_MS = 2000;   // 单次查询墙钟预算（只对正则模式有意义，见 searchEntries）
@@ -39,14 +41,14 @@ const QUERY_BUDGET_MS = 2000;   // 单次查询墙钟预算（只对正则模式
 // 落盘结构：一个**解析器 kind** 一片，一个源标识一条记录。
 // 增量粒度跟源文件走（与 loadIndex 校验 files 状态的签名同一套思路）：没动就整条跳过，动了就把这
 // 一个文件的全部轮次重算一遍 —— 一个文件的记录要么整体换掉、要么原样不动，不做半截更新。
-//   SHARDS: kind -> { v, rev, files: Map<源标识, {a, f, sig, t: {turn: 正文}, tf: {turn: 失败数|0}}> }
+//   SHARDS: kind -> { v, rev, files: Map<源标识, {a, f, sig, t: {turn: 正文}, tf: {turn: 失败分类}}> }
 // 条目 id **不冻进索引**：id 的构造规则属于各解析器（claude 是 'c#路径#轮号'、atomcode 是另一套），
 // 冻进来等于把 id 规则复制了一份，解析器一改这里就悄悄对不上。查询时用 (源标识, 轮次) 反查 srcs 拿 id。
 const SHARDS = new Map();
 // 查询用的扁平视图：id -> { k, f, u, x }（x = 正文原文，**不是**小写副本 —— 大小写不敏感靠正则的 i 标志，
 // 见 searchEntries 里那段）。由 reindex() 从 SHARDS + srcs 现推。
 const IDX = new Map();
-// I6 的扁平视图：`源标识\u0000轮次` -> 该轮的工具失败计数（`0` = 已核对且无失败，`{Bash:2}` = 有失败）。
+// I6 的扁平视图：`源标识\u0000轮次` -> 该轮的工具失败分类（`0` = 已核对且无失败，`{Bash:{e:2,t:0,s:0}}` = 有）。
 // **读不到就是查不到这个键**（`toolFailsOf` 回 undefined），不写成 0 —— 把"没数据"记成"没失败"
 // 正是这条画像最容易造的假绿：一个从没被索引过的 agent 会显示成「一次都没错过」。
 const FAILIDX = new Map();
@@ -214,7 +216,8 @@ function reindex() {
   return IDX.size;
 }
 
-// I6 取数入口：这一轮的工具失败计数（`undefined` = 还没索引到 / 详情读不出，与 `0` = 无失败是两回事）。
+// I6 取数入口：这一轮的工具失败分类（`undefined` = 还没索引到 / 详情读不出，与 `0` = 无失败是两回事）。
+// 值形状见 indexFailsOf：`0` 或 `{名:{e,t,s}}`。
 // 挂 ensureLoaded：--status / MCP 这类没走定时建索引的进程第一次问也能拿到盘上那份，而不是全场「未知」。
 // srcs 在**调用时**查（不在 reindex 那一刻预解），理由见上面 FAILIDX 的注释。
 export function toolFailsOf(id) {
@@ -292,17 +295,21 @@ function indexTextOf(c) {
   return joined.length > TEXT_CAP ? joined.slice(0, TEXT_CAP) : joined;
 }
 
-// I6（工具失败画像）的逐轮计数。**只认解析器已经落好的结构化标志** `!!tools[].error`，
-// 一个字的正文都不扫 —— 两条理由：① 「输出里恰好含 error 字样」是原条目自己警告过的误判来源；
+// I6（工具失败画像）的逐轮计数，I13 起扩成**三分类**。**只认解析器已经落好的结构化标志**
+// （`tools[].error` / `tools[].timeout` / `tools[].soft`），一个字的正文都不扫 —— 两条理由：
+// ① 「输出里恰好含 error 字样」是原条目自己警告过的误判来源；
 // ② claude / codex / kimi 这些 OFF_KINDS 在扫描侧根本不保留正文，要做文本启发式就得么漏判、
 // 么把正文烤进索引（现况 claude.json 已 1.2MB），两头都不划算。
 // 返回值三态，别把「没数据」写成 0：
-//   null   = 这一条的详情读不出（safeDetail 已经吞了异常）→ 键不落盘 = 未知
-//   0      = 看过、可判定、这一轮没有失败的工具
-//   {名:n} = 有失败的工具，按名字计数
+//   null        = 这一条的详情读不出（safeDetail 已经吞了异常）→ 键不落盘 = 未知
+//   0           = 看过、可判定、这一轮没有失败的工具
+//   {名:{e,t,s}} = 有失败的工具，按名字分类计数（e=error / t=timeout / s=soft）
 // ⚠️ 对 `cursor` / `codearts` 这类详情**本来就回 `tools:[]`** 的 kind，这里回的是 0 ——「看过、没有失败」
 // 在字面上没错，但它是「没有可看的东西」而不是「这个 agent 从不出错」。那层区分属于**能力口径**、
-// 按 kind 静态给定（见主文件的 TOOL_FAIL_TIER），不在这里逐轮编码。
+// 按 kind 静态给定（见主文件的 TOOL_FAIL_TIERS），不在这里逐轮编码。
+// ⚠️ I13 的另一半同款：`t` / `s` 只有 claude 系解析器会置位（别家源里没有这层字段），所以别家的
+// `t`/`s` 恒为 0 —— 那个 0 是「没有这个信号」而不是「一次没超时」，同样由能力口径
+// （主文件的 TOOL_TIMEOUT_SIGNAL_KINDS）在聚合侧挡掉，不在这里逐轮编码。
 const FAIL_NAME_CAP = 60;
 function indexFailsOf(c) {
   if (!c) return null;
@@ -311,9 +318,16 @@ function indexFailsOf(c) {
   if (!tools) return null;      // 详情连 tools 字段都不给的 kind：未知，不当成 0
   const m = {};
   for (const tl of tools) {
-    if (!tl || !tl.error) continue;
+    if (!tl) continue;
+    const e = tl.error ? 1 : 0;
+    // 超时判「有这一位」而不是判真假：解析器搬过来的是产品给的档位数值（45000 / 60000 …），
+    // 拿 `!!` 判会把某个恰好为 0 的档位读没。
+    const t = tl.timeout != null ? 1 : 0;
+    const s = tl.soft != null ? 1 : 0;
+    if (!e && !t && !s) continue;
     const nm = String(tl.name || '?').slice(0, FAIL_NAME_CAP);
-    m[nm] = (m[nm] || 0) + 1;
+    const r = m[nm] || (m[nm] = { e: 0, t: 0, s: 0 });
+    r.e += e; r.t += t; r.s += s;
   }
   return Object.keys(m).length ? m : 0;
 }

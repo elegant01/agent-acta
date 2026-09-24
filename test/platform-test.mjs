@@ -98,6 +98,9 @@ console.log('[3] 深处的真根与平台独有的补丁路径');
   ok('opencode：~/.local/share（Windows 上也在这儿，三平台都补）',
     has(D.candidateBases('opencode', win), WIN_HOME, '.local', 'share', 'opencode')
     && has(D.candidateBases('opencode', nix), NIX_HOME, '.local', 'share', 'opencode'));
+  ok('kilo：~/.local/share（KiloCode 同走 XDG，Windows 上也在这儿）',
+    has(D.candidateBases('kilo', win), WIN_HOME, '.local', 'share', 'kilo')
+    && has(D.candidateBases('kilo', nix), NIX_HOME, '.local', 'share', 'kilo'));
   ok('hermes：HERMES_HOME 可整体改写 home', has(
     D.candidateBases('hermes', { platform: 'darwin', home: MAC_HOME, env: { HERMES_HOME: '/opt/hermes' } }), '/opt/hermes'));
 

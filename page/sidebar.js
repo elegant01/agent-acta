@@ -1,5 +1,5 @@
 // 侧栏（R25 批 2）：菜单（两个视图 + 活跃热力 / 历史归档 / 环境诊断 / 磁盘占用 / 解析器自检 / 上下文窗口六个弹层）
-// + Agent 列表（Trae 解密三态 / 启停开关 / 移除）+ 非 LLM 轨迹勾选。
+// + Agent 列表（Trae 解密三态 / Cursor token 采集 hook / 启停开关 / 移除）+ 非 LLM 轨迹勾选。
 // 契约见 page/shared.js 头部的「R25 组件文件契约」；Vue 的 API 一律写全名，不解构。
 //
 // 数据进出（搬的时候逐个对过）：
@@ -82,6 +82,15 @@ AACTA.Sidebar = {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
+        <!-- Cursor 的 token 采集 hook 按钮：Cursor 的转录/会话库都不含逐轮用量，只能靠它的 stop 钩子采
+             （见 parsers/cursor.mjs 头部说明）。状态由服务端给（agentsMeta[name].hook），页面只读：
+             高亮 = 已注入；高亮 + 转圈 = 正在注入/卸载；灰着 = 还没注入。点一下走根里的 toggleCursorHook。 -->
+        <el-icon v-if="isCursorHookAgent(name)" class="hook-btn" :class="{on: cursorHookState(name).injected, busy: cursorHookBusy===name}"
+          :title="cursorHookState(name).injected ? '已注入 token 采集 hook（每轮结束时采集用量）。点一下可卸载'
+            : '注入 token 采集 hook：Cursor 转录里没有逐轮用量，装上后每轮结束时把 token 记到本地'"
+          @click.stop="$emit('cursor-hook', name)">
+          <MagicStick></MagicStick>
+        </el-icon>
         <el-switch class="sw" :model-value="!isDisabled(name)" :disabled="toggleLoading===name"
           title="启用 / 禁用（禁用不移除配置，仅停止扫描并隐藏条目）" @click.stop @change="v => $emit('toggle-agent', name, v)"></el-switch>
         <el-icon v-if="agentsMeta[name]" class="del-btn" title="移除该 agent（只删配置，不动本地日志文件）" @click.stop="$emit('remove-agent', name)"><Close></Close></el-icon>
@@ -108,8 +117,12 @@ AACTA.Sidebar = {
     isMissing: { type: Function, required: true },
     pathTip: { type: Function, required: true },
     isTraeKeyAgent: { type: Function, required: true },
+    // Cursor token 采集 hook：判定与状态都是函数（闭包读根的 agentsMeta，搬过来就是第二份）
+    cursorHookBusy: { type: String, default: '' },
+    isCursorHookAgent: { type: Function, required: true },
+    cursorHookState: { type: Function, required: true },
   },
-  emits: ['switch-view', 'open-diag', 'open-usage', 'open-selftest', 'open-ctxw', 'open-heatmap', 'open-archive', 'open-alert', 'open-add', 'pick-agent', 'trae-command', 'toggle-agent', 'remove-agent', 'update:no-llm'],
+  emits: ['switch-view', 'open-diag', 'open-usage', 'open-selftest', 'open-ctxw', 'open-heatmap', 'open-archive', 'open-alert', 'open-add', 'pick-agent', 'trae-command', 'cursor-hook', 'toggle-agent', 'remove-agent', 'update:no-llm'],
   setup() {
     return { agentColor, agentIcon };
   }

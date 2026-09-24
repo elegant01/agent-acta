@@ -1,4 +1,4 @@
-// ---------------- OpenCode SQLite 解析器 ----------------
+// ---------------- OpenCode SQLite 解析器（同时是两个 fork 的共享实现） ----------------
 // 数据源：~/.local/share/opencode/opencode.db（明文 SQLite，WAL 模式）
 //
 // OpenCode 与 zcode 一样是 SQLite 文件型源头，但 schema/口径不同：
@@ -7,8 +7,18 @@
 //   part(id, message_id, session_id, time_created/updated, data JSON)
 //   event/event_sequence 是同一份状态的事件投影，不作为第二条数据源重复解析。
 //
+// ⚠️ 本文件是 **opencode 家族**的共享实现：KiloCode（Kilo CLI）是 opencode 的 fork，schema 与
+// 口径实测完全同构（session/message/part 三表 + 同一套 message.data.tokens 语义），差的只是
+// 库路径、日志文件名和几张自家扩展表。所以核心逻辑只写一份，由 `FAMILY` 描述符区分来源——
+//   kind / idPrefix（条目 id 前缀，两家必须错开，否则同一 db 路径会互相顶掉 entries）/
+//   tag（错误日志前缀）/ errMap（各家的「最近一次读取失败」映射）/ verPrefix（详情版本号前缀）。
+// 入口：scanOpencode + opencodeEntryContent（opencode 本体）；parsers/kilo.mjs 薄壳拿同一份核心。
+// ⚠️ 复用的前提是**口径真的相同**：接新 fork 前先核对 token 求和关系（每条 message 的 tokens 是
+// 该次调用的用量，逐条相加 == session.tokens_* 聚合），不同就另写解析器，别硬套。
+//
 // 只读纪律：DatabaseSync 一律 {readOnly:true}，签名包含 db + -wal 的 mtime/size；
-// 签名变化时整库重读，库没变时跳过。OpenCode 不进入 OFF_KINDS/PARSER_REV。
+// 签名变化时整库重读，库没变时跳过。本家族不进入 OFF_KINDS（活源，按字节续读不可靠），
+// 但 PARSER_REV 仍登记（只管 ~/.agent-acta/search/ 那份全文索引分片的作废）。
 import fs from 'node:fs';
 import {
   files, entries, srcs, removedIds, sorted, addEntry,
@@ -280,10 +290,12 @@ function dbSignature(dbPath) {
   };
 }
 
-export function opencodeIdBase(dbPath) { return 'oc#' + dbPath.replace(/[\\/:]/g, '~') + '#'; }
+// 条目 id 前缀由各家自己给（fam.idPrefix）：同一路径的同一个库若被两家同时登记，
+// 前缀相同会让后扫的那家把前一家留在 entries 里的条目按 id 顶掉（见 file 头）。
+function dbIdBase(prefix, dbPath) { return prefix + dbPath.replace(/[\\/:]/g, '~') + '#'; }
 
-function emit(agent, dbPath, data, prevData) {
-  const base = opencodeIdBase(dbPath);
+function emit(agent, dbPath, data, prevData, fam) {
+  const base = dbIdBase(fam.idPrefix, dbPath);
   const ids = new Set();
   data.turns.forEach((t, i) => {
     const id = base + t.sid.replace(/#/g, '~') + '#' + t.key;
@@ -310,7 +322,7 @@ function emit(agent, dbPath, data, prevData) {
       finished: !!t.finished,
       aborted: !!t.aborted,
       toolNames: toolNameCounts(t.tools),
-    }, { file: dbPath, turn: i, kind: 'opencode' });
+    }, { file: dbPath, turn: i, kind: fam.kind });
   });
   for (const old of prevData?.ids || []) {
     if (ids.has(old)) continue;
@@ -320,17 +332,18 @@ function emit(agent, dbPath, data, prevData) {
   sorted.cache = null;
 }
 
-export function scanOpencode(agent, dbPath) {
+// 家族共享的扫描主体：opencode 本体与 kilo 都走这里，差异全在 fam 描述符里。
+function scanOpencodeLike(agent, dbPath, fam) {
   const stat = dbSignature(dbPath);
-  if (!stat) { opencodeScanErr.set(agent, '数据库不存在：' + dbPath); return; }
+  if (!stat) { fam.errMap.set(agent, '数据库不存在：' + dbPath); return; }
   const prev = files.get(dbPath);
   if (prev && prev.data?.sig === stat.sig) {
     const last = prev.data.turns?.[prev.data.turns.length - 1];
-    if (last && !entries.has(opencodeIdBase(dbPath) + last.sid.replace(/#/g, '~') + '#' + last.key)) emit(agent, dbPath, prev.data, null);
+    if (last && !entries.has(dbIdBase(fam.idPrefix, dbPath) + last.sid.replace(/#/g, '~') + '#' + last.key)) emit(agent, dbPath, prev.data, null, fam);
     return;
   }
   const mod = sqliteMod();
-  if (!mod) { opencodeScanErr.set(agent, '当前 Node 没有 node:sqlite（需要 22.5+）'); return; }
+  if (!mod) { fam.errMap.set(agent, '当前 Node 没有 node:sqlite（需要 22.5+）'); return; }
   let db = null;
   try {
     db = new mod.DatabaseSync(dbPath, { readOnly: true });
@@ -381,18 +394,18 @@ export function scanOpencode(agent, dbPath) {
     for (let i = 0; i < turns.length; i++) finalizeTurn(turns[i], i, turns.length);
     const liveTurns = turns.filter(t => t.user || t.texts.length || t.tools.length || t.callList.length || t.errMsg || t.others.length);
     const data = { sig: stat.sig, turns: liveTurns, rev: (prev?.data?.rev || 0) + 1 };
-    files.set(dbPath, { agent, kind: 'opencode', m: stat.m, s: stat.s, off: 0, data });
-    opencodeScanErr.delete(agent);
-    emit(agent, dbPath, data, prev?.data);
+    files.set(dbPath, { agent, kind: fam.kind, m: stat.m, s: stat.s, off: 0, data });
+    fam.errMap.delete(agent);
+    emit(agent, dbPath, data, prev?.data, fam);
   } catch (e) {
-    console.error('[opencode]', e.message);
-    opencodeScanErr.set(agent, e.message);
+    console.error(fam.tag, e.message);
+    fam.errMap.set(agent, e.message);
   } finally {
     try { db?.close(); } catch {}
   }
 }
 
-export function opencodeEntryContent(src, full) {
+function familyEntryContent(src, full, fam) {
   const st = files.get(src.file);
   const t = st?.data?.turns?.[src.turn];
   if (!t) return null;
@@ -422,8 +435,29 @@ export function opencodeEntryContent(src, full) {
     calls,
     events: t.events || [],
     others: (t.others || []).map(o => ({ type: o.type, t: o.t, json: full ? o.json : o.json.slice(0, 800) })),
-    v: 'oc' + (st.data.rev || 0),
+    v: fam.verPrefix + (st.data.rev || 0),
   };
   if (t.err && t.errMsg) out.callsNote = '这一轮没有成功拿到模型回复：' + t.errMsg;
   return out;
+}
+
+// ---- 家族描述符与对外入口 ----
+// opencode 本体的对外接口（server 在用）：行为与重构前逐字一致。
+const OPENCODE_FAMILY = {
+  kind: 'opencode',
+  idPrefix: 'oc#',
+  tag: '[opencode]',
+  errMap: opencodeScanErr,
+  verPrefix: 'oc',
+};
+
+export function scanOpencode(agent, dbPath) { return scanOpencodeLike(agent, dbPath, OPENCODE_FAMILY); }
+export function opencodeEntryContent(src, full) { return familyEntryContent(src, full, OPENCODE_FAMILY); }
+
+// 供 fork（parsers/kilo.mjs）复用同一份核心：只暴露描述符化的两个入口，不暴露内部状态。
+export function opencodeFamilyApi(fam) {
+  return {
+    scan: (agent, dbPath) => scanOpencodeLike(agent, dbPath, fam),
+    entryContent: (src, full) => familyEntryContent(src, full, fam),
+  };
 }

@@ -211,11 +211,13 @@ AACTA.DialogStats = {
           </div>
           <div class="st-note">
             耗时 = 各轮「首条记录 → 末条记录」的时间差（含挂机/隔夜，p95 会被少数超长轮拉高）。
+            有真实值的 agent（claude 的 turn_duration）另给「实际」=<b>产品自报的真实工作时间</b>，
+            已剥掉用户离开/隔夜的部分 —— 差额就是「人等的」那部分（本机实测虚高约 2.5 倍）。
             <span class="ana-refresh" @click="loadAnalyze">刷新</span>
           </div>
           <div v-loading="ana.loading" class="ana-body">
             <template v-if="ana.data">
-              <!-- 最慢轮：p50/p95 + 最慢 TopN -->
+              <!-- 最慢轮：p50/p95 + 最慢 TopN；claude 另给「实际」真实工作时间 -->
               <template v-if="ana.sub==='lat'">
                 <div class="sess-sum">
                   <span>共 <b>{{ ana.data.count }}</b> 轮</span>
@@ -223,10 +225,15 @@ AACTA.DialogStats = {
                   <span>p95 <b>{{ fmtDur(ana.data.p95) }}</b></span>
                   <span>最长 <b>{{ fmtDur(ana.data.maxDur) }}</b></span>
                 </div>
+                <div v-if="ana.data.aCount > 0" class="sess-sum ana-sum-actual">
+                  <span>实际 p95 <b>{{ fmtDur(ana.data.aP95) }}</b></span>
+                  <span>实际最长 <b>{{ fmtDur(ana.data.aMax) }}</b></span>
+                  <span class="st-meta">仅算拿到真实值的 <b>{{ ana.data.aCount }}</b> 轮（别家回落墙钟，不计入实际）</span>
+                </div>
                 <div class="ana-list">
                   <div v-for="(s, i) in ana.data.slowest" :key="s.id" class="ana-row" :title="'点击在列表中定位该条目'" @click="gotoEntry(s.id)">
                     <span class="sn">#{{ i + 1 }}</span>
-                    <span class="ana-dur">{{ fmtDur(s.dur) }}</span>
+                    <span class="ana-dur">{{ fmtDur(s.dur) }}<span v-if="s.rdur" class="ana-rdur">实际 {{ fmtDur(s.rdur) }}</span></span>
                     <span class="st-preview">{{ s.preview || '(无文本预览)' }}</span>
                     <span v-if="s.status !== 'ok'" class="tag tag-err">ERR</span>
                     <span class="ana-meta">{{ s.agent }} · {{ s.project || '—' }} · {{ fmtTime(s.time) }}</span>
@@ -265,11 +272,14 @@ AACTA.DialogStats = {
                   </div>
                 </div>
               </template>
-              <!-- I6 工具失败画像：分子 = 搜索分片里逐轮的 tools[].error 计数，分母 = 同一批轮上的 toolNames 次数 -->
+              <!-- I6/I13 工具失败画像：分子 = 搜索分片里逐轮的 tools[].error / .timeout / .soft 分类计数，
+                   分母 = 同一批轮上的 toolNames 次数 -->
               <template v-else>
                 <div class="st-note">
-                  只认解析器落好的<b>结构化工具失败标志</b>（<code>tools[].error</code>），一个字正文都不扫 ——
-                  「输出里恰好写着 error」不算失败。失败数按<b>工具名 × agent</b> 分桶，<b>不跨 agent 并名字</b>
+                  只认解析器落好的<b>结构化标志</b>（<code>tools[].error</code> / <code>.timeout</code> /
+                  <code>.soft</code>），一个字正文都不扫 —— 「输出里恰好写着 error」不算失败。
+                  <b>超时算失败</b>（它就是失败）；<b>软失败单列一档、不进失败率</b>（<code>No matches found</code>
+                  这种"rg 没搜到"是正常结果）。失败数按<b>工具名 × agent</b> 分桶，<b>不跨 agent 并名字</b>
                   （同一家里 <code>Edit</code> 与 <code>edit</code> 是两种写法，跨家同名更是两回事）。
                   <span class="ana-refresh" @click="loadAnalyze">重新统计</span>
                 </div>
@@ -278,6 +288,8 @@ AACTA.DialogStats = {
                   <span>带工具调用的轮 <b>{{ tfSum.turns }}</b></span>
                   <span>已核对 <b>{{ tfSum.known }}</b><i v-if="tfSum.unknown"> · 另有 <b>{{ tfSum.unknown }}</b> 轮还没索引到（不算进分母）</i></span>
                   <span>含失败工具的轮 <b>{{ tfSum.failTurns }}</b><template v-if="tfSum.known">（{{ fmtPct(tfSum.failTurns / tfSum.known) }}）</template></span>
+                  <span v-if="tfSum.totals.timeout">其中超时 <b class="tf-to-n">{{ tfSum.totals.timeout }}</b> 次</span>
+                  <span v-if="tfSum.totals.soft">软失败 <b>{{ tfSum.totals.soft }}</b> 次<i class="tf-soft-hint">（单列，不算失败）</i></span>
                 </div>
                 <div v-if="tfSum.building" class="st-note">后台正在建索引，「已核对」还会往上涨 —— 现在这张画像是不全的。</div>
                 <div v-if="tfRowsView.length" class="st-note tf-howto">
@@ -291,7 +303,7 @@ AACTA.DialogStats = {
                     <span class="sn">#{{ i + 1 }}</span>
                     <span class="ana-dur">{{ s.fail }}×</span>
                     <span class="ana-pct tf-rate" :style="{ opacity: s.lowDenom ? .45 : 1 }">{{ s.rateText }}</span>
-                    <span class="st-preview">{{ s.name }}<i v-if="s.lowDenom" class="tf-low">样本不足</i></span>
+                    <span class="st-preview">{{ s.name }}<i v-if="s.lowDenom" class="tf-low">样本不足</i><i v-if="s.timeout" class="tf-low tf-to">超时 {{ s.timeout }}</i><i v-if="s.soft" class="tf-low tf-soft">软失败 {{ s.soft }}</i></span>
                     <span class="st-mtrack tf-track"><i class="st-mseg" :style="{ width: s.w + '%', background: 'var(--red)' }"></i></span>
                     <span class="ana-meta">{{ s.agent }} · 调用 {{ s.total }} 次</span>
                   </div>
@@ -304,7 +316,8 @@ AACTA.DialogStats = {
                     <span class="tf-cov-a">{{ c.agent }}</span>
                     <span class="tf-cov-k">{{ c.kind || '—' }}</span>
                     <span class="tf-cov-t" :class="'tier-' + c.tier">{{ c.tierText }}</span>
-                    <span class="tf-cov-n">带工具 {{ c.turns }} 轮 · 已核对 {{ c.known }}<template v-if="c.unknown"> · 未索引 {{ c.unknown }}</template></span>
+                    <span class="tf-cov-n">带工具 {{ c.turns }} 轮 · 已核对 {{ c.known }}<template v-if="c.unknown"> · 未索引 {{ c.unknown }}</template><template v-if="c.softTurns"> · 仅软失败 {{ c.softTurns }} 轮</template></span>
+                    <span class="tf-cov-ts" :class="c.tsSig ? 'ts-yes' : 'ts-no'">{{ c.tsText }}</span>
                     <span class="tf-cov-r">{{ c.rateText }}</span>
                   </div>
                 </div>
@@ -607,12 +620,15 @@ AACTA.DialogStats = {
       return { background: 'var(--s-cache)', opacity: Math.max(0.25, 0.25 + 0.75 * p) };
     }
 
-    // ---- I6 工具失败画像（同一个 /api/analyze 返回里的 toolFails；不另发请求、不前端二次聚合）----
-    const tfData = Vue.computed(() => (ana.data && ana.data.toolFails) || { rows: [], agents: [], minTotal: 0 });
+    // ---- I6/I13 工具失败画像（同一个 /api/analyze 返回里的 toolFails；不另发请求、不前端二次聚合）----
+    const tfData = Vue.computed(() => (ana.data && ana.data.toolFails)
+      || { rows: [], agents: [], minTotal: 0, totals: { err: 0, timeout: 0, soft: 0 } });
     const tfSum = Vue.computed(() => {
-      const o = { turns: 0, known: 0, unknown: 0, failTurns: 0, building: 0 };
+      const o = { turns: 0, known: 0, unknown: 0, failTurns: 0, softTurns: 0, building: 0,
+        totals: tfData.value.totals || { err: 0, timeout: 0, soft: 0 } };
       for (const c of tfData.value.agents || []) {
-        o.turns += c.turns || 0; o.known += c.known || 0; o.unknown += c.unknown || 0; o.failTurns += c.failTurns || 0;
+        o.turns += c.turns || 0; o.known += c.known || 0; o.unknown += c.unknown || 0;
+        o.failTurns += c.failTurns || 0; o.softTurns += c.softTurns || 0;
       }
       o.building = tfData.value.building || 0;
       return o;
@@ -625,22 +641,31 @@ AACTA.DialogStats = {
       return rows.map(r => ({ ...r,
         w: Math.max(2, Math.round((r.rate || 0) / maxRate * 100)),
         rateText: r.rate == null ? '—' : fmtPct(r.rate),
+        // I13：构成里超时是**算进失败**的，软失败单列（不进 fail / 不进率）。没有这一层的来源
+        // （timeout/soft 为 null）就整段不印 —— 印成「超时 0 次」会被读成"这个 agent 一次没超时"。
         tip: r.agent + ' 的 ' + r.name + '：失败 ' + r.fail + ' 次 / 调用 ' + r.total + ' 次'
           + (r.rate == null ? '' : '（' + fmtPct(r.rate) + '）')
+          + '\n构成：出错 ' + (r.err || 0) + ' 次'
+          + (r.timeout == null ? '' : ' · 超时 ' + r.timeout + ' 次（算失败）')
+          + (r.soft == null ? '' : ' · 软失败 ' + r.soft + ' 次（单列，不算失败）')
           + (r.lowDenom ? '\n分母不足 ' + tfData.value.minTotal + ' 次，这个率是偶发而不是倾向' : '')
-          + '\n失败判定 = 解析器落在 tools[].error 上的结构化标志（不扫正文）',
+          + '\n失败判定 = 解析器落在 tools[].error / .timeout / .soft 上的结构化标志（不扫正文）',
       }));
     });
     // 空列表有两种完全不同的原因：核对过确实没失败 vs 根本没核对到。并成一句就是把「还不知道」
-    // 说成「没问题」，这条画像最容易造的假绿就在这儿。
+    // 说成「没问题」，这条画像最容易造的假绿就在这儿。I13 补第三种：只有软失败时排行也是空的，
+    // 但那是「看到了、判定为正常」，得说出来，别让它读成「什么都没发生」。
     const tfEmptyText = Vue.computed(() => tfSum.value.known
       ? '已核对的 ' + tfSum.value.known + ' 轮里，没有一个工具带失败标志。'
+        + (tfSum.value.totals.soft ? '（另有 ' + tfSum.value.totals.soft + ' 次软失败，单列一档、不参与这个排行）' : '')
       : (tfSum.value.unknown
         ? '带工具的轮还一轮都没索引到（' + tfSum.value.unknown + ' 轮待索引）—— 现在给不出失败画像，等后台建完索引或点「重新统计」。'
         : '这一批筛选里没有带工具调用的轮。'));
     const TF_TIER_TEXT = { signal: '有失败信号', noDetail: '源头不给工具明细', noFlag: '工具行没有失败标志', unknown: '来源未登记' };
     const tfCovView = Vue.computed(() => (tfData.value.agents || []).map(c => ({ ...c,
       tierText: TF_TIER_TEXT[c.tier] || c.tier,
+      // I13：超时/软失败是**另一份能力**，与上面那三档正交 —— claude 系有、别家源里没有。
+      tsText: c.tsSig ? '超时/软失败：有信号' : '超时/软失败：源里没有',
       rateText: c.tier !== 'signal' ? '不画（' + (TF_TIER_TEXT[c.tier] || '未知来源') + '）'
         : c.known > 0 ? fmtPct(c.failTurns / c.known) + ' 的轮含失败工具'
           : c.unknown > 0 ? '未核对' : '无数据',

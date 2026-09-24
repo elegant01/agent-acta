@@ -237,7 +237,7 @@ try {
   ok('两个 bin 都在包里', !!(pkgJson.bin && pkgJson.bin.agentacta && pkgJson.bin['agentacta-mcp']),
     Object.keys(pkgJson.bin || {}).join(' / '));
   // 真跑一遍（用的是本冒烟的隔离 profile，里面 junction 了真机 .claude/projects）：
-  // 只查「进程起得来 + tools/list 回得出六个工具」，功能断言在 test/mcp-test.mjs。
+  // 只查「进程起得来 + tools/list 回得出七个工具」，功能断言在 test/mcp-test.mjs。
   const mcp = await mcpProbe(mcpFile);
   ok('MCP 握手 + tools/list（解包那份）', mcp.hit, mcp.note);
 

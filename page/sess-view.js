@@ -122,14 +122,14 @@ AACTA.SessView = {
             </template>
           </div>
 
-          <!-- hasTimeline 是**服务端**算的（能力名单 EVENT_AGENTS，目前是 dsh / zcode / traedb / opencode），页面不硬编码 agent 名单。
+          <!-- hasTimeline 是**服务端**算的（能力名单 EVENT_AGENTS，目前是 dsh / zcode / traedb / opencode / kilo / hermes / devin），页面不硬编码 agent 名单。
                sessHasEvents 是页面侧的自纠正：真加载到 events 就不显示这条告警（防名单漏更新）。
                ⚠️ 措辞别写成「这个 agent 的日志没有逐事件时间戳」—— 那是错的：claude/codebuddy/gemini
                的日志里有逐行时间戳，解析器也已经用它算出了每次调用的真实耗时（实测 15/15、5/5、1/1 都有非零 dur），
                只是**算完没留成事件流**。缺的是「留成流」，不是「时间」。 -->
           <el-alert v-if="sessPick && !sessPick.hasTimeline && !sessHasEvents" type="info" :closable="false" show-icon style="margin-bottom:12px"
             title="这个 agent 没有逐事件时间轴"
-            description="逐事件流水目前只有 dsh / zcode / traedb（Trae 的 SQLCipher 库）/ opencode 的解析器做了保留（服务端 hasTimeline 字段）；该 agent 的轮次退回 LLM 调用明细 + 工具调用两块渲染。别的 agent 的日志也带逐行时间戳，只是解析时用来算完每次调用的耗时，没再留成一条事件流。"></el-alert>
+            description="逐事件流水目前只有 dsh / zcode / traedb（Trae 的 SQLCipher 库）/ opencode / kilo / hermes / devin 的解析器做了保留（服务端 hasTimeline 字段）；该 agent 的轮次退回 LLM 调用明细 + 工具调用两块渲染。别的 agent 的日志也带逐行时间戳，只是解析时用来算完每次调用的耗时，没再留成一条事件流。"></el-alert>
 
           <!-- 概览条：横轴 = sessSpan（[首轮起点, 末轮**结束**]，见 sessSpan 的注释），
                宽度 = **真实时间占比**（pctOf），不给任何段画等宽。

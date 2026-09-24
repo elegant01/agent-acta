@@ -18,21 +18,34 @@
    深色「毛玻璃」：Win10（19045）拿不到系统的真模糊（DWM 的 acrylic/mica 是 Win11 的东西），
    所以底是 80% 不透明的深色 —— 看着是玻璃感，实际是诚实的高透明，别在这上面堆 backdrop-filter。
    （2026-09-23 从 88% 降到 80%：用户要更透；再低白字在亮色桌面上会飘。卡片与球同皮，一起降。）
-   圆角由 #wrap 画；卡片本体不打外阴影（2026-09-21 用户要求去掉），透明留白只剩水球的阴影在用。 */
-html.float{--bg:rgba(22,24,31,.80); --card:rgba(255,255,255,.045); --border:rgba(255,255,255,.12);
-  --border-light:rgba(255,255,255,.07); --text:#e9ebf2; --regular:#c6cbd7; --secondary:#9aa1b0;
-  --placeholder:#7d8392; --primary:#6b96f0; --green:#3abf7a; --red:#e8607c; --orange:#e69e55;
-  --purple:#a98ffa; --panel:rgba(255,255,255,.05); --scroll:rgba(255,255,255,.25)}
-/* 深色三色口径（2026-09-23 调过一轮）：入/出/缓三色在 --bg 上的相对亮度对齐到 ~0.33，
-   旧版橙 #d98e4a 偏闷、紫 #9d82e8 偏暗（亮度 0.29-0.35 不等，橙的饱和度最低看着最脏）；
-   --placeholder 从 #707685 提到 #7d8392 —— 时间戳/顶栏按钮在 88% 深底上旧值只有 ~3.3:1。 */
-/* ⚠️ 透明窗留边也是「点了没反应」的死区。水球阴影要罩得住：
+   圆角由 #wrap 画；卡片本体不打外阴影（2026-09-21 用户要求去掉），透明留白只剩球的阴影/辉光在用。 */
+html.float{--bg:rgba(9,9,11,.80); --card:rgba(255,255,255,.06); --border:rgba(255,255,255,.12);
+  --border-light:rgba(255,255,255,.07); --text:#f4f4f5; --regular:#e4e4e7; --secondary:#a1a1aa;
+  --placeholder:#7d8392; --primary:#7dd3fc; --green:#34d399; --red:#f87171; --orange:#fb923c;
+  --purple:#d8b4fe; --panel:rgba(255,255,255,.05); --scroll:rgba(255,255,255,.25)}
+/* 2026-09-24 配色换霓虹锌黑系（参照 gemini-code demo 第二版）：底 zinc-950、入 sky-300 /
+   出 orange-400 / 缓 purple-300、积分 amber-300、状态灯 emerald-400、失败红 red-400。
+   --placeholder 没跟 demo 的 zinc-500：80% 透明底叠亮色桌面会洗掉对比度，沿用调过的 #7d8392。 */
+/* ⚠️ 透明窗留边也是「点了没反应」的死区。球的阴影/辉光要罩得住：
    blur/2 + 下移量 ≤ 留白，超出去的部分会被窗口边**切平成直边**，看着就是球外面
    糊了一圈方影子（旧版卡片 0 10px 34px 要 27px、只给了 8px，四方全被切）。 */
 html.float body{background:transparent;padding:12px}
 /* inset 顶部高光：玻璃皮的「上沿受光」，扁平口径下唯一允许的层次线（纯色、1px、不外发光） */
-html.float #wrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;overflow:hidden;
+/* demo 的 glass-border：透明 border + 双层背景（padding-box 画卡底、border-box 画 sky→purple 渐变），
+   边框就是一条上 sky 下紫的 1px 微光线。卡底用 var(--bg) 保持 80% 透明，不像 demo 那样实心。 */
+html.float #wrap{border:1px solid transparent;border-radius:16px;overflow:hidden;
+  background-image:linear-gradient(var(--bg),var(--bg)),
+    linear-gradient(to bottom,rgba(56,189,248,.3),rgba(168,85,247,.15));
+  background-origin:border-box;background-clip:padding-box,border-box;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+/* demo 的「背景弥散光晕」：两上角各一团 sky/purple 模糊圆斑，overflow:hidden 裁在卡内。
+   球模式这两个伪元素被后面的辉光规则接管（同特异性、球规则在后），这里只管卡片态。 */
+html.float:not(.ball) #wrap::before{content:'';position:absolute;top:-48px;left:-48px;width:160px;height:160px;
+  border-radius:50%;background:rgba(56,189,248,.18);filter:blur(48px);pointer-events:none}
+html.float:not(.ball) #wrap::after{content:'';position:absolute;top:-48px;right:-48px;width:160px;height:160px;
+  border-radius:50%;background:rgba(168,85,247,.16);filter:blur(48px);pointer-events:none}
+/* 内容压到光晕之上（同 demo 内容层的 z-10） */
+html.float:not(.ball) header,html.float:not(.ball) #stats,html.float:not(.ball) #feed{position:relative;z-index:1}
 /* 拖区：整个顶栏拖着走；里面的链接/按钮单独豁免，不然点不动。
    ⚠️ drag 区在 Windows 上是系统级命中测试，落在里面的元素收不到 click —— 所以小球也要 no-drag。 */
 html.float header{-webkit-app-region:drag;user-select:none}
@@ -43,21 +56,37 @@ html.float .winbtn{display:inline}
 /* 顶栏动作（重扫/面板↗/○/✕）平时收起、悬停顶栏才显形 —— 324px 的顶栏，常驻按钮吃掉四分之一。
    必须带 visibility：opacity:0 的按钮看不见但**还能点**，而且它带着 no-drag —— 在 drag 区里
    是个「拖不动的死点」，用户会以为是拖动失灵。 */
+/* 悬停显隐的**触发面必须是 #wrap，不能是 header**：header 整条是 -webkit-app-region:drag
+   （系统级命中测试 HTCAPTION），鼠标在它上面根本收不到 mouseover ⇒ `header:hover` 在 Electron 里
+   永不成立；而三个能收事件的子元素（按钮/链接）此刻正是 visibility:hidden，隐藏元素不参与命中，
+   于是「靠 hover 出现」自己把自己锁死了 —— 实测就是顶栏按钮怎么悬都不出来（浏览器里能复现不了：
+   Chrome 不实现 app-region，header:hover 照常触发，所以这个坑只在真卡片上露）。
+   #wrap 的正文区不是拖区，hover 得到 ⇒ 以整张卡为触发面。 */
 html.float header .winbtn,html.float header .hd-act{opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
-html.float header:hover .winbtn,html.float header:hover .hd-act,
-html.float header:focus-within .winbtn,html.float header:focus-within .hd-act{opacity:1;visibility:visible}
+html.float #wrap:hover header .winbtn,html.float #wrap:hover header .hd-act,
+html.float #wrap:focus-within header .winbtn,html.float #wrap:focus-within header .hd-act{opacity:1;visibility:visible}
 /* 悬浮模式布局收紧一档：窗口小，间距字号全跟着降。留白保持 12px 不动 ——
-   水球的阴影还要它罩住（见上面那条），卡片模式留着只是同一窗口壳的代价。 */
+   球的阴影还要它罩住（见上面那条），卡片模式留着只是同一窗口壳的代价。 */
 html.float header{padding:6px 8px}
 html.float #stats{padding:6px 8px}
-html.float .stat-big{font-size:15px}
+html.float .stat-big{font-size:15px;font-weight:900;text-shadow:0 0 12px rgba(255,255,255,.45)}  /* demo 的 font-black + glow-text */
 html.float .stat-sub{font-size:10.5px}
+/* 汇总区的入/出/缓数字带发光（demo 的 glow-blue / glow-amber）；缓存紫 demo 没给光，不加 */
+html.float #stats .tin{text-shadow:0 0 8px rgba(125,211,252,.55);font-weight:700}
+html.float #stats .tout{text-shadow:0 0 8px rgba(251,146,60,.55);font-weight:700}
+html.float #stats .tcache{font-weight:700}
 html.float #feed{padding:5px 6px 16px}  /* 底部留位给拖拽柄 */
-/* 卡片布局口径对齐 agent_floating_water_ball_interactive_preview.html：
-   卡内边距 6/8、摘要 11.5px、明细行 10.5px + 6px 列距、统计标签 10.5px */
-html.float .card{padding:6px 8px;margin-bottom:5px}
-html.float .card .pv{font-size:11.5px}
-html.float .card .r3{gap:6px;font-size:10.5px}
+/* 卡片布局口径对齐根目录 gemini-code demo（列表项三段式）：
+   r1 左右分栏 —— 左「灯 + agent + 型号徽标」、右端时间（DOM 里 time 仍在灯后，float 用 order 挪行尾，
+   不动 DOM 是为了普通模式保持原样）；卡内边距 10/12、卡距 10（demo p-3 / space-y-2.5 按 324px 窗宽缩一档）；
+   r1 下距 6、摘要 12px 下距 8、明细行 11px + 8px 列距（demo 的 mb-1.5 / mb-2 / gap-2），时长照旧压右端。
+   状态点叠 demo 同款辉光（shadow-[0_0_8px_#34d399]）；明细数字发光不加 —— demo 列表项里的数字本身不带光。 */
+html.float .card{padding:10px 12px;margin-bottom:10px}
+html.float .card .r1{margin-bottom:6px}
+html.float .card .time{order:1;margin-left:auto}
+html.float .card .pv{font-size:12px;margin:0 0 8px}
+html.float .card .r3{gap:8px;font-size:11px}
+html.float .sdot.ok{box-shadow:0 0 8px rgba(52,211,153,.7)}
 html.float .stat-label{font-size:10.5px}
 /* 右下角拖拽柄：无边框透明窗没有系统拉边框，缩放全靠它（悬停卡片才显形） */
 #wrap{position:relative}
@@ -68,102 +97,77 @@ html.float .grip{display:block;position:absolute;right:4px;bottom:4px;width:13px
 html.float #wrap:hover .grip{opacity:.45}
 html.float .grip:hover{opacity:.9 !important}
 
-/* ===== 水球模式（html.float.ball）：收成一颗球，只显示今日 token =====
+/* ===== 球模式（html.float.ball）：收成一颗球，只显示今日 token =====
+   2026-09-24 水球换成「暗黑发光球」（参照 gemini-code demo：纯色球底 + sky 辉光脉动 + 悬停放大）。
    ⚠️ 球**不用** -webkit-app-region:drag —— 那东西在 Windows 上是系统级命中测试（HTCAPTION），
    鼠标事件到不了页面，click 会被整个吞掉（2026-09-20 实测：CDP 合成事件能点、真鼠标不行）。
-   拖动走 pointer 事件 + floatApi.dragBegin/dragBy（IPC 让壳挪窗口），点击与拖动按 4px 阈值分家。
-   液面高度由 JS 写 --fill（0~100）：今日 token ÷ 1 亿（常量 FULL_TOKENS，见 fetchStats），封顶 100。 */
-/* 球的大小只有这一个旋钮：--bs = 球本体直径。下面每条球体几何都写成 calc(var(--bs) * N / 116)，
-   N 是 116px 那版实测调出来的数值，改 --bs 就整球等比缩放（水面弧度、字号、按钮位置一起跟）。
+   拖动走 pointer 事件 + floatApi.dragBegin/dragBy（IPC 让壳挪窗口），点击与拖动按 4px 阈值分家。 */
+/* 球的大小只有这一个旋钮：--bs = 球本体直径。球体几何都写成 calc(var(--bs) * N / 116)，
+   N 是 116px 那版实测调出来的数值，改 --bs 就整球等比缩放（字号、按钮位置一起跟）。
    ⚠️ 必须与壳同步：widget/main.js 的 BALL_SIZE = --bs + 24（body 四周各 12px 透明留白）。
    只对页面不改壳：球会缩小但窗口不变，多出来的一圈透明区照旧吞鼠标点击（透明区不穿透），
    看着像「球周围一圈点不动的死区」—— 所以 --bs 一动，壳那边要 npm pack + 全局重装才生效。 */
 html.float.ball{--bs:88px}
 #ball{display:none}
 html.float.ball header,html.float.ball #stats,html.float.ball #feed,html.float.ball .grip,html.float.ball #stale{display:none}
-/* 球的留白同卡片：12px（html.float body 那条已经给了，这里不另设）—— 阴影罩得住才不会被切平 */
+/* 球的留白同卡片：12px（html.float body 那条已经给了，这里不另设）—— 阴影/辉光罩得住才不会被切平 */
 html.float.ball #wrap{background:none;border:none;box-shadow:none;overflow:visible;align-items:center;justify-content:center}
-/* 球底与卡片同皮：var(--bg)（float 模式 = 80% 不透明深色），不用实心色 —— 透明度要和卡片一致。
-   不画球面受光（旧版 radial-gradient 那套已弃）。1px 半亮描边是「玻璃边」：球比卡片更像个物件，
-   边缘要收得住；同时保住 #ball 的内容盒尺寸（水面那些百分比按它算），断连态的 .off 红圈照旧盖上去。
+/* 球体 = demo 的 neon-ball：实心 zinc-950 底 + sky→indigo→purple 渐变环（glass-border 同款
+   双背景技法，环宽 2px）。球比卡片更像个物件，用实心底不跟卡片的 80% 透明 —— 渐变环要实心底才压得住。
+   断连态的 .off 把渐变环换成红色；悬停放大 1.08（demo 是 1.10，88px 球在 112px 窗里 1.10 只剩 7px 边）。
    入场 scale-in：卡片 ⇄ 球切换时球是「长出来」的，不是凭空闪现。 */
-html.float.ball #ball{display:block;position:relative;width:var(--bs);height:var(--bs);border-radius:50%;
-  cursor:pointer;overflow:hidden;user-select:none;transition:border-color .3s;touch-action:none;
-  border:1px solid rgba(255,255,255,.14);background:var(--bg);
+html.float.ball #ball{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  position:relative;width:var(--bs);height:var(--bs);border-radius:50%;
+  cursor:pointer;user-select:none;touch-action:none;
+  border:2px solid transparent;
+  background:linear-gradient(#09090b,#09090b) padding-box,
+    linear-gradient(135deg,#38bdf8,#6366f1 45%,#a855f7) border-box;
+  transition:transform .2s;
   animation:ball-in .34s cubic-bezier(.3,1.4,.5,1)}
 @keyframes ball-in{from{opacity:0;transform:scale(.55)}to{opacity:1;transform:scale(1)}}
-/* ⚠️ 球的圆阴影不画在 #ball 上 —— 它同时带 transition + 波浪动画时 Chromium 走合成快路径，
-   box-shadow 会忽略 border-radius 画成方的（2026-09-20 白底实测锁定，改「亮面」之前也别忘了这条）。
-   所以阴影挪给 #wrap::before 这个圆形假影：它不带动画/过渡，阴影老老实实跟着圆走。
-   参数卡在 12px 留白内（见 body padding 那条）；跟着球缩放后 88px 版最外一圈
-   = 3×88/116 + 14×88/116/2 ≈ 8.3px，仍 < 12px，不会被切平。 */
+html.float.ball #ball:hover{transform:scale(1.08)}
+/* ⚠️ 球的阴影/辉光都不画在 #ball 上 —— 元素自身带动画/过渡时 Chromium 走合成快路径，
+   box-shadow 会忽略 border-radius 画成方的（2026-09-20 白底实测锁定）。
+   所以挪给 #wrap 的两个圆形假影：::before 常驻接触影 + sky 辉光，::after 是 purple 辉光层 ——
+   两层同相 opacity 脉动（opacity 是合成属性，不踩上面那个坑）= demo 的 neon-glow 双色呼吸。
+   demo 原版 blur 到 25/50px，这里压到 10/12px：透明窗留白就 12px，超出的部分会被窗口边切平。
+   接触影参数不变：88px 球最外一圈 ≈ 8.3px，仍 < 12px。
+   background/filter 必须显式归 none —— 卡片态的弥散光晕也写在这两个伪元素上，同特异性靠后覆盖，
+   不重置的话 160px 的模糊圆斑会漏到球后面。 */
 html.float.ball #wrap::before{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
-  width:var(--bs);height:var(--bs);border-radius:50%;
+  width:var(--bs);height:var(--bs);border-radius:50%;pointer-events:none;background:none;filter:none;
   box-shadow:0 calc(var(--bs) * 3 / 116) calc(var(--bs) * 14 / 116) rgba(0,0,0,.45),
-             0 calc(var(--bs) * 1 / 116) calc(var(--bs) * 3 / 116) rgba(0,0,0,.3)}
-html.float.ball #ball.off{border-color:rgba(232,96,124,.85)}
-/* 水体本身左右各探出 12px、往下再探 14px（下面写作 116px 版的 N，随 --bs 缩放）：
-   · 探出的部分在球外被 border-radius/overflow 裁掉，水面两端才不会出现缺角；
-   · 探下去是为了倾斜（slosh）时底角不露空 —— 高度里那个 +14px 就是补这一截。
-   水面用「上下半径不等」的圆角做成一条**弧**：横向探出的椭圆，竖向半径 18px，
-   一眼看得出是液体。（旧版是 15px 高、150% 宽的椭圆，曲率太小，画出来就是一条直线。） */
-/* 水温 = 用量温度（卡通脸 2026-09-23 删掉后，「今天用到什么程度」的状态表达由水色接过来）：
-   <50% 蓝（默认）、50–80% 紫、≥80% 橙。三层水色都吃 --w-* var，切档只换 var；
-   background-color 是可过渡属性，换档有 .6s 渐变、不跳色。默认蓝族与卡片主色 #6b96f0 同族（色相 ~222）。 */
-#ball{--w-light:#5b8ff2;--w-body:#2f66d8;--w-deep:#1c4da6}
-#ball[data-band=mid]{--w-light:#9a84f5;--w-body:#7154e4;--w-deep:#4c33b4}
-#ball[data-band=hot]{--w-light:#ee9a52;--w-body:#d4712f;--w-deep:#a8541b}
-#ball .water{position:absolute;left:calc(var(--bs) * -12 / 116);right:calc(var(--bs) * -12 / 116);
-  bottom:calc(var(--bs) * -14 / 116);
-  height:calc(var(--fill,25)*1% + var(--bs) * 14 / 116);
-  border-top-left-radius:50% calc(var(--bs) * 18 / 116);border-top-right-radius:50% calc(var(--bs) * 18 / 116);
-  /* 扁平：水就一个纯色，不画高光也不画渐变。再浅白字压上去就糊（更早那版浅蓝 #8ecbff 踩过），
-     再深就和球底分不开了 —— 各档的 --w-body 都守这个明度区间。 */
-  background:var(--w-body);
-  /* 弹性落地：液面涨到位时轻微过冲再回落，像液体晃停 —— 过冲量由 cubic-bezier 的 1.3 段给 */
-  transition:height .9s cubic-bezier(.25,1.3,.4,1),background-color .6s ease;
-  animation:slosh 5.6s ease-in-out infinite alternate}
-/* 浪 = 液面边界**持续绕圈**，不是来回倾摆（360 清理球那个动效的原理）。
-   两块直径 2.6×--bs 的大色块，圆心压在平均水线上，四角 border-radius 故意不相等 ——
-   圆转起来看不出在转，但「圆角矩形」转起来它的顶边会一高一低、一宽一窄地扫过去：
-   一块顺时针 17s（浪头 --w-light）、一块逆时针 11s（水体 --w-deep），两条边界各自慢推，
-   交错的相位就让水面看着一直在往前涌。#ball 的圆形 overflow 把它们裁在球内。
-   ⚠️ 颜色必须都是纯色。旧版这条浪是 rgba(255,255,255,.45) 的径向柔光（sway2），那是亮面，别改回去。
-   浪头浅、水体深是有意的：数字压在深色上，白字才一直读得清。 */
-#ball .water::before,#ball .water::after{content:'';position:absolute;left:-80%;
-  width:260%;aspect-ratio:1;pointer-events:none;transition:background-color .6s ease}
-/* top 别再按半径换算：圆角矩形的顶边就是包围盒顶边（那条直线段不受圆角影响），所以 top 直接就是
-   「这条边界离水线多远」。浅色浪头顶边放在水线上（top:0）—— 平边朝上时齐平，转到拐角朝上时整块高出约
-   7px，那一下就是探出水面的浪峰；深色水体的顶边放线下方 10/116（88px 球上约 7.5px），中间那条浅蓝带
-   就是浪头。两块反向转，带的厚薄与倾角一直在变。 */
-#ball .water::before{top:0;border-radius:44% 47% 43% 46%;background:var(--w-light);animation:wave-a 17s linear infinite}
-#ball .water::after{top:calc(var(--bs) * 10 / 116);border-radius:46% 43% 47% 44%;background:var(--w-deep);animation:wave-b 11s linear infinite}
-@keyframes slosh{from{transform:rotate(-2.2deg)}to{transform:rotate(2.2deg)}}
-@keyframes wave-a{to{transform:rotate(360deg)}}
-@keyframes wave-b{to{transform:rotate(-360deg)}}
-/* 数字整块往上提一点：水线大概在球心，不提的话副标题正好压在水面上。
-   （旧版这里还有一层 #ball::before 的椭圆暗晕给字托底、字上再压 text-shadow —— 都是柔光那一路的
-   东西，扁平化后删了：白字靠球底/水体两块深色就够读（球底已与卡片同皮），副标题因此提亮到 .92。） */
-#ball .ball-num{position:absolute;inset:0 0 14% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
-#ball .ball-num b{color:#fff;font-size:calc(var(--bs) * 20 / 116);font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums}
-/* max() 里的下限是给「球缩到 88px」这一档留的：纯按比例副标题只剩 7.6px、按钮只剩 9px，
+             0 calc(var(--bs) * 1 / 116) calc(var(--bs) * 3 / 116) rgba(0,0,0,.3),
+             0 0 10px rgba(56,189,248,.5);
+  animation:glow-breathe 2.5s ease-in-out infinite}
+html.float.ball #wrap::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:var(--bs);height:var(--bs);border-radius:50%;pointer-events:none;background:none;filter:none;
+  box-shadow:0 0 12px 2px rgba(168,85,247,.42);
+  animation:glow-breathe 2.5s ease-in-out infinite}
+@keyframes glow-breathe{0%,100%{opacity:.45}50%{opacity:1}}
+/* 断连：渐变环换红（background 两层一起换，padding-box 的实心底不动） */
+html.float.ball #ball.off{background:linear-gradient(#09090b,#09090b) padding-box,
+  linear-gradient(135deg,rgba(248,113,113,.9),rgba(248,113,113,.45)) border-box}
+/* 数字整块正中：水球时代要躲水线才往上提 14%，发光球没有水线。z-index 压着辉光假影。 */
+#ball .ball-num{display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:2}
+/* 数字纯白 + glow-text；24/116 这档 88px 球上约 18px，「9999.9万」这种 7 字串约 76px、球内宽 84px 放得下。
+   transform 过渡是给悬停放大用的（见下面 hover 那条） */
+#ball .ball-num b{color:#fff;font-size:calc(var(--bs) * 24 / 116);font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums;
+  text-shadow:0 0 10px rgba(255,255,255,.5);transition:transform .2s ease}   /* demo 的 glow-text */
+/* 悬停时数字再放大一档（球本体那条 1.08 之外叠加），移开收回 —— 增量角标挂在 b 里，跟着一起缩 */
+html.float.ball #ball:hover .ball-num b{transform:scale(1.15)}
+/* ⚠️ 副标题规则必须点名 #ball-sub，不能用 .ball-num span —— 大数字本体也是 span（#ball-num 在 b 里），
+   同特异性且这条在后，会把大数字盖成 9px 天空蓝（2026-09-24 实测踩中：壳里球数一直是小的蓝字）。
+   max() 里的下限是给「球缩到 88px」这一档留的：纯按比例副标题只剩 7.6px、按钮只剩 9px，
    前者读不清、后者点不准。数值取的是「最小也能看/能点」的那一档，不是审美值。 */
-#ball .ball-num span{color:rgba(255,255,255,.92);font-size:max(9px,calc(var(--bs) * 10 / 116));margin-top:calc(var(--bs) * 3 / 116);letter-spacing:.4px}
+#ball-sub{color:#38bdf8;font-size:max(9px,calc(var(--bs) * 10 / 116));margin-top:calc(var(--bs) * 3 / 116);letter-spacing:.4px}
 #ball .ball-btn{position:absolute;top:calc(var(--bs) * 8 / 116);z-index:3;border:none;background:none;cursor:pointer;
   color:rgba(255,255,255,.85);font-size:max(11px,calc(var(--bs) * 12 / 116));line-height:1;padding:2px;opacity:0;transition:opacity .2s;
   -webkit-app-region:no-drag}
 #ball:hover .ball-btn{opacity:.9}
 #ball .bopen{left:calc(var(--bs) * 12 / 116)} #ball .bclose{right:calc(var(--bs) * 12 / 116)}
-/* 满球气泡：fill 到 100 时（JS 给 #ball 加 .full）水里往上升小气泡 —— 「爆仓」的庆祝态。
-   扁平口径：纯色圆点、不画高光；z-index 压在数字下面，冒到数字前面会糊字。 */
-#ball .bubble{display:none;position:absolute;border-radius:50%;background:rgba(255,255,255,.5);
-  z-index:1;pointer-events:none;bottom:calc(var(--bs) * 8 / 116)}
-#ball.full .bubble{display:block;animation:bubble-up 2.8s ease-in infinite}
-#ball .b1{left:32%;width:calc(var(--bs) * 5 / 116);height:calc(var(--bs) * 5 / 116)}
-#ball .b2{left:60%;width:calc(var(--bs) * 3.5 / 116);height:calc(var(--bs) * 3.5 / 116);animation-delay:1.4s}
-@keyframes bubble-up{0%{transform:translateY(0);opacity:0}18%{opacity:.75}
-  100%{transform:translateY(calc(var(--bs) * -70 / 116));opacity:0}}
-/* 卡通（表情脸/托球小手/☺开关）2026-09-23 整套移除：用户觉得丑。气泡保留 —— 它是状态表达不是卡通。 */
+/* 水球整套（液面/波浪/水色档/满球气泡）2026-09-24 移除：换成 gemini-code demo 的暗黑发光球。
+   卡通（表情脸/托球小手/☺开关）更早一轮（2026-09-23）已删。 */
 
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -177,6 +181,10 @@ body{background:var(--bg);color:var(--regular);font:13px/1.55 "PingFang SC",Aria
 html.float *{scrollbar-width:none}
 html.float *::-webkit-scrollbar{width:0;height:0;display:none}
 
+/* demo 的 font-mono 口径：数字/时间/摘要/明细行走等宽（汉字标签自动回退系统中文字体，不受这条影响） */
+html.float .stat-big,html.float .stat-sub,html.float .time,html.float .model,
+html.float .card .pv,html.float .card .r3,html.float .ball-num{font-family:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace}
+
 /* ===== 顶栏 ===== */
 header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--border-light);flex:none}
 .dot{width:8px;height:8px;border-radius:50%;background:#c9cdd4;flex:none;transition:background .3s}
@@ -187,8 +195,10 @@ header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1p
 @keyframes dot-pulse{0%{box-shadow:0 0 0 0 rgba(24,160,88,.35)}70%{box-shadow:0 0 0 6px rgba(24,160,88,0)}
   100%{box-shadow:0 0 0 0 rgba(24,160,88,0)}}
 html.float .dot.on{animation-name:dot-pulse-f}
-@keyframes dot-pulse-f{0%{box-shadow:0 0 0 0 rgba(58,191,122,.4)}70%{box-shadow:0 0 0 6px rgba(58,191,122,0)}
-  100%{box-shadow:0 0 0 0 rgba(58,191,122,0)}}
+/* float 档在脉冲外圈之外再叠一层常驻光晕（demo 的 shadow-[0_0_8px_#34d399]） */
+@keyframes dot-pulse-f{0%{box-shadow:0 0 8px rgba(52,211,153,.7),0 0 0 0 rgba(52,211,153,.4)}
+  70%{box-shadow:0 0 8px rgba(52,211,153,.7),0 0 0 6px rgba(52,211,153,0)}
+  100%{box-shadow:0 0 8px rgba(52,211,153,.7),0 0 0 0 rgba(52,211,153,0)}}
 .title{font-weight:700;color:var(--text);font-size:13px}
 header .sp{flex:1}
 header a,header button{border:none;background:none;color:var(--placeholder);cursor:pointer;font-size:12px;
@@ -203,10 +213,14 @@ header a:hover,header button:hover{background:var(--panel);color:var(--text)}
 .stat-big{font-size:19px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat-sub{font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
 .stat-sub b{font-weight:600}
+/* 「N 条」收成 demo 那种药丸角标：float 下是 sky 字 + sky 底 + sky 描边，亮色模式沿用灰底 */
+#today-sub{background:var(--panel);border:1px solid var(--border-light);border-radius:999px;
+  padding:1px 8px;color:var(--placeholder)}
+html.float #today-sub{color:#38bdf8;background:rgba(56,189,248,.1);border-color:rgba(56,189,248,.3)}
 .tin{color:var(--primary)} .tout{color:var(--orange)} .tcache{color:var(--purple)}
 #row-credits{display:none}   /* 积分条件行：paintStats 按「累计有积分」放开，默认收起 */
 /* 积分是次要信息：比「今天」大数小一档、降亮度，层级拉开（float 模式下 15px → 13px） */
-html.float #row-credits .stat-big{font-size:13px;font-weight:700;color:var(--regular)}
+html.float #row-credits .stat-big{font-size:13px;font-weight:700;color:#fcd34d}   /* demo：积分 amber-300 */
 /* 「+xxx」增量角标：统计区那份从大数左上往右上飘（rise-fade-y，transform 方案）；
    球上那份从数字下缘往上飘（rise-fade，bottom 方案）—— 它要靠 translateX(-50%) 居中，
    keyframes 不能动 transform，所以两份各走各的 keyframes。
@@ -224,9 +238,11 @@ html.float #row-credits .stat-big{font-size:13px;font-weight:700;color:var(--reg
 
 /* ===== 卡片列表 ===== */
 #feed{flex:1;overflow-y:auto;padding:6px 8px 10px}
-.card{background:var(--card);border:1px solid var(--border-light);border-radius:8px;padding:6px 8px;margin-bottom:6px;
-  transition:border-color .2s;animation:pop .3s cubic-bezier(.3,1.35,.5,1)}
+.card{background:var(--card);border:1px solid var(--border-light);border-radius:12px;padding:6px 8px;margin-bottom:6px;
+  transition:border-color .2s,background-color .2s;animation:pop .3s cubic-bezier(.3,1.35,.5,1)}
 .card:hover{border-color:var(--border)}
+/* demo 的悬停：底色变深（bg-zinc-800/80）+ 描边转 sky —— float 深色下照这个口径，亮色系照旧只换边框 */
+html.float .card:hover{background:rgba(255,255,255,.09);border-color:rgba(56,189,248,.5)}
 @keyframes pop{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
 /* 球 ⇄ 卡片切换时，卡片的三个区块淡入归位 —— 球模式里它们是 display:none，
    切回来时 display 恢复会重播 animation，白捡一个入场（不用 JS 配合）。 */
@@ -238,6 +254,9 @@ html.float header,html.float #stats,html.float #feed{animation:card-in .26s ease
 .time{color:var(--placeholder);font-size:11px;font-variant-numeric:tabular-nums;flex:none}
 .agent{font-weight:700;color:var(--text);font-size:12px;flex:none}
 .model{color:var(--secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+/* demo 的型号徽标：灰底描边小胶囊。float 下不再 flex:1 撑满 —— 撑满的胶囊像条横杠，收成自适应宽度 */
+html.float .model{flex:none;max-width:50%;color:#d4d4d8;background:rgba(255,255,255,.07);
+  border:1px solid var(--border-light);border-radius:4px;padding:0 4px;font-size:10px}
 .card .pv{color:var(--regular);font-size:12px;margin-top:2px;
   display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
 .card .r3{display:flex;gap:8px;margin-top:3px;font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
@@ -260,7 +279,7 @@ html.float header,html.float #stats,html.float #feed{animation:card-in .26s ease
   <span class="sp"></span>
   <button id="rescan" class="hd-act" title="立刻重扫一遍日志目录">重扫</button>
   <a href="/" target="_blank" class="hd-act" title="在浏览器里打开完整面板">面板 ↗</a>
-  <button class="winbtn" id="wmin" title="收成水球">○</button>
+  <button class="winbtn" id="wmin" title="收成小球">○</button>
   <button class="winbtn" id="wclose" title="关闭">✕</button>
 </header>
 <!-- 「今天」拆两行：大数+条数 / 入出缓（空 label 是 28px 占位，明细对齐大数）。
@@ -284,9 +303,7 @@ html.float header,html.float #stats,html.float #feed{animation:card-in .26s ease
 <div id="feed"><div id="empty">等待数据…</div></div>
 <div class="grip" id="grip" title="拖动调整大小；Ctrl+滚轮缩放内容"></div>
 <div id="ball">
-  <div class="water"></div>
-  <span class="bubble b1"></span><span class="bubble b2"></span>
-  <div class="ball-num"><b id="ball-total"><span id="ball-num">—</span></b><span id="ball-sub">今日</span></div>
+  <div class="ball-num"><b id="ball-total"><span id="ball-num">—</span></b><span id="ball-sub">—</span></div>
   <button class="ball-btn bopen" id="bopen" title="打开完整面板">↗</button>
   <button class="ball-btn bclose" id="bclose" title="关闭">✕</button>
 </div>
@@ -413,11 +430,6 @@ function paintStats(today, all) {
     }
   }
 }
-// 水球液面的刻度：固定「2 亿 token = 满球」。
-// 不用「近 30 天最猛的一天」当分母（旧口径）—— 那种相对刻度会让 3000 万也显示成满球，
-// 读不出当天到底是多是少；固定刻度下液面就是当天用量的百分比，一眼可跨天比较。
-// 刻度值本身是跟用量走的：1 亿那版 2026-09 就被日用量顶穿（球天天全蓝，液面表达失效），提到 2 亿。
-const FULL_TOKENS = 2e8;
 // 「+xxx」增量角标：锚元素（#today-total / #ball-total）里浮一个增量、上飘淡出后自删；
 // 每次先清旧的 —— 连续更新时只留最新一个。数字本体走 today-num / ball-num 子节点，
 // textContent 刷新不会把角标抹掉。
@@ -458,11 +470,7 @@ async function fetchStats() {
     if (t.ok && t.totals) {
       tweenNum($('ball-num'), t.totals.total);
       $('ball-total').title = '今日实际 ' + fmtExact(t.totals.total) + ' tokens';
-      $('ball-sub').textContent = '今日 ' + t.totals.count + ' 条';
-      const fillPct = Math.min(100, Math.round(100 * t.totals.total / FULL_TOKENS));
-      $('ball').style.setProperty('--fill', fillPct);
-      $('ball').classList.toggle('full', fillPct >= 100);   // 满球：冒泡庆祝态
-      $('ball').dataset.band = fillPct >= 80 ? 'hot' : fillPct >= 50 ? 'mid' : '';  // 水温 = 用量温度
+      $('ball-sub').textContent = t.totals.count + ' 条';
       // 今天 token 涨了 → 大数和球各浮一个「+xxx」；跨天清零（负数）不打扰
       if (lastTotal != null && t.totals.total > lastTotal) {
         popDelta($('today-total'), t.totals.total - lastTotal);
@@ -488,7 +496,7 @@ async function fetchFeed() {
 const dot = $('dot');
 function connect() {
   const es = new EventSource('/api/events');
-  es.onopen = () => { dot.className = 'dot on'; dot.title = '实时连接中 · 点击收成水球'; $('ball').classList.remove('off'); };
+  es.onopen = () => { dot.className = 'dot on'; dot.title = '实时连接中 · 点击收成小球'; $('ball').classList.remove('off'); };
   es.onerror = () => { dot.className = 'dot off'; dot.title = '连接断开，重试中…'; $('ball').classList.add('off'); };
   es.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
@@ -516,7 +524,7 @@ $('wclose').onclick = () => { if (window.floatApi) window.floatApi.hide(); };
 // 悬浮模式的两个缩放通道：
 //   1) 右下角拖拽柄改窗口大小 —— 无边框透明窗没有系统拉边框，自己从拖动起点算目标尺寸报给壳（壳负责夹紧）
 //   2) Ctrl+滚轮缩放内容（Electron 无边框窗不管这套默认手势，自己拦）
-// 卡片 ⇄ 水球：点顶栏小球收成一颗球（只显示今日 token），点球回来。
+// 卡片 ⇄ 小球：点顶栏小球收成一颗球（只显示今日 token），点球回来。
 // 窗口尺寸切换在壳里（floatApi.setMode，锚定右下角）；页面只换 class。
 // 上次以球模式关的，壳会用 &mode=ball 打开，这里照 URL 落 initial class。
 // mode/applyMode 放在 floatApi 守卫**外面**：浏览器直接开 /widget?float=1&mode=ball 也能预览球
@@ -530,13 +538,39 @@ if (FLOAT && window.floatApi) {
   grip.addEventListener('pointerdown', e => {
     e.preventDefault();
     const sx = e.screenX, sy = e.screenY, sw = window.innerWidth, sh = window.innerHeight;
-    const move = ev => window.floatApi.resize(sw + ev.screenX - sx, sh + ev.screenY - sy);
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    // ⚠️ 这里原来有三个洞，叠起来就是「没人碰它、卡片却自己一路缩到 230×160 下限，顶栏挤成一团」
+    //   （2026-09-24 实测，窗口量到 230x263；用户确认收小前没点过 ○）：
+    //   ① up() 只摘 window 上的监听，**grip 上那份 pointermove 永远留着** —— 之后鼠标只是划过这个
+    //      13px 的柄，就会拿「最早那次按下」的基准重设一次窗口尺寸；
+    //   ② move 不看 buttons，于是「划过」与「按住拖动」在它眼里是一回事；
+    //   ③ 每按一次就多叠一份监听。
+    // 现在：一次按下 = 一对监听，抬手 / 取消 / 失焦都成对摘干净；且真鼠标移动必须按着左键才算拖动。
+    let live = true;
+    const move = ev => {
+      if (!live) return;
+      // isTrusted 那半是为了不挡 CDP 合成事件（自动验证时发的 PointerEvent 没有活动指针）
+      if (ev.isTrusted && ev.buttons !== undefined && !(ev.buttons & 1)) return;
+      window.floatApi.resize(sw + ev.screenX - sx, sh + ev.screenY - sy);
+    };
+    const up = () => {
+      if (!live) return;
+      live = false;
+      for (const t of [grip, window]) {
+        t.removeEventListener('pointermove', move);
+        t.removeEventListener('pointerup', up);
+        t.removeEventListener('pointercancel', up);
+      }
+      window.removeEventListener('blur', up);
+    };
     // 合成事件（CDP 验证用）没有活动指针，setPointerCapture 会抛 —— 能捕获就捕获，不行靠 window 监听兜底
-    try { grip.setPointerCapture(e.pointerId); grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up, { once: true }); }
-    catch { /* window 兜底已够 */ }
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    try { grip.setPointerCapture(e.pointerId); } catch { /* 有 window 兜底就够 */ }
+    for (const t of [grip, window]) {
+      t.addEventListener('pointermove', move);
+      t.addEventListener('pointerup', up);
+      t.addEventListener('pointercancel', up);
+    }
+    // 在窗口外抬手时 pointerup 可能根本不进来（透明无边框窗 + 系统级拖区更容易）—— 失焦也当抬手
+    window.addEventListener('blur', up);
   });
   window.addEventListener('wheel', e => {
     if (!e.ctrlKey || mode === 'ball') return;  // 球模式禁用内容缩放：窗口锁死 112px，放大只会把球裁掉
@@ -546,7 +580,7 @@ if (FLOAT && window.floatApi) {
 
   const enterBall = () => { mode = 'ball'; applyMode(); window.floatApi.setMode('ball'); };
   dot.style.cursor = 'pointer';
-  dot.title = '收成水球';
+  dot.title = '收成小球';
   dot.onclick = enterBall;
   $('wmin').onclick = enterBall;   // 「缩小」= 收球，不做真最小化（skipTaskbar 的窗口最小化后叫不回来）
   $('bopen').onclick = e => { e.stopPropagation(); window.open('/', '_blank'); };
@@ -559,20 +593,31 @@ if (FLOAT && window.floatApi) {
     if (e.target.closest('.ball-btn')) return;   // 落在小按钮上不归球管
     e.preventDefault();
     const sx = e.screenX, sy = e.screenY;
-    let moved = false;
+    let moved = false, live = true;
     window.floatApi.dragBegin();
     const move = ev => {
+      if (!live) return;
+      if (ev.isTrusted && ev.buttons !== undefined && !(ev.buttons & 1)) return;   // 同拖拽柄：没按着就不算拖
       const dx = ev.screenX - sx, dy = ev.screenY - sy;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
       moved = true;
       window.floatApi.dragBy(dx, dy);
     };
+    // 与拖拽柄同一类收口：pointerup 进不来（在窗口外抬手 / 系统吞了）时，move 会一直挂在 window 上，
+    // 之后每次鼠标移动都变成「拖球」—— 球会自己乱跑。抬手 / 取消 / 失焦都算结束，且只结束一次。
     const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      if (!live) return;
+      live = false;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('blur', up);
       if (!moved) { mode = 'card'; applyMode(); window.floatApi.setMode('card'); }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('blur', up);
   });
 }
 

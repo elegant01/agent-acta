@@ -60,6 +60,13 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
       // 后面还有轮 = 这一轮确定结束了；最后一轮收不了口，由页面按最后活动时间兜底。
       finished: i < data.turns.length - 1,
       aborted: !!t.aborted, // 用户中断（"[Request interrupted by user]"），与 status:'error' 独立
+      // I17 非 LLM 时间分解（2026-09-24）：rdur = 产品在轮末自报的 turn_duration.durationMs，
+      // 是这一轮的**真实工作时间**（剔除用户离开/隔夜的 idle gap）。与墙钟 dur（首条→末条
+      // 时间差）并存，页面给「墙钟 / 实际」两列并说明差额来源 —— 不直接用 rdur 替换 dur，
+      // 那会改变 status/排序/告警的既有语义。只有 claude 转录有 turn_duration：
+      // qoder / qoder-cn 走同一解析器但没有该事件 → rdur 保持 undefined → JSON 序列化自动丢掉
+      //（与 branch 同一条约定）。轮进行中（文件尾还没发 turn_duration）同样为 undefined。
+      rdur: t.rdur || undefined, rdurMsg: t.rdurMsg || undefined,
       toolNames: t.toolNames || {},
       // 仅 qoder 落这三个字段：页面据此把「积分 / 上下文占比 / 压缩前后 token」替进卡片
       //（qoder 的 token 恒为 0，按原样渲染会是一排假 0）。
@@ -169,6 +176,15 @@ export function scanClaude(agent, root, onlyFile) {
             cur.compacts++;
             cur.compPre = cm.preTokens || 0;
             cur.compPost = cm.postTokens || 0;
+          } else if (j.type === 'system' && j.subtype === 'turn_duration' && data.turns.length) {
+            // I17 非 LLM 时间分解（2026-09-24）：产品在**每轮结束**时发 system/turn_duration，
+            // 自报 durationMs = 这一轮的**真实工作时间**（产品侧主动测量，剔除用户离开/隔夜的
+            // idle gap），messageCount = 本轮消息数。事件落点 = 轮末 ⇒ 记到当前打开的那一轮，
+            // 与 compact_boundary 同一条挂载逻辑（轮进行中读到的是上一轮的 turn_duration，
+            // 下一轮 user 消息还没发，所以挂在当前轮正好对上）。墙钟 dur 不动，rdur 并存。
+            const cur = data.turns[data.turns.length - 1];
+            cur.rdur = j.durationMs || 0;
+            cur.rdurMsg = j.messageCount || 0;
           } else if (j.type === 'assistant' && data.turns.length) {
             const cur = data.turns[data.turns.length - 1];
             // 同一 message.id 可能因续写出现多行，去重避免 token 翻倍。
@@ -261,6 +277,10 @@ export function claudeEntryContent(src, full) {
       if (claudeIsToolResultOnly(content)) {
         if (turnIdx === src.turn) {
           if (j.timestamp) prevTs = Date.parse(j.timestamp) || prevTs;
+          // I13：超时 / 软失败的结构化标志在**记录级**的 `toolUseResult` 上，不在 tool_result 块里。
+          // 要害是超时那一批 `is_error` 是**显式 false**（本机实测 30 条全是，不是缺键）⇒ 只看
+          // `is_error` 会把它读成"这一跑没问题"。不读这一层，超时在失败画像里就是不可见的。
+          const tur = j.toolUseResult && typeof j.toolUseResult === 'object' ? j.toolUseResult : null;
           for (const b of content) {
             const t = (b.tool_use_id && out.tools.find(x => x.tid === b.tool_use_id)) || out.tools.find(x => !x.output);
             if (t) {
@@ -269,6 +289,14 @@ export function claudeEntryContent(src, full) {
               t.output = trunc(c, full, fo);   // 内容块的拆解统一交给 toText()，这里不再各写一份
               t.outputTrunc = !!fo.t;
               if (b.is_error) t.error = 'error';
+              // 只搬**结构化**的那几位，一个字正文都不扫：超时是产品给的档位数值，软失败是产品给的
+              // 判定串。这两者都**不并进** `error` —— 尤其软失败（`No matches found` = rg 没搜到）是
+              // 正常结果，并进去就是把最常见的正常结果读成故障。
+              if (tur) {
+                if (tur.timedOutAfterMs != null) t.timeout = tur.timedOutAfterMs;
+                if (tur.returnCodeInterpretation != null) t.soft = tur.returnCodeInterpretation;
+                else if (tur.staleRecovered != null) t.soft = 'staleRecovered';
+              }
             }
           }
         }

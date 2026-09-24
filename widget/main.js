@@ -36,22 +36,43 @@ let win = null;
 // ⚠️ 两处必须一起改：只改页面的 --bs，窗口还是这个数，多出来的一圈透明区照样吞鼠标点击（透明区不穿透），
 //    球看着偏在窗口中间、四周点不动。改这里要 npm pack + 全局重装才生效（跑的是全局那份拷贝，不是源码目录）。
 const BALL_SIZE = 112;
+
+// 把记住的位置夹回「现在还连着的屏」里。原来 create() 直接用 state.bounds 的 x/y、不夹 ——
+// 拔一块屏或改过排列之后，窗口会开在谁都看不见的坐标上，而唯一的「✕」就在那个窗口里，等于自锁
+// （本机实测：卡片位记成 x=-918，那是左边那块屏）。
+// 两道判断：先按所有工作区的**并集外接矩形**夹一遍，再验「中心是否真落在某块屏上」—— 两屏高度不等时
+// 并集的外接矩形会包含两屏之间那段空隙，只夹边界能夹出「在并集内、却不在任何屏上」的坐标。
+function placeWithin(x, y, w, h) {
+  const areas = screen.getAllDisplays().map(d => d.workArea);
+  if (!areas.length) return { x, y };
+  const l = Math.min(...areas.map(a => a.x)), t = Math.min(...areas.map(a => a.y));
+  const r = Math.max(...areas.map(a => a.x + a.width)), bo = Math.max(...areas.map(a => a.y + a.height));
+  let nx = Math.max(l, Math.min(x, r - w)), ny = Math.max(t, Math.min(y, bo - h));
+  const cx = nx + w / 2, cy = ny + h / 2;
+  const onSome = areas.some(a => cx >= a.x && cx < a.x + a.width && cy >= a.y && cy < a.y + a.height);
+  if (!onSome) {   // 落进空隙（或窗口比任何一块屏都大）→ 退回主屏右下角，也就是本来的开机位
+    const p = screen.getPrimaryDisplay().workArea;
+    nx = p.x + p.width - w - 24; ny = p.y + p.height - h - 24;
+  }
+  return { x: Math.round(nx), y: Math.round(ny) };
+}
+
 function create() {
   const wa = screen.getPrimaryDisplay().workArea; // 避开任务栏
   const b = state.bounds;
   // 开机固定 324×404：对齐预览卡 300×380（窗口 = 内容 + 四周各 12px 透明留白），落主屏右下角。
   // 尺寸不读存档（用户要求：运行中可以拖拉，重启一律回到这个宽高），只记住位置。
   const defW = 324, defH = 404;
-  const startBall = state.mode === 'ball';
   const cw = defW, ch = defH;
-  const cx = (b && b.x != null) ? b.x : wa.x + wa.width - cw - 24;
-  const cy = (b && b.y != null) ? b.y : wa.y + wa.height - ch - 24;
-  // 上次是球：窗口直接开成球（锚在记住的卡片位的右下角），并告诉页面渲染球（&mode=ball）
+  // 开机**一律开卡片**（2026-09-24 用户点名：`--client` 要打开的是悬浮卡片，不是水球）——
+  // 上次会话里随手点的那个 ○ 不该决定这次起来是什么形态。会话内的收放照旧（float-mode 那条 ipc）。
+  const pos = (b && b.x != null && b.y != null)
+    ? placeWithin(b.x, b.y, cw, ch)
+    : { x: wa.x + wa.width - cw - 24, y: wa.y + wa.height - ch - 24 };
   win = new BrowserWindow({
-    width: startBall ? BALL_SIZE : cw, height: startBall ? BALL_SIZE : ch,
-    x: startBall ? cx + cw - BALL_SIZE : cx,
-    y: startBall ? cy + ch - BALL_SIZE : cy,
-    minWidth: startBall ? BALL_SIZE : 230, minHeight: startBall ? BALL_SIZE : 160, maxWidth: 640, maxHeight: 1200,
+    width: cw, height: ch,
+    x: pos.x, y: pos.y,
+    minWidth: 230, minHeight: 160, maxWidth: 640, maxHeight: 1200,
     frame: false,             // 无边框：标题栏消失，拖动由页面 header 的 app-region 负责
     transparent: true,        // 透明背景：圆角与阴影由页面 CSS 画
     hasShadow: false,         // ⚠️ 必须显式关：Win10 的 DWM 给透明窗画阴影按**窗口矩形**画，
@@ -69,7 +90,7 @@ function create() {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver'); // 层级拉高一点，压过普通置顶窗口
-  win.loadURL(URL_WIDGET + (startBall ? '&mode=ball' : ''));
+  win.loadURL(URL_WIDGET);   // 不带 &mode=ball：开机形态恒为卡片（球只是会话内的收放）
   if (state.zoom) win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(state.zoom));
 
   win.on('close', () => {
@@ -77,7 +98,7 @@ function create() {
       fs.mkdirSync(DATA_DIR, { recursive: true });
       fs.writeFileSync(STATE_FILE, JSON.stringify({
         bounds: win.getBounds(), zoom: win.webContents.getZoomFactor() || 1,
-        cardBounds: state.cardBounds || null, mode: state.mode || 'card',
+        cardBounds: state.cardBounds || null,
       }, null, 1));
     } catch { /* 落盘失败下次用默认，不挡关窗 */ }
   });
@@ -91,14 +112,12 @@ ipcMain.on('float-mode', (e, mode) => {
   if (win.isVisible()) {           // 切模式锚定右下角：藏在后台时别动它，show 回来还是原位
     if (mode === 'ball') {
       state.cardBounds = { width: b.width, height: b.height };
-      state.mode = 'ball';
       // 先降最小尺寸再缩窗：setBounds 会被 minWidth/minHeight 夹住（球比卡片下限小），
       // 顺序反了球会飘在一个大一圈的透明窗里，那圈透明边照样挡下层的点击。
       win.setMinimumSize(BALL_SIZE, BALL_SIZE);
       win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
     } else {
       const c = state.cardBounds || { width: 324, height: 404 };
-      state.mode = 'card';
       win.setBounds({ x: b.x + b.width - c.width, y: b.y + b.height - c.height, width: c.width, height: c.height });
       win.setMinimumSize(230, 160);   // 还原卡片模式的下限
     }
@@ -162,6 +181,14 @@ app.on('web-contents-created', (e, wc) => {
     return { action: 'deny' };
   });
 });
+
+// CDP 调试口：默认关。要量「真卡片」（读 computed style、看层叠到底落在哪一版皮肤）时显式开：
+//   AGENT_ACTA_WIDGET_DEBUG=9333 agentacta --client
+//   curl http://127.0.0.1:9333/json/list   → 拿 webSocketDebuggerUrl（页面标题就是「Agent 实况」）
+// 为什么不默认开：这个口能驱动页面，而页面能打到本地服务（/api/agents 写配置、/api/shutdown 停服务）——
+// 只绑 127.0.0.1 也不是零风险。做成显式开关，随壳一起退出，不留常驻后门。
+const DEBUG_PORT = Number(process.env.AGENT_ACTA_WIDGET_DEBUG) || 0;
+if (DEBUG_PORT > 1024 && DEBUG_PORT < 65536) app.commandLine.appendSwitch('remote-debugging-port', String(DEBUG_PORT));
 
 app.whenReady().then(create);
 app.on('window-all-closed', () => app.quit());

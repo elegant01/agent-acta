@@ -36,8 +36,8 @@
 //                                日常不用跑——常驻服务启动 60 秒后自己建首轮，之后每 10 分钟一轮增量。
 //                                服务在跑时**拒绝执行**（索引只有它一个写者）：先 --stop 或加 --dry 看统计
 //   agentacta-mcp                以 MCP server 的身份跑（stdio，给 Claude/Cursor/Qoder 这类客户端当工具用）：
-//                                六个只读工具 overview / search_entries / get_entry / list_sessions /
-//                                usage_stats / slowest_turns。独立进程**直读**日志与索引，不连 14570、
+//                                七个只读工具 overview / search_entries / get_entry / list_sessions /
+//                                usage_stats / slowest_turns / tool_fails。独立进程**直读**日志与索引，不连 14570、
 //                                不写任何文件（只读门在本服务端里，两条入口共享），所以常驻服务在不在跑都可用
 //   认不出来的参数直接报错退出——不会默默变成「起一个前台服务」占住端口和终端
 //   代码位置随意（自定位）；用户数据（config/index/pid）固定在 ~/.agent-acta/，与任何 agent 的安装目录无关
@@ -71,20 +71,24 @@ import { scanDoubao, doubaoEntryContent } from './parsers/doubao.mjs';
 import { scanBuddy, buddyEntryContent } from './parsers/buddy.mjs';
 import { scanCodex, codexEntryContent } from './parsers/codex.mjs';
 import { scanKimi, kimiEntryContent } from './parsers/kimi.mjs';
+import { scanComate, comateEntryContent } from './parsers/comate.mjs';
 import { scanDsh, DSH_ZSTD_OK } from './parsers/dsh.mjs';
 import { scanCodearts } from './parsers/codearts.mjs';
 import { scanGemini } from './parsers/gemini.mjs';
-import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_NOTE } from './parsers/cursor.mjs';
+import { scanCursor, cursorTranscriptFiles, CURSOR_NO_USAGE_NOTE, CURSOR_MODEL_NOTE, CURSOR_HOOK_NOTE } from './parsers/cursor.mjs';
 import { scanZcode, zcodeScanErr } from './parsers/zcode.mjs';
 import { scanOpencode, opencodeScanErr, opencodeEntryContent } from './parsers/opencode.mjs';
 import { scanHermes, hermesScanErr, hermesEntryContent } from './parsers/hermes.mjs';
+import { scanDevinDb, devinDbErr, devinDbEntryContent } from './parsers/devindb.mjs';
 import { scanMavis, mavisEntryContent } from './parsers/minimax.mjs';
 import { scanOpenclaw, openclawEntryContent, openclawUserText } from './parsers/openclaw.mjs';
+import { scanCline, clineScanErr, clineEntryContent } from './parsers/cline.mjs';
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr, copilotTurnStart } from './parsers/copilot.mjs';
 import { scanGeneric, genericEntryContent, validateGenericRules, genericRulesHash, genericTurnStart } from './parsers/generic.mjs';
 import { scanMimocode, mimocodeEntryContent } from './parsers/mimocode.mjs';
+import { scanKilo, kiloScanErr, kiloEntryContent } from './parsers/kilo.mjs';
 // I8：单轮「复现包」的原始日志片段提取（复用各解析器的开轮判定，保证与扫描口径一致，不另写一份）。
 // 只针对「单文件逐行 jsonl」的 kind 做提取；其余 kind（数据库 / 内存 / 多文件）诚实标不可提取。
 import { readCompleteLines } from './parsers/shared.mjs';
@@ -283,7 +287,8 @@ const DEFAULT_AGENTS = {
 // 启动/扫描时自动发现名单（命中 candidateBases+sniffBase 即注册 source:auto），保留扩展位
 // traework 与 trae 都在名单里：装在同一台机器上的两个产品（Trae CN / Trae Work / Trae SOLO）
 // 各自走 NAME_ALIASES 中的不同别名，被 sniffBase 区分成 tracecode 与 tracework 两个 kind。
-const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'minimax', 'mimocode', 'openclaw'];
+// kilo 与 opencode 也是各自独立的一行：装了 KiloCode 的机器上两家库会同时在（名字不同、kind 不同）。
+const KNOWN_AGENTS = ['claude', 'codex', 'cursor', 'trae', 'traework', 'qoder', 'opencode', 'gemini', 'copilot', 'windsurf', 'codearts', 'kimi', 'dsh', 'zcode', 'doubao', 'hermes', 'devin', 'minimax', 'mimocode', 'kilo', 'openclaw', 'comate', 'cline'];
 
 const agentConfs = new Map(); // name -> {kind, sessions, sessionsExtra?, traces, builtin, enabled, source, missing}
 
@@ -349,6 +354,9 @@ function agentsList() {
       o.traeErr = traeDbErr.get(name) || null;
       o.captureSupported = traeCaptureSupported();
     }
+    // cursor 的逐轮 token 只能靠 stop 钩子采（转录与 state.vscdb 都没有），所以这一行多带一份
+    // 「hook 注了没」—— 页面据此决定那个图标按钮是「去注入」还是「已注入」。
+    if (c.kind === 'cursor') o.hook = cursorHookStatus();
     return o;
   });
 }
@@ -811,8 +819,14 @@ function diagnose() {
           : (row.kind === 'opencode' && opencodeScanErr.get(name))
             ? 'OpenCode 库认出来了，但最近一次读取失败：' + opencodeScanErr.get(name) +
               '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
+          : (row.kind === 'kilo' && kiloScanErr.get(name))
+            ? 'KiloCode 库认出来了，但最近一次读取失败：' + kiloScanErr.get(name) +
+              '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
           : (row.kind === 'hermes' && hermesScanErr.get(name))
             ? 'Hermes 库认出来了，但最近一次读取失败：' + hermesScanErr.get(name) +
+              '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
+          : (row.kind === 'devindb' && devinDbErr.get(name))
+            ? 'Devin 库认出来了，但最近一次读取失败：' + devinDbErr.get(name) +
               '（库被别的进程独占锁定、文件损坏或 schema 变了都会走到这里；面板会保留上一轮读到的数据，恢复后自动跟上）'
           : (row.kind === 'traedb' && traeDbErr.get(name))
             ? 'SQLCipher 库认出来了，但读不出来：' + traeDbErr.get(name) +
@@ -821,6 +835,10 @@ function diagnose() {
             : (row.kind === 'copilot' && copilotScanErr.get(name))
               ? 'Copilot 目录认出来了，但最近一次读取用量库失败：' + copilotScanErr.get(name) +
                 '（正文仍会从 session-state/*/events.jsonl 解析；用量库恢复后自动补齐）'
+            : (row.kind === 'cline' && clineScanErr.get(name))
+              ? 'Cline 目录认出来了，但最近一份会话文件读不动：' + clineScanErr.get(name) +
+                '（messages.json 是**整份 JSON**、会话进行中每次整体重写 —— 写到一半被读到、文件坏了、' +
+                '或新版换了字段形状都会走到这里；下一轮扫描会自动重来，不必重启）'
             : (row.kind === 'traedb' )
               ? '库认出来了、也能解密，但一条会话都没解析出来（库可能是空的，或 schema 与已知版本不同）'
               : '目录认出来了、也在扫，但一条都没解析出来——多半是格式细节对不上';
@@ -908,7 +926,7 @@ function sizeOfEnt(base, name) {
 //     表上不会出现「只有第一行有数、其余全 0」—— 那种截断会把「谁最占地方」的排名彻底带偏。
 //   · **不跟随符号链接 / junction**：把日志根链到别处是常见做法（测试环境就这么造），跟着走要么
 //     重复计数、要么直接转圈。
-//   · 库文件根（zcode / traedb / opencode / hermes 的 sessions 是 .db 路径）连 WAL / SHM 一起算 ——
+//   · 库文件根（zcode / traedb / opencode / kilo / hermes / devin 的 sessions 是 .db 路径）连 WAL / SHM 一起算 ——
 //     那两个常常比主文件还大，只算主文件会把占用报小一半。
 function rootsUsage(roots, budget) {
   const outs = roots.map(() => ({ bytes: 0, files: 0, dirs: 0, links: 0, partial: false }));
@@ -1053,8 +1071,8 @@ function dirTaken(conf, self) {
 
 // 配置里的根是否真的存在（missing 判定）；重组脚本误删后对照备份补回
 function confAvailable(c) {
-  // zcode / traedb / opencode / hermes 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
-  if (c.kind === 'zcode' || c.kind === 'traedb' || c.kind === 'opencode' || c.kind === 'hermes') return !!(c.sessions && isFile(c.sessions));
+  // zcode / traedb / opencode / kilo / hermes / devin 的根是**数据库文件**而不是目录（sessions 存的是 db 路径）
+  if (c.kind === 'zcode' || c.kind === 'traedb' || c.kind === 'opencode' || c.kind === 'kilo' || c.kind === 'hermes' || c.kind === 'devindb') return !!(c.sessions && isFile(c.sessions));
   return rootsOf(c).some(isDir) || (c.traces && isDir(c.traces));
 }
 
@@ -1063,9 +1081,14 @@ function confAvailable(c) {
 //   minimax  = <base>/v2/sessions
 //   mimocode = <base>（mimocode 应用根，库在它下面）
 //   openclaw = <base>（OpenClaw stateDir，转录在它下面的 agents/<id>/sessions/）
+//   comate   = <base>（百度 Comate 的 store 根，chat_session_* 平铺在它下面）
+//      ⚠️ 漏了 comate 的实测病征：**每轮扫描 0 条 ↔ 3 条来回闪**。它的 sessions 是
+//      ~/.comate-engine/store，取 dirname 爬到 ~/.comate-engine —— 那底下 browser/ log/ machine/ 里
+//      有 *.jsonl，被 claude 的兜底判据 hasClaudeJsonl(base) 接走 → kind 被改写成 claude 并 purgeAgent
+//      → 下一轮 candidateBases 又把它找回来注册成 comate → 无限翻转（条目一会儿有一会儿没）。
 // 重新嗅探时若对它们取 path.dirname 会爬到**上层**，从而认成隔壁 agent（mimocode 的真实事故）
 // 或退化成 atomcode。按 name 判断，不按 kind —— kind 正是可能被改坏的那个字段。
-const ROOT_SESSIONS_AGENTS = new Set(['copilot', 'minimax', 'mimocode', 'openclaw']);
+const ROOT_SESSIONS_AGENTS = new Set(['copilot', 'minimax', 'mimocode', 'openclaw', 'comate']);
 
 // 只用**本 agent 自己的**候选路径重新推导配置（candidateBases + sniffBase）。
 // 用途：配置里的 sessions 被别的 agent 抢走 / 被改错时，回到本源把它找回来。
@@ -1404,10 +1427,16 @@ function scanBranch(conf) {
     case 'copilot': return { kind: 'copilot', list: conf.sessions };
     case 'zcode': return { kind: 'zcode', list: conf.sessions }; // list = db.sqlite 文件路径（不是目录）
     case 'opencode': return { kind: 'opencode', list: conf.sessions }; // list = opencode.db 文件路径（不是目录）
+    case 'kilo': return { kind: 'kilo', list: conf.sessions }; // list = kilo.db 文件路径（不是目录）
     case 'hermes': return { kind: 'hermes', list: conf.sessions }; // list = state.db 文件路径（不是目录）
+    case 'devindb': return { kind: 'devindb', list: conf.sessions }; // list = sessions.db 文件路径（不是目录）
     case 'traedb': return { kind: 'traedb', list: conf.sessions }; // list = database.db 文件路径（不是目录）
     // list 只用来判「有没有根可扫」；真正的遍历在 scanOneAgent 里按 rootsOf(conf) 逐个走
     case 'kimi': return { kind: 'kimi', list: rootsOf(conf)[0] || null };
+    // comate（百度 Comate）：list = ~/.comate-engine/store 根，解析器内部枚举平铺的 chat_session_* 文件
+    case 'comate': return { kind: 'comate', list: conf.sessions };
+    // cline（Cline CLI）：list = <data>/sessions 根，解析器内部枚举 <会话 id>/<会话 id>.messages.json
+    case 'cline': return { kind: 'cline', list: conf.sessions };
     // tracecode / tracework：sessions 存的是 logs 目录（不是 sessions 子目录），
     // 解析器内部枚举 <timestamp>/window1/renderer.log
     case 'tracecode': return { kind: 'tracecode', list: conf.sessions };
@@ -1471,8 +1500,14 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'zcode') scanZcode(agent, b.list);
     // OpenCode：会话全在一个明文 SQLite 库里（不需要解密），按 db+wal 签名整库只读重读
     else if (b.kind === 'opencode') scanOpencode(agent, b.list);
+    // KiloCode（Kilo CLI）：opencode 的 fork，库同构（kilo.db + -wal、同样的 message.data.tokens 口径），
+    // 复用 opencode 的扫描核心（parsers/kilo.mjs 薄壳）
+    else if (b.kind === 'kilo') scanKilo(agent, b.list);
     // hermes（Hermes Agent）：会话全在 state.db（明文 SQLite），逐次用量在旁路 agent.log（见 parsers/hermes.mjs）
     else if (b.kind === 'hermes') scanHermes(agent, b.list);
+    // devin（Devin CLI）：会话全在 sessions.db（明文 SQLite + WAL），消息是 node_id/parent_node_id
+    // 连成的森林 —— 只沿 main_chain_id 回溯主线，逐次 token/工具明细都在库里（见 parsers/devindb.mjs）
+    else if (b.kind === 'devindb') scanDevinDb(agent, b.list);
     // minimax（Mavis 本地运行时）：v2/sessions/YYYY/MM/DD/<session-id>/messages.jsonl，逐行 off 增量
     // 续读；usage/model/stopReason 都在消息行内、不必依赖旁路日志（见 parsers/minimax.mjs）。
     else if (b.kind === 'minimax') scanMavis(agent, b.list);
@@ -1483,6 +1518,12 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'traedb') scanTraeAgent(agent, conf, onlyFile);
     // kimi 可能有多个根（CLI 的 ~/.kimi-code + 桌面版的 runtime/kimi-code/home），逐个扫
     else if (b.kind === 'kimi') for (const root of rootsOf(conf)) scanKimi(agent, root);
+    // comate（百度 Comate）：chat_session_<uuid> 整份 JSON 原地重写，整份重解析 + 签名跳过（见 parsers/comate.mjs）
+    else if (b.kind === 'comate') scanComate(agent, b.list);
+    // cline（Cline CLI）：<data>/sessions/<会话 id>/<会话 id>.messages.json 是**整份 JSON、每次落盘整体重写**，
+    // 按 {mtime,size} 签名整份重解析（不进 OFF_KINDS）；逐次用量在每条 assistant 的 metrics 里，
+    // 且 inputTokens **含**缓存（与 openclaw 相反，见 parsers/cline.mjs 头）
+    else if (b.kind === 'cline') scanCline(agent, b.list, onlyFile);
     // tracecode / tracework：sessions 是 logs 根目录，解析器内部枚举 <timestamp>/window1/renderer.log
     else if (b.kind === 'tracecode') scanTraecode(agent, b.list, onlyFile);
     else if (b.kind === 'tracework') scanTraework(agent, b.list, onlyFile);
@@ -1663,6 +1704,10 @@ function entryContent(id, full) {
     if (src.kind === 'buddyjsonl') return buddyEntryContent(src, full);
     if (src.kind === 'codex') return codexEntryContent(src, full);
     if (src.kind === 'kimi') return kimiEntryContent(src, full);
+    // comate（百度 Comate）：重读会话文件按 src.turn 切，扫描与详情同一份解析（见 parsers/comate.mjs）
+    if (src.kind === 'comate') return comateEntryContent(src, full);
+    // cline：整份 JSON 重读一遍、按 src.turn 切那一轮（开轮判据与扫描侧同一个函数，见 parsers/cline.mjs）
+    if (src.kind === 'cline') return clineEntryContent(src, full);
     if (src.kind === 'gemini') {
       // 扫描时已把整轮（用户文本 / 回复正文 / 工具 / 逐次调用）解析进内存：直接读，不重解析文件。
       // 扫描与详情共用同一份数据，天然不存在「快照与详情对不上」的口径问题。
@@ -1694,8 +1739,10 @@ function entryContent(id, full) {
       if (!t) return null;
       // 详情里必须说清「为什么这张卡片上全是 0」，否则用户只会看到一屏的 0、合理地去怀疑解析器坏了。
       // 这不是解析缺口 —— 转录文件里真的只有 role + text（见 CURSOR_NO_USAGE_NOTE）。
-      // 模型名拿到与否决定说哪一段：拿到了就说清「模型名从哪来」，没拿到就解释为什么连模型名都没有。
-      const note = (t.models && t.models.length) ? CURSOR_MODEL_NOTE : CURSOR_NO_USAGE_NOTE;
+      // 说哪一段按「手上到底有什么」分三档：采到用量 → 讲钩子那套口径；只有模型名 → 讲模型名从哪来；
+      // 都没有 → 解释为什么连模型名都没有（并顺带指出那个注入 hook 的按钮）。
+      const note = t.usage ? CURSOR_HOOK_NOTE
+        : ((t.models && t.models.length) ? CURSOR_MODEL_NOTE : CURSOR_NO_USAGE_NOTE);
       return { user: t.user, assistant: t.assistant, tools: [], calls: [], callsNote: note, v: 'r' + (st.data.rev || 0) };
     }
     if (src.kind === 'copilot') {
@@ -1779,8 +1826,12 @@ function entryContent(id, full) {
     }
     // opencode：同 zcode —— 扫描时已把整轮（用户输入 / 正文 / 工具 / 逐次调用 / 事件流）解析进内存，直接读
     if (src.kind === 'opencode') return opencodeEntryContent(src, full);
+    // kilo：与 opencode 同一条路（复用同一份核心，只按 kilo 的 id 前缀 / 详情版本号取内存 turns）
+    if (src.kind === 'kilo') return kiloEntryContent(src, full);
     // hermes：同 opencode（DB 主源 + agent.log 逐次行都在扫描时并进了内存 turns）
     if (src.kind === 'hermes') return hermesEntryContent(src, full);
+    // devindb：同 opencode/hermes（整轮解析都在扫描时做完，直接读内存 turns）
+    if (src.kind === 'devindb') return devinDbEntryContent(src, full);
     if (src.kind === 'codearts') {
       // 扫描时已把每轮的用户文本与逐次调用存进 files 数据，直接读内存
       const t = files.get(src.file)?.data?.turns?.[src.turn];
@@ -1860,7 +1911,11 @@ function reproRaw(src, e) {
     return out;
   }
   if (!REPRO_JSONL_KINDS.has(src.kind)) {
-    out.note = '该 agent（' + src.kind + '）的源不是单文件 JSONL 文本日志（数据库 / 多帧压缩 / 内存转录 / 多文件），' +
+    out.note = src.kind === 'cline'
+      ? 'Cline 的源是**一份整份 JSON**（每次落盘整体重写），不是「一个轮一行」——按行切不出轮边界；' +
+        '复现请给 file 字段那整个 messages.json，本轮解析结果见 parsed.json。' +
+        '⚠️ 那份文件里是完整对话正文 + system_prompt，对外贴之前先自己过一眼。'
+      : '该 agent（' + src.kind + '）的源不是单文件 JSONL 文本日志（数据库 / 多帧压缩 / 内存转录 / 多文件），' +
       '无法切出「该轮原始片段」；完整解析结果见 parsed.json（file 字段给出原始路径）。';
     return out;
   }
@@ -2478,7 +2533,7 @@ function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
   // ctxTbl 不走解析器、只问已落盘的 srcs.kind：CTX_WINDOW_KINDS 里那几家的窗口容量日志里根本没有，
   // 是分母只能查表（可在侧栏「上下文窗口」改）的 —— 占用率线据此标出「这个百分比是查表算的」，
   // 免得表里填错时曲线读起来像个硬事实。自带窗口的 agent 为 undefined，同样零增量。
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
+  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, rdur: e.rdur, rdurMsg: e.rdurMsg, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
   return { ok: true, ...agg };
 }
 
@@ -2494,12 +2549,12 @@ function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
 // 跨 agent 不保证唯一，只按 session 归并会把不同 agent 的同名会话错误合并。
 // 注意 sessionAgg（/api/session?key=）仍是「只按 session 匹配」的老口径 —— 本次**不动它**，
 // 免得改坏页面上已有的会话时间线弹层。
-// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb / opencode / hermes。
+// 「这个来源的解析器会产出逐事件轨迹（events[]）」的能力名单 —— 目前有 dsh / zcode / traedb / opencode / kilo / hermes / devindb。
 // ⚠️ 名单里是 **kind**（条目 srcs 里存的来源 kind），不是 agent 名：两者不总是一回事
 //    （trae 系列 agent 名是 trae/traework，DB 解析 kind 是 traedb；dsh/zcode/opencode 恰好同名）。
 // 页面靠 /api/sessions 的 hasTimeline 决定要不要挂「没有逐事件时间」的告警；把名单收在这里，
 // 是为了让「接一个新 agent」这件事只需要改**一行**，而不是去满仓库找散落的 agent === 'dsh'。
-const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode', 'hermes']);
+const EVENT_AGENTS = new Set(['dsh', 'zcode', 'traedb', 'opencode', 'kilo', 'hermes', 'devindb']);
 
 function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to, work);
@@ -2562,21 +2617,34 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
 // 而空的原因是「源头没这个信息」，不是「这个 agent 从不出错」（把 0 印成结论就是造假日绿，
 // 与 qoder 那边「拿不到 token 就不印 0」同一条约定）。
 // 各家信号出处：dsh:290 / zcode:265 / traedb:247 / opencode:127 / hermes:199 / gemini:172 /
-//   atomcode:279 / claude:219(详情回填) / kimi:243 / buddy:253 / doubao:399 / minimax:482 /
-//   openclaw:468(详情回填 toolResult.isError) / copilot:187 / trace 系由 span 现算（本文件 entryContent 的 trace 支路）。
-// ⚠️ signal 档 = 「有失败信号」，不等于「看得见所有不出错的调用」：**超时不在里面**。本机实测
-//   138 份 claude 转录里 30 条 `toolUseResult.timedOutAfterMs`，其 `tool_result.is_error` **一律明确写着 false**
-//   （不是缺键）⇒ `!!error` 判据把它们读成"核对过、没问题"。要分列超时/软失败是候选池 I13
-//   （`tf` 扩成三分类 = `SHARD_V` 再 +1）。另外 41 条第三态（`returnCodeInterpretation` 的
-//   No matches found / Files differ）实测 `is_error` 也全是 false ⇒ **v1 没有把"rg 没搜到"算成失败**。
+//   devindb:334 / atomcode:279 / claude:219(详情回填) / kimi:243 / buddy:253 / doubao:399 / minimax:482 /
+//   openclaw:468(详情回填 toolResult.isError) / copilot:187 / kilo**同 opencode**（复用 opencode.mjs 的
+//   addTool，工具 state.status 的 error 判定即 opencode:127 那一处） / trace 系由 span 现算（本文件 entryContent 的 trace 支路）。
+//   cline 的失败信号不在整块 isError 上，而是 tool_result.content[] **逐项**的 success===false / error
+//   （一次批量调用可以只错一项），见 parsers/cline.mjs 的 toolResultText。
+// ⚠️ signal 档 = 「有 `tools[].error` 信号」，但**超时与软失败不在这一位里**（它们各自是另外的位，
+//   见下面 TOOL_TIMEOUT_SIGNAL_KINDS）。本机实测 141 份 claude 转录里 30 条 `toolUseResult.timedOutAfterMs`，
+//   其 `tool_result.is_error` **一律明确写着 false**（不是缺键）⇒ 只看 `error` 会把它读成"核对过、没问题"。
+//   I13 已把这一层补上：`tf` 扩成 `{名:{e,t,s}}` 三分类（`SHARD_V` 2→3），claude 那一档现在**含超时**。
+//   另有 41 条第三态（`returnCodeInterpretation` 的 No matches found / Files differ）与 16 条
+//   `staleRecovered` 实测 `is_error` 也全是 false ⇒ 它们进 `s` 单独一列，**不并进失败率**
+//   （把"rg 没搜到"算成失败就是把最常见的正常结果读成故障）。
 // noFlag 那几家是查过代码才归进来的：codex 的 error 建好后从不赋值（codex.mjs:172）、
 //   tracecode/tracework 源里明写「工具返回不落地」（tracecode.mjs:335）、generic 的 rules 没有 result 规则。
 const TOOL_FAIL_TIERS = {
-  signal: new Set(['claude', 'jsonl', 'dsh', 'zcode', 'traedb', 'opencode', 'hermes', 'gemini',
-    'kimi', 'buddyjsonl', 'doubao', 'minimax', 'copilot', 'trace', 'atomcode', 'openclaw']),
+  signal: new Set(['claude', 'jsonl', 'dsh', 'zcode', 'traedb', 'opencode', 'kilo', 'hermes', 'devindb', 'gemini',
+    'kimi', 'buddyjsonl', 'doubao', 'minimax', 'copilot', 'trace', 'atomcode', 'openclaw', 'cline']),
   noDetail: new Set(['cursor', 'codearts']),
   noFlag: new Set(['codex', 'tracecode', 'tracework', 'generic-jsonl']),
 };
+// I13：哪些 kind 的详情**额外**带得出超时 / 软失败的结构化标志（转录里的 `toolUseResult`）。
+// 与 TOOL_FAIL_TIERS 同一类东西 —— 一份**能力声明**，接新 agent 改这里一行。
+// v1 只有 claude 系：claude 与 qoder-cn 共用 claude 解析器、共用这个 kind，两家转录实测都带
+//   `timedOutAfterMs` / `returnCodeInterpretation` / `staleRecovered`（claude 30 / 41 / 16，qoder-cn 80 / 72 / 29）。
+// ⚠️ 别家不在这个集合里 = 「源里根本没有这一层」，不是「一次没超时」⇒ 聚合侧把它们的 t/s 置 null，
+//   页面对这一档**不印 0**（与 noFlag / qoder「拿不到 token 就不印 0」同一条约定）。
+// ⚠️ 别把 `jsonl` 加进来：那是 atomcode 的解析器 kind（见 search.mjs 的 parserKindOf），不是 claude。
+const TOOL_TIMEOUT_SIGNAL_KINDS = new Set(['claude']);
 // 没点名的 kind 一律 'unknown'：宁可说「口径里没登记过这个来源」，也不替它默认「有信号」。
 function toolFailTier(kind) {
   if (TOOL_FAIL_TIERS.signal.has(kind)) return 'signal';
@@ -2592,8 +2660,15 @@ const TOOL_FAIL_MIN_TOTAL = 10;
 function analyzeAgg(agentFilter, projectFilter, range, from, to, topN, work) {
   const { list } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const durs = list.map(e => e.dur || 0).filter(d => d > 0).sort((a, b) => a - b);
+  // I17 非 LLM 时间分解：dur 是墙钟（首条→末条），会混进用户离开/隔夜的 idle gap（本机实测
+  // 虚高 2.5 倍）。有 rdur（产品自报 turn_duration.durationMs）的条目才是「真实工作时间」。
+  // 目前只有 claude 有 rdur，别家回落墙钟 —— 页面按 aCount（有多少轮是真值）如实说明覆盖度，
+  // 不把「没这句话」读成「实际时长 = 墙钟」（那正是 I17 要修的错误）。
+  const adurs = list.map(e => e.rdur > 0 ? e.rdur : 0).filter(d => d > 0).sort((a, b) => a - b);
+  const adurCount = list.filter(e => e.rdur > 0).length;   // 本轮筛选里拿到真值的轮数
   const pct = p => durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * p))] : 0;
-  const row = e => ({ id: e.id, time: e.time, dur: e.dur, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total, tcache: e.tcache, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer });
+  const apct = p => adurs.length ? adurs[Math.min(adurs.length - 1, Math.floor(adurs.length * p))] : 0;
+  const row = e => ({ id: e.id, time: e.time, dur: e.dur, rdur: e.rdur > 0 ? e.rdur : undefined, agent: e.agent, project: e.project, preview: e.preview, status: e.status, models: e.models, total: e.total, tcache: e.tcache, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer });
   const slowest = [...list].sort((a, b) => (b.dur || 0) - (a.dur || 0)).slice(0, topN).map(row);
   const byTools = [...list].sort((a, b) => (b.tools || 0) - (a.tools || 0) || (b.dur || 0) - (a.dur || 0)).slice(0, topN)
     .map(e => ({ ...row(e), tools: e.tools || 0 }));
@@ -2608,40 +2683,72 @@ function analyzeAgg(agentFilter, projectFilter, range, from, to, topN, work) {
   // Map 累加、不再读盘 —— 详情侧读一次 claude 转录实测 41ms/条，为画像单开一遍就是分钟级。
   // 分母走条目自带的 `toolNames`，但**只累加分子那一批同集合的轮**：没被索引到的轮连分母一起不计，
   // 否则率会被「根本没看过的轮」稀释成假的低值。
-  const tfRows = new Map();    // agent\0name -> {agent, name, fail, total}
-  const tfCov = new Map();     // agent\0kind -> {agent, kind, tier, turns, known, failTurns}
+  const tfRows = new Map();    // agent\0name -> {agent, name, fail, err, timeout, soft, total, hasTs}
+  const tfCov = new Map();     // agent\0kind -> {agent, kind, tier, tsSig, turns, known, failTurns, softTurns}
   const tfRow = (agent, name) => {
     const k = agent + '\u0000' + name;
     let r = tfRows.get(k);
-    if (!r) { r = { agent, name, fail: 0, total: 0 }; tfRows.set(k, r); }
+    if (!r) { r = { agent, name, fail: 0, err: 0, timeout: 0, soft: 0, total: 0, hasTs: 0 }; tfRows.set(k, r); }
     return r;
   };
   for (const e of list) {
     if (!(e.tools > 0)) continue;              // 没有工具调用的轮：对这个画像既不分子也不分母
     const kind = srcs.get(e.id)?.kind || '';
+    const tsSig = TOOL_TIMEOUT_SIGNAL_KINDS.has(kind) ? 1 : 0;   // I13：这个来源带不带超时/软失败信号
     const ck = e.agent + '\u0000' + kind;
     let c = tfCov.get(ck);
-    if (!c) { c = { agent: e.agent, kind, tier: toolFailTier(kind), turns: 0, known: 0, failTurns: 0 }; tfCov.set(ck, c); }
+    if (!c) { c = { agent: e.agent, kind, tier: toolFailTier(kind), tsSig, turns: 0, known: 0, failTurns: 0, softTurns: 0 }; tfCov.set(ck, c); }
     c.turns++;
     const tf = toolFailsOf(e.id);
     if (tf === undefined) continue;            // 未索引 / 详情读不出 = **未知**，绝不能当 0
     c.known++;
-    for (const [nm, n] of Object.entries(e.toolNames || {})) tfRow(e.agent, nm).total += n || 0;
+    for (const [nm, n] of Object.entries(e.toolNames || {})) {
+      const r = tfRow(e.agent, nm);
+      r.total += n || 0;
+      r.hasTs = tsSig;                         // 行级记下「这一行的 t/s 是真值还是没信号」
+    }
     if (tf === 0) continue;
-    c.failTurns++;
-    for (const [nm, n] of Object.entries(tf)) tfRow(e.agent, nm).fail += n || 0;
+    let hard = 0, softOnly = 0;
+    for (const [nm, v] of Object.entries(tf)) {
+      const r = tfRow(e.agent, nm);
+      r.err += v.e || 0; r.timeout += v.t || 0; r.soft += v.s || 0;
+      // fail = 出错 + 超时：I13 的定案是**超时算失败**（它就是失败）。软失败**不进** fail ——
+      // 它是单列的一档（"rg 没搜到"是正常结果），并进失败率就是把正常读成故障。
+      const h = (v.e || 0) + (v.t || 0);
+      r.fail += h;
+      hard += h; softOnly += (v.s || 0);
+    }
+    // 轮级也照同一把尺：只有软失败的那一轮不算「含失败工具的轮」，另计 softTurns，
+    // 否则页面上「含失败工具的轮」会比失败排行多出一批只搜了个空的轮。
+    if (hard > 0) c.failTurns++;
+    else if (softOnly > 0) c.softTurns++;
   }
   // 排序按**绝对失败次数**倒序 —— 「最常失败」问的就是次数；率只作为并列维度与页面第二列。
   // 为什么不用率排：样本 1 次的工具能排到 100%（见 TOOL_FAIL_MIN_TOTAL 上方那句实测）。
   const byToolFails = [...tfRows.values()]
     .filter(r => r.fail > 0)
-    .map(r => ({ ...r, rate: r.total > 0 ? r.fail / r.total : null, lowDenom: r.total < TOOL_FAIL_MIN_TOTAL ? 1 : 0 }))
+    .map(r => ({ ...r, rate: r.total > 0 ? r.fail / r.total : null, lowDenom: r.total < TOOL_FAIL_MIN_TOTAL ? 1 : 0,
+      // I13：这一行没有超时/软失败信号的（别家），把 t/s 置 **null 而不是 0** —— 页面据此不印 0，
+      // 否则「这个 agent 一次没超时」会被读成结论，而真相是「源里没有这一层」。
+      timeout: r.hasTs ? r.timeout : null, soft: r.hasTs ? r.soft : null }))
     .sort((a, b) => (b.fail - a.fail) || ((b.rate || 0) - (a.rate || 0)) || String(a.name).localeCompare(String(b.name)));
+  // I13：三分类的**总数**按全量行算（不是按 topN 截断后的那些行，也不是按 fail>0 过滤后的那些）——
+  // 否则「只有软失败、从没硬失败」的工具会被漏掉，而那正是最容易被读成"没问题"的一批。
+  const tfTotals = [...tfRows.values()].reduce((o, r) => {
+    o.err += r.err || 0;
+    o.timeout += r.hasTs ? (r.timeout || 0) : 0;   // 没信号的来源不计数（也不印 0）
+    o.soft += r.hasTs ? (r.soft || 0) : 0;
+    return o;
+  }, { err: 0, timeout: 0, soft: 0 });
   return {
     ok: true,
     count: list.length,
     p50: pct(0.5), p95: pct(0.95),
     maxDur: durs.length ? durs[durs.length - 1] : 0,
+    // I17：实际耗时分位数（有 rdur 的轮）。aCount = 本轮筛选里拿到产品自报真值的轮数
+    //（页面据此说明「实际」覆盖到哪些轮，别家回落墙钟不冒充真值）。
+    aP50: adurs.length ? apct(0.5) : 0, aP95: adurs.length ? apct(0.95) : 0,
+    aMax: adurs.length ? adurs[adurs.length - 1] : 0, aCount: adurCount,
     slowest,
     byTools,
     byCacheRate,
@@ -2651,7 +2758,10 @@ function analyzeAgg(agentFilter, projectFilter, range, from, to, topN, work) {
       rows: byToolFails.slice(0, topN),
       truncated: byToolFails.length > topN ? 1 : 0,
       totalKinds: byToolFails.length,
+      // I13 三分类总数（error / timeout / soft），全量行口径，见上面 tfTotals
+      totals: tfTotals,
       // 每个 agent×kind 一档：turns = 本轮筛选里带工具的轮数，known = 其中索引到的，failTurns = 有失败的
+      // （tsSig = 这一档带不带超时/软失败信号；softTurns = 只出现过软失败的轮，不进 failTurns）
       // 顺序按样本量倒排（页面图例直接跟着这个顺序渲染，不再排一次）
       agents: [...tfCov.values()].sort((a, b) => (b.turns - a.turns) || a.agent.localeCompare(b.agent)).map(c => ({ ...c,
         turnRate: c.known > 0 ? c.failTurns / c.known : null,
@@ -2961,6 +3071,103 @@ function finishFromResult(j) {
   endTraeCapture('error', code, captureErrText(code, typeof j.message === 'string' ? j.message : ''));
 }
 
+// ---------------- Cursor token 采集 hook 的注入 / 卸载（页面 cursor 行「注入」按钮的服务端） ----------------
+// 为什么需要它：cursor 的逐轮 token **只**出现在它的 stop 钩子载荷里 —— 转录文件只有 role + text，
+// state.vscdb 的 usageData 是空对象、tokenCount 恒为 0（见 parsers/cursor.mjs 的两段注释）。
+// 所以这里做的事很窄：往 ~/.cursor/hooks.json 的 hooks.stop 里加/删一条指向 hooks/cursor-usage-hook.mjs 的命令；
+// 脚本在每轮结束时把用量追加到 ~/.agent-acta/cursor-usage.jsonl，解析器再读那份日志配对到轮上。
+//
+// 三条硬约束：
+//   1) **绝不覆盖用户的 hooks.json**：只动 hooks.stop 里我们自己那一条，别的键/别的钩子原样保留。
+//      文件存在但解析不出 JSON 时报错退出，绝不「重置成默认」—— 那等于静默删掉用户自己的钩子。
+//   2) **认自己那条靠脚本文件名**（cursor-usage-hook.mjs），不靠绝对路径：安装目录搬过、路径写法
+//      正/反斜杠不同、用户手工改过命令，都还认得出来，卸载不会漏也不会误删别人的。
+//   3) **命令里的解释器写 process.execPath**（正跑着本服务的那个 node 的绝对路径），不写 `node`：
+//      Cursor 子进程的 PATH 未必有 node（服务可能是被 IDE/快捷方式用绝对路径拉起来的）。
+const CURSOR_HOOK_SCRIPT = path.join(ROOT, 'hooks', 'cursor-usage-hook.mjs');
+const CURSOR_HOOK_NAME = 'cursor-usage-hook.mjs';
+const CURSOR_HOOK_TIMEOUT = 10;   // 秒。脚本自己的 stdin 等待窗口是 5s，留一倍余量
+export const CURSOR_USAGE_LOG = path.join(DATA_DIR, 'cursor-usage.jsonl');   // 解析器也要读，故导出
+
+// user 级 hooks 固定在这里（项目级的 <repo>/.cursor/hooks.json 是另一份，我们不碰）
+function cursorHooksFile() { return path.join(HOME, '.cursor', 'hooks.json'); }
+function isCursorHookEntry(h) {
+  return !!h && typeof h.command === 'string' && h.command.includes(CURSOR_HOOK_NAME);
+}
+// 读出来就地补好 hooks 容器。返回 {ok, j, existed} 或 {ok:false, error}
+function readCursorHooks() {
+  const fp = cursorHooksFile();
+  let txt;
+  try { txt = fs.readFileSync(fp, 'utf8'); }
+  catch (e) {
+    if (e.code === 'ENOENT') return { ok: true, j: { version: 1, hooks: {} }, existed: false };
+    return { ok: false, error: '读不到 ' + fp + '：' + e.message };
+  }
+  let j;
+  try { j = JSON.parse(txt.replace(/^\uFEFF/, '')); }
+  catch { return { ok: false, error: fp + ' 不是合法 JSON，未做任何改动（请先手工修好，免得覆盖你自己的钩子）' }; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, error: fp + ' 的内容不是对象，未做任何改动' };
+  if (!j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) j.hooks = {};
+  return { ok: true, j, existed: true };
+}
+function writeCursorHooks(j) {
+  const fp = cursorHooksFile();
+  try {
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    // 2 空格缩进 + 结尾换行：Cursor 自己也是这么写的，两边交替改也看不出 diff 噪声
+    fs.writeFileSync(fp, JSON.stringify(j, null, 2) + '\n', 'utf8');
+    return { ok: true };
+  } catch (e) { return { ok: false, error: '写 ' + fp + ' 失败：' + e.message }; }
+}
+function cursorHookStatus() {
+  const script = fs.existsSync(CURSOR_HOOK_SCRIPT);
+  const r = readCursorHooks();
+  const base = { script, file: cursorHooksFile(), log: CURSOR_USAGE_LOG };
+  if (!r.ok) return { ...base, injected: false, error: r.error };
+  const stop = Array.isArray(r.j.hooks.stop) ? r.j.hooks.stop : [];
+  const entry = stop.find(isCursorHookEntry);
+  return { ...base, injected: !!entry, command: entry ? entry.command : '' };
+}
+// 命令里的两个参数一律加引号：路径可能带空格，而且 Cursor 是按 shell 命令跑的（官方示例带参数，
+// 说明不是直接 exec），引号由 shell 剥掉。
+function cursorHookCommand() {
+  return '"' + process.execPath + '" "' + CURSOR_HOOK_SCRIPT + '"';
+}
+function installCursorHook() {
+  if (!fs.existsSync(CURSOR_HOOK_SCRIPT)) return { ok: false, error: '这份安装里没有 hooks/' + CURSOR_HOOK_NAME + '，无法注入' };
+  const r = readCursorHooks();
+  if (!r.ok) return { ok: false, error: r.error };
+  const j = r.j;
+  if (!Number.isFinite(Number(j.version))) j.version = 1;
+  if (!Array.isArray(j.hooks.stop)) j.hooks.stop = [];
+  if (j.hooks.stop.some(isCursorHookEntry)) {
+    // 已经在里面了：把命令刷成当前这份安装的路径（安装目录搬过、node 换过都能自愈），其余不动
+    const cmd = cursorHookCommand();
+    const i = j.hooks.stop.findIndex(isCursorHookEntry);
+    if (j.hooks.stop[i].command === cmd) return { ok: true, injected: true, already: true, ...cursorHookStatus() };
+    j.hooks.stop[i] = { ...j.hooks.stop[i], command: cmd };
+    const w = writeCursorHooks(j);
+    return w.ok ? { ok: true, injected: true, updated: true, ...cursorHookStatus() } : w;
+  }
+  j.hooks.stop.push({ command: cursorHookCommand(), timeout: CURSOR_HOOK_TIMEOUT });
+  const w = writeCursorHooks(j);
+  return w.ok ? { ok: true, injected: true, ...cursorHookStatus() } : w;
+}
+function uninstallCursorHook() {
+  const r = readCursorHooks();
+  if (!r.ok) return { ok: false, error: r.error };
+  const j = r.j;
+  const stop = Array.isArray(j.hooks.stop) ? j.hooks.stop : [];
+  const keep = stop.filter(h => !isCursorHookEntry(h));
+  const removed = stop.length - keep.length;
+  if (!removed) return { ok: true, injected: false, removed: 0, ...cursorHookStatus() };
+  // 数组空了就把 stop 这个键删掉（留着空数组是纯噪声）；已采集的 cursor-usage.jsonl **不删** ——
+  // 那些是真实采到的用量，卸载只是停止继续采，解析器照旧认它。
+  if (keep.length) j.hooks.stop = keep; else delete j.hooks.stop;
+  const w = writeCursorHooks(j);
+  return w.ok ? { ok: true, injected: false, removed, ...cursorHookStatus() } : w;
+}
+
 // 落盘索引 → 断开 SSE → 删 pid 文件 → 退出。SSE 是长连接，只 server.close() 进程退不掉。
 let shuttingDown = false;
 function shutdown(why) {
@@ -3244,6 +3451,27 @@ const server = http.createServer((req, res) => {
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     if (traeCapture.phase === 'running') { res.statusCode = 400; res.end(JSON.stringify({ ok: false, error: '抓取正在进行中，等它结束再清除' })); return; }
     res.end(JSON.stringify({ ok: true, cleared: clearTraeKeys() }));
+    return;
+  }
+  // Cursor 逐轮 token 采集 hook（页面 cursor 行的图标按钮）：GET 查状态、POST 注入/卸载。
+  // 只改 ~/.cursor/hooks.json 里我们自己那一条 stop 钩子，用户其它的钩子一个字节都不动（见 installCursorHook）。
+  if (u.pathname === '/api/cursor-hook') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, ...cursorHookStatus() })); return; }
+    if (req.method === 'POST') {
+      if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
+      readBody(req, body => {
+        let out;
+        try {
+          const j = JSON.parse(body || '{}');
+          out = j.action === 'uninstall' ? uninstallCursorHook() : installCursorHook();
+        } catch (e) { out = { ok: false, error: e.message }; }
+        res.statusCode = out.ok ? 200 : 400;
+        res.end(JSON.stringify(out));
+      });
+      return;
+    }
+    res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
   }
   if (u.pathname === '/api/settings') {

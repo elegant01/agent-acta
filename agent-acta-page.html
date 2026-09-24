@@ -47,6 +47,7 @@
       :side-agents="sideAgents" :agents="agents" :agents-meta="agentsMeta"
       :is-disabled="isDisabled" :is-icon-only="isIconOnly" :is-missing="isMissing" :path-tip="pathTip"
       :trae-busy="traeBusy" :is-trae-key-agent="isTraeKeyAgent" @trae-command="traeCommandUI"
+      :cursor-hook-busy="cursorHookBusy" :is-cursor-hook-agent="isCursorHookAgent" :cursor-hook-state="cursorHookState" @cursor-hook="toggleCursorHook"
       :toggle-loading="toggleLoading" @toggle-agent="toggleAgentUI" @remove-agent="removeAgentUI"
       :no-llm="showNoLLM" @update:no-llm="showNoLLM = $event"></aa-sidebar>
 
@@ -355,6 +356,46 @@ const app = createApp({
     function isTraeKeyAgent(name) {
       const m = agentsMeta.value[name];
       return !!m && m.kind === 'traedb' && m.captureSupported === true;
+    }
+    // Cursor token 采集 hook 按钮：kind cursor 才显示。注入状态（hook.injected）由 /api/agents 带回，
+    // 所以和 trae 一样是「服务端一份真相、页面只读」——不在前端记状态，刷新/多标签页都不会说谎。
+    function isCursorHookAgent(name) {
+      const m = agentsMeta.value[name];
+      return !!m && m.kind === 'cursor';
+    }
+    const cursorHookBusy = ref('');   // 正在注入/卸载的 cursor 名（防连点 + 显示 busy 态）
+    function cursorHookState(name) {
+      const m = agentsMeta.value[name];
+      return (m && m.hook) || {};
+    }
+    // 注入 / 卸载走同一个接口（POST /api/cursor-hook，action 区分）。成功后重拉 agents 拿新的 injected。
+    async function toggleCursorHook(name) {
+      if (cursorHookBusy.value) return;
+      const injected = !!cursorHookState(name).injected;
+      const msg = injected
+        ? '卸载 token 采集 hook？会从 ~/.cursor/hooks.json 里删掉 AgentActa 那一条命令（你别的钩子不动）。'
+          + '已经采到的用量日志会保留，历史轮次的 token 照常显示。'
+        : '给 Cursor 注入 token 采集 hook？会在 ~/.cursor/hooks.json 的 stop 钩子里加一条 AgentActa 的命令'
+          + '（你原有的钩子一个都不动）。Cursor 每轮结束时调用它，把这一轮的 token 用量记到本地 ——'
+          + ' Cursor 的转录文件本身不含用量，这是本地拿到逐轮 token 的唯一途径。';
+      try {
+        await ElMessageBox.confirm(msg, injected ? '卸载 token 采集 hook' : '注入 token 采集 hook',
+          { type: injected ? 'warning' : 'info', confirmButtonText: injected ? '卸载' : '注入', cancelButtonText: '取消' });
+      } catch { return; }   // 用户取消：ElMessageBox 用 reject 表示取消，不是错误
+      cursorHookBusy.value = name;
+      try {
+        const j = await getJSON('/api/cursor-hook', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: injected ? 'uninstall' : 'install' }),
+        });
+        if (!j.ok) throw new Error(j.error || '操作失败');
+        ElMessage.success(injected ? '已卸载 token 采集 hook' : '已注入：去 Cursor 里发一条消息就能采到用量');
+        await loadAgents();
+      } catch (e) {
+        ElMessage.error(e.message || '操作失败');
+      } finally {
+        cursorHookBusy.value = '';
+      }
     }
 
     // ----- 添加 agent（R25 批 1 起是 page/dialog-add-agent.js 组件）-----
@@ -1856,6 +1897,9 @@ const app = createApp({
       // _ctx.isTraeKeyAgent 是 undefined，v-if 一调用就抛 TypeError，整个 app.mount 失败 —— 表现是**整页白屏**，
       // 而且是渲染期崩的，顶栏的版本错配提示也不会出现，别往缓存/旧进程上查。
       isTraeKeyAgent, traeBusy, traeCommandUI, startTraeCapture, clearTraeKey,
+      // Cursor token 采集 hook 按钮（同上：模板里 v-if / :class / @click 直接用了这几个名字，
+      // 漏在这儿同样会整页白屏）
+      isCursorHookAgent, cursorHookBusy, cursorHookState, toggleCursorHook,
       // R10 多选筛选：fAgents / pickAgentsMulti 是活的（661/663 行的 v-model 与 @change），
       // fProjects / pickProjectsMulti 目前只在注释掉的那段里（项目筛选 2026-09-17 起停用），一起导出是为了恢复时不用再想这件事。
       // 漏了不白屏，但多选一直不工作，统计弹窗里的 fAgents.length 还会抛同样的 TypeError。

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 import { hasMavisSession } from './minimax.mjs';
 import { OPENCLAW_STATE_DIRNAMES, openclawTranscripts } from './openclaw.mjs';
+import { clineTranscripts } from './cline.mjs';
 
 // 各平台候选根目录：win / mac / linux / harmonyos(ohos 走 POSIX 分支)
 // 名字别名：codeart 的真实目录是 codearts-agent（华为 CodeArts IDE）
@@ -28,6 +29,7 @@ const NAME_ALIASES = {
   qoder: ['qoder-cn'],
   minimax: ['minimax', 'Mavis'],
   mimocode: ['mimocode'],
+  kilo: ['kilo', 'kilocode'],
 };
 // 「只给诊断看、**不参与自动发现**」的候选路径。
 //
@@ -153,6 +155,11 @@ function candidateBases(name, c) {
   // hermes 的 home 整体可被 HERMES_HOME 改写（源码 hermes_constants.py 的唯一覆盖入口），
   // 指到哪儿都该被发现；basesFor 铺的 ~/.hermes 与 %LOCALAPPDATA%\hermes 已覆盖默认摆法。
   if (name === 'hermes' && env.HERMES_HOME) out.push(env.HERMES_HOME);
+  // devin（Devin CLI）的数据目录按产品文档就是 XDG 式摆法：`~/.local/share/devin`（mac 与 Linux 同一处，
+  // 库在它下面的 cli/sessions.db）。basesFor 只在 POSIX 分支铺 .local/share，darwin 分支铺的是
+  // Library/Application Support 与 .config —— 这里补一条把 mac 也覆盖上。Windows 不用补：
+  // 真身 %APPDATA%\Devin\cli 已被 basesFor 的 %APPDATA%\devin 命中（大小写不敏感）。
+  if (name === 'devin') out.push(path.join(home, '.local', 'share', 'devin'));
   // minimax（Mavis 本地运行时）的会话**不在** ~/.minimax 顶层 —— 真根是 <home>/.minimax/v2/sessions，
   // 下面按 y/m/d/<session_id> 四层摆；顶层与 v2/ 都只是配置/缓存，没有 messages.jsonl。
   // basesFor 铺的 ~/.minimax + %APPDATA%/%LOCALAPPDATA% 下的同名目录都不够深，自动发现靠
@@ -173,6 +180,22 @@ function candidateBases(name, c) {
     }
     for (const n of OPENCLAW_STATE_DIRNAMES) out.push(path.join(home, n));
   }
+  // cline（Cline CLI 3.x）：会话在 <data>/sessions/<会话 id>/<会话 id>.messages.json，
+  // data 根默认 `~/.cline/data`（basesFor 铺的 `~/.cline` 由 clineTranscripts 自己下探到 data/sessions）。
+  // 二进制里认这三个环境变量（一处改写、其余派生）：CLINE_DATA_DIR 是 data 根，
+  // CLINE_SESSION_DATA_DIR 直接就是 sessions 根，CLINE_DB_DATA_DIR 是旁边的库目录（不是会话根，不铺）。
+  // 指到哪儿就得认到哪儿：用户把会话数据挪出家目录时，只按 `~/.cline` 铺路径会一无所获。
+  if (name === 'cline') {
+    const abs = v => {
+      const s = String(v || '').trim();
+      if (!s) return '';
+      return s.startsWith('~') ? path.join(home, s.replace(/^~[\\/]?/, '')) : s;
+    };
+    const dd = abs(env.CLINE_DATA_DIR);
+    if (dd) { out.push(dd, path.join(dd, 'sessions')); }
+    const sd = abs(env.CLINE_SESSION_DATA_DIR);
+    if (sd) out.push(sd);
+  }
   // mimocode（记忆/检查点类 agent）：真源是 <home>/.local/share/mimocode/mimocode.db。
   // Windows 实测就是 C:\Users\<u>\.local\share\mimocode\mimocode.db（mac/Linux 同源，XDG 式摆法，
   // 没有 Electron 的 %APPDATA% 分支）。memory/ 是库导出的展示层，在 db 下一层。
@@ -181,6 +204,15 @@ function candidateBases(name, c) {
     out.push(path.join(home, '.local', 'share', 'mimocode'));
     out.push(path.join(home, '.local', 'share', 'mimocode', 'memory'));
   }
+  // kilo（KiloCode / Kilo CLI）：真源是 <home>/.local/share/kilo/kilo.db，XDG 摆法，本机 Windows 实测
+  // 也在这里（既不是 %APPDATA%\kilo 也不是 ~/.kilo）。basesFor 只在 POSIX 分支铺 .local/share，
+  // 所以这里单补一条（其余平台重复、Set 去重后无副作用，与 opencode 同款做法）。
+  if (name === 'kilo') out.push(path.join(home, '.local', 'share', 'kilo'));
+  // comate（百度 Comate）：会话真源是 <home>/.comate-engine/store/（本机 Windows 实测），
+  // 不是 ~/.comate（那是 IDE 壳的 skills/hooks/extensions）也不是 %APPDATA%\Comate（Electron 缓存
+  // + state.vscdb 索引指针）。basesFor 铺的三个候选都在 store 的**外面**，自动发现靠这条真路径命中；
+  // 嗅探判据是内容（store 里有 chat_session_* 文件），不会误接。
+  if (name === 'comate') out.push(path.join(home, '.comate-engine', 'store'));
   return [...new Set(out)];
 }
 
@@ -623,6 +655,68 @@ export function hasCopilotSessions(base) {
   return copilotSessionFiles(base).length > 0;
 }
 
+// ---------------- kilo（KiloCode / Kilo CLI：opencode 的 fork） ----------------
+// 真源：<home>/.local/share/kilo/kilo.db（明文 SQLite + WAL，**不需要解密**；页头就是 `SQLite format 3\0`）。
+// XDG 摆法，本机 Windows 实测也在这里（不是 %APPDATA%\kilo，也不是 ~/.kilo）；同目录还有
+// kilo.db-wal / kilo.db-shm、log/、repos/、storage/（storage/session_diff/ 是 opencode 那套文件式 diff）。
+//
+// ⚠️ 判据按**独有表**认，且各处必须排在 opencode 之前：kilo.db 与 opencode.db 是**同源 schema**，
+// opencodeDbVerify 的五个条件（session/message/part/event/event_sequence）在 kilo.db 上**全为真**
+// （本机实测）—— 光按那些表认，kilo 的库会被 opencode 探针接走，结果是 kilo 一条都出不来
+// （与 mimocode 当初被接走、dsh/kimi 被 atomcode 兜底接走同源）。
+// 区分点用 kilo **自己**的扩展表：
+//   kilo 独有：kilo_board / kilo_board_message（多 agent 协作板）
+//   ⚠️ 别拿 credential / project_directory / session_input / session_message 当判据 —— 那四张是
+//   **opencode 本体**也有的扩展表，而 kilo 作为 fork 把它们**保留**了下来（本机实测全在），
+//   拿它们当判据等于两家都认（mimocode 恰好相反：它把这些换成了 history_fts_idx / actor_registry 等）。
+//   ⚠️ session_context_epoch 看着像 kilo 新增，**其实 opencode 本体也有**（本机实测两个库都在）：
+//   把它放进判据的后果是 opencode.db 反过来被 kiloDbVerify 认成 kilo，而 sniffBase 里 kilo 又排在
+//   opencode 前面 —— 真 opencode 会被静默抢走（实测踩到，故只留 kilo_board 两张）。
+export const KILO_ONLY_TABLES = ['kilo_board', 'kilo_board_message'];
+export function kiloDbVerify(fp) {
+  if (!isFile(fp)) return false;
+  // 先验页头再交给 node:sqlite：加密库（SQLCipher）与任意二进制在这里就被挡掉，
+  // 不会让 sniffBase 每轮去尝试打开一个注定失败的文件。
+  try {
+    const fd = fs.openSync(fp, 'r');
+    try {
+      const head = Buffer.alloc(16);
+      const n = fs.readSync(fd, head, 0, 16, 0);
+      if (n !== 16 || head.toString('latin1') !== 'SQLite format 3\0') return false;
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    // 先把同源家族的那三张基础表作为门槛，再要求至少命中一张 kilo 独有表
+    if (!(names.has('session') && names.has('message') && names.has('part'))) return false;
+    return KILO_ONLY_TABLES.some(t => names.has(t));
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+
+// 手工添加可能填：kilo.db 文件本身 / 数据根 ~/.local/share/kilo / ~/.local/share /
+// ~/.local / 用户主目录 —— 都认。返回命中的**数据库文件路径**（sessions 字段存文件路径，与 opencode 同款）。
+const KILO_DB_RELS = [
+  'kilo.db',
+  path.join('kilo', 'kilo.db'),
+  path.join('share', 'kilo', 'kilo.db'),
+  path.join('.local', 'share', 'kilo', 'kilo.db'),
+  path.join('local', 'share', 'kilo', 'kilo.db'),
+];
+export function kiloDbFile(base) {
+  if (!base) return null;
+  try { if (fs.statSync(base).isFile()) return kiloDbVerify(base) ? base : null; } catch { return null; }
+  for (const rel of KILO_DB_RELS) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && kiloDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+
 // ---------------- opencode（~/.local/share/opencode/opencode.db，明文 SQLite） ----------------
 // OpenCode 的会话也**不在文件树里**，而是集中写在一个明文 SQLite 库（WAL 模式，旁边有 opencode.db-wal）：
 //   session / message(data JSON) / part(data JSON) 是正文与用量，event + event_sequence 是同一份状态的
@@ -657,6 +751,10 @@ export function opencodeDbVerify(fp) {
     // ⚠️ 必须把 mimocode 的库挡回去：两家是**同源 schema**，上面五张表在 mimocode.db 上全为真
     //（本机实测），不挡就会被这里接走 → mimocode 恒 0 条。判据见 MIMOCODE_ONLY_TABLES。
     if (MIMOCODE_ONLY_TABLES.some(t => names.has(t))) return false;
+    // ⚠️ kilo 同理（KiloCode 是 opencode 的 fork，上面五张表在 kilo.db 上同样全为真，本机实测）：
+    // 不挡的话，用户把 kilo.db 手工填给 opencode（或把 ~/.local/share 整个填进来）就会被这里接走，
+    // 且 server 的自愈逻辑还会把 kilo 的 kind 改写成 opencode。判据见 KILO_ONLY_TABLES。
+    if (KILO_ONLY_TABLES.some(t => names.has(t))) return false;
     return true;
   } catch { return false; }
   finally { try { db && db.close(); } catch {} }
@@ -722,6 +820,53 @@ export function hermesDbFile(base) {
   for (const rel of HERMES_DB_RELS) {
     const fp = path.join(base, rel);
     try { if (fs.statSync(fp).isFile() && hermesDbVerify(fp)) return fp; } catch {}
+  }
+  return null;
+}
+
+// ---------------- devin（Devin CLI：sessions.db，明文 SQLite + WAL） ----------------
+// 落盘：<cli 数据目录>/sessions.db。数据目录（产品文档 devin 的 configuration/extensibility 章节核实）：
+//   Windows = %APPDATA%\devin\cli；mac/Linux = ~/.local/share/devin/cli。
+// 判据里**不含 `sessions` 这张表** —— 它跟 hermes / zcode / opencode 都重名；认的是三张**独有表同时在场**：
+//   sessions + message_nodes（消息森林）+ tool_call_state（工具调用状态）。
+// 另注：老版本（cognition 时代）的数据在 ~/.local/share/cognition/cli/，升级时**留下了兼容符号链接**指向
+//   devin/ —— 所以**故意不去探那条老路径**：跟进去只会把同一个库按两个路径注册成两个 agent。
+export function devinDbVerify(fp) {
+  if (!isFile(fp)) return false;
+  try {
+    const fd = fs.openSync(fp, 'r');
+    try {
+      const head = Buffer.alloc(16);
+      const n = fs.readSync(fd, head, 0, 16, 0);
+      if (n !== 16 || head.toString('latin1') !== 'SQLite format 3\0') return false;
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+  const mod = sqliteMod();
+  if (!mod) return false;
+  let db = null;
+  try {
+    db = new mod.DatabaseSync(fp, { readOnly: true });
+    const names = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    return names.has('sessions') && names.has('message_nodes') && names.has('tool_call_state');
+  } catch { return false; }
+  finally { try { db && db.close(); } catch {} }
+}
+// 手工添加可能填：sessions.db 文件本身 / cli 数据目录（%APPDATA%\Devin\cli、~/.local/share/devin/cli）/
+// 产品根（%APPDATA%\Devin、~/.local/share/devin）—— 都认。返回命中的**数据库文件路径**（与 hermes 同款，
+// sessions 字段存文件路径）。'Devin'/'devin' 两种大小写都列上：Windows 路径不敏感，POSIX 上两种写法
+// 都有人建。
+const DEVIN_DB_RELS = [
+  'sessions.db',
+  path.join('cli', 'sessions.db'),
+  path.join('Devin', 'cli', 'sessions.db'),
+  path.join('devin', 'cli', 'sessions.db'),
+];
+export function devinDbFile(base) {
+  if (!base) return null;
+  try { if (fs.statSync(base).isFile()) return devinDbVerify(base) ? base : null; } catch { return null; }
+  for (const rel of DEVIN_DB_RELS) {
+    const fp = path.join(base, rel);
+    try { if (fs.statSync(fp).isFile() && devinDbVerify(fp)) return fp; } catch {}
   }
   return null;
 }
@@ -897,11 +1042,43 @@ export function doubaoSessionsRoot(base) {
 //   cursor 型:  <base>/projects/<项目slug>/agent-transcripts/<会话uuid>/<同名>.jsonl（sessions 字段存 projects 目录）
 //   zcode 型:   <base>/cli/db/db.sqlite（sessions 字段存**数据库文件本身**，不是目录——
 //               手工添加时填 db.sqlite 文件 / db 目录 / cli 目录 / .zcode 基目录都认）
+//   kilo 型:    <base>/kilo.db（同 opencode 型，sessions 存数据库文件本身；手工添加时填 kilo.db 文件 /
+//               数据根 ~/.local/share/kilo / ~/.local/share / ~/.local / 用户主目录都认）
 //   opencode 型: <base>/opencode.db（同上，sessions 存数据库文件本身；手工添加时填 opencode.db 文件 /
 //               数据根 ~/.local/share/opencode / ~/.local/share / ~/.local / 用户主目录都认）
 //   traedb 型:  <base>/ModularData/ai-agent/database.db（同上，sessions 存数据库文件本身；
 //               手工添加时填 database.db 文件 / ai-agent 目录 / ModularData 目录 / 产品根目录都认）
+// ---------------- Comate（百度）会话嗅探 ----------------
+// 判据是**内容**：store 目录里至少有一个 chat_session_* 普通文件（会话正文是整份 JSON，
+// 首字符 '{'、含 "sessionUuid"）。blobs/ 里的 .d 是目录、comate_chat_sessions.jsonl 是索引，
+// 都不算数 —— 名字猜错不会误接，与 openclaw 的首行判据同一条约定。
+// 探测（sniffBase）与扫描（scanComate）都认「平铺 chat_session_* 文件」这一种摆法。
+export function comateSessionFiles(storeDir) {
+  const out = [];
+  for (const n of listDirCached(storeDir) || []) {
+    if (!n.startsWith('chat_session_')) continue;
+    const fp = path.join(storeDir, n);
+    let st; try { st = fs.statSync(fp); } catch { continue; }
+    if (st.isFile()) out.push({ fp, st });
+  }
+  return out;
+}
+export function hasComateSessions(storeDir) {
+  if (!isDir(storeDir)) return false;
+  const list = comateSessionFiles(storeDir);
+  if (!list.length) return false;
+  try {
+    const head = fs.readFileSync(list[0].fp, 'utf8').slice(0, 512);
+    return head.trimStart().startsWith('{') && head.includes('"sessionUuid"');
+  } catch { return false; }
+}
+
 export function sniffBase(base) {
+  // kilo 必须排在 opencode **之前**：kilo.db 与 opencode.db 是同源 schema，kilo.db 在 opencodeDbVerify
+  // 下五张表全为真（本机实测），排在后面就永远轮不到它 → kilo 恒 0 条。两家靠独有表互斥
+  // （opencodeDbVerify 也反向排除了 KILO_ONLY_TABLES），判据见各自 verify 的注释。
+  const klf = kiloDbFile(base);
+  if (klf) return { kind: 'kilo', sessions: klf, traces: null };
   // opencode 是**文件型**源头（sessions 存 opencode.db 路径），且必须排在 zcode 前面：
   // 两个库都有 session + message + part，zcode 的判据（只看这三张表）会把 opencode 的库接走。
   const okf = opencodeDbFile(base);
@@ -917,6 +1094,14 @@ export function sniffBase(base) {
   // HERMES_HOME 指哪儿都命中；判据是三张独有表，与上面两家错开（见 hermesDbVerify 注释）
   const hf = hermesDbFile(base);
   if (hf) return { kind: 'hermes', sessions: hf, traces: null };
+  // devin 同理是文件型（sessions 存 sessions.db 的路径）：%APPDATA%\Devin\cli /
+  // ~/.local/share/devin/cli 指哪儿都命中；判据是三张独有表（见 devinDbVerify 注释）
+  const df = devinDbFile(base);
+  if (df) return { kind: 'devindb', sessions: df, traces: null };
+  // comate（百度 Comate）：store 目录判据是内容（chat_session_* 文件首部含 "sessionUuid"），
+  // 必须抢在 atomcode 兜底（isDir(sessions) 就认）之前——store 下没有 sessions/ 子目录，
+  // 但用户手工填 ~/.comate-engine 或 /store 时不能静默变成 0 条（与 dsh/kimi 当初的坑同源）。
+  if (hasComateSessions(base)) return { kind: 'comate', sessions: base, traces: null };
   // minimax（Mavis 本地运行时）：路径可能直接是会话目录（含 messages.jsonl + manifest.json），
   // 也可能是 v2/sessions 根（向下四层到 session_<id>）。必须在 isDir(sessions) 兜底之前：
   // 否则 ~/.minimax/v2/sessions 会被嗅探认成 atomcode、且解析器在 messages.jsonl 上一个都匹配不到 → 0 条。
@@ -928,6 +1113,13 @@ export function sniffBase(base) {
   // 那正是 atomcode 兜底要接的形状，而 openclaw 的条目在里面一条都匹配不到 → 0 条且静默（dsh/kimi 同源）。
   // 判据是**内容**（首行必须是会话头 {"type":"session","version":…,"id":…}），名字猜错不会误接。
   { const oc = openclawTranscripts(base); if (oc) return { kind: 'openclaw', sessions: oc.root, traces: null }; }
+  // cline（Cline CLI）：真源是 <data>/sessions/<会话 id>/<会话 id>.messages.json（**整份 JSON、每次落盘整体重写**）。
+  // 必须抢在 atomcode 兜底之前：手工填 `<...>/data/sessions` 时，那正是兜底两分支（isDir(sessions) /
+  // basename==='sessions'）要接的形状，而 atomcode 找的是 <hash>/*.jsonl|*.meta → 0 条且静默
+  // （与 dsh / kimi / openclaw 当初同源）。判据是**内容**（文件名以 .messages.json 结尾 + 头 2KB 里同时
+  // 出现 "sessionId" 与 "messages": [），所以 `~/.cline` / `data` / `sessions` / 单个会话目录 /
+  // 直接填那份 json 五种写法都认，名字猜错也不会误接邻居的数据。
+  { const cl = clineTranscripts(base); if (cl) return { kind: 'cline', sessions: cl.root, traces: null }; }
   if (!isDir(base)) return null;
   // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
   // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、

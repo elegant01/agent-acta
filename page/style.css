@@ -193,6 +193,11 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .ana-row:hover{border-color:var(--primary);background:var(--panel)}
 .ana-row .sn{color:var(--placeholder);flex:none}
 .ana-row .ana-dur{flex:none;font-weight:600;color:var(--text);font-family:Consolas,Menlo,monospace;min-width:64px}
+/* I17 非 LLM 时间分解：最慢轮行内叠加「实际」真实工作时间（墙钟 dur 的次级说明），
+   剥掉用户离开/隔夜 idle gap 后的值，比墙钟短不少、用哑色弱化只作对比不作主读。 */
+.ana-row .ana-rdur{display:block;font-size:11px;font-weight:400;color:var(--placeholder);font-family:Consolas,Menlo,monospace}
+.ana-body .sess-sum.ana-sum-actual{margin-top:-6px;border-color:var(--primary)}
+.ana-body .sess-sum.ana-sum-actual b{color:var(--primary)}
 .ana-tabs{display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--border-light);margin-top:10px}
 .ana-row .ana-pct{flex:none;font-weight:600;font-family:Consolas,Menlo,monospace;min-width:64px;color:#fff;text-align:center;border-radius:4px;padding:0 6px}
 .ana-row .st-preview{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--regular)}
@@ -217,6 +222,15 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 /* 有信号的来源才该抢眼；另外三档是「这里为什么是空的」，压成灰字，别混进排行里去 */
 .tf-cov-row .tier-signal{color:var(--green)}
 .tf-cov-row .tier-noDetail,.tf-cov-row .tier-noFlag,.tf-cov-row .tier-unknown{color:var(--placeholder)}
+/* I13 超时 / 软失败：与上面那三档正交的第二份能力（claude 系有、别家源里没有）。
+   超时算失败，标红；软失败是「判定为正常」的那一档，不标红，别让它看着像故障。 */
+.tf-low.tf-to{color:var(--red);border-color:var(--red)}
+.tf-low.tf-soft{color:var(--placeholder)}
+.tf-to-n{color:var(--red)}
+.tf-soft-hint{font-style:normal;color:var(--placeholder);font-size:11px;margin-left:2px}
+.tf-cov-row .tf-cov-ts{flex:none;width:150px;font-size:11px}
+.tf-cov-row .ts-yes{color:var(--green)}
+.tf-cov-row .ts-no{color:var(--placeholder)}
 /* I15 工作指纹（git 分支 / 权限模式 / 产品版本）。行复用 .ana-row，这里只管新增的四件：
    键名列定宽（分支名长了会把条形挤没）、token 绝对数、占比、失败轮数标红。 */
 .ana-row.wf-row{cursor:default}
@@ -255,6 +269,8 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .tag-ok{color:#16a34a;background:#e9f9ef}
 .tag-err{color:#dc2626;background:#fdecec}
 .tag-plain{color:var(--secondary);background:#f2f3f5;font-weight:500}
+/* I17 非 LLM 时间分解：卡片上「实际」真实工作时间徽章，比墙钟主 tag 更哑，只作对比不作主读 */
+.tag-rdur{color:var(--placeholder);background:transparent;border:1px dashed var(--border-light);font-weight:400}
 
 /* I9 两轮 diff：卡片顶行的「对比」按钮（未选中 = 常规态，选中 = 高亮描边） */
 .cmp-pick{font-size:12px;font-weight:600;cursor:pointer;border-radius:20px;padding:2px 10px;line-height:18px;white-space:nowrap;
@@ -292,6 +308,13 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .nav-item .dec-btn:hover:not(.busy){color:#fff;background:var(--primary)}
 .nav-item .dec-btn.busy{color:var(--warning);animation:pulse 1.5s ease-in-out infinite}
 @keyframes pulse {0%,100%{opacity:.7}50%{opacity:1}}
+/* Cursor token 采集 hook 按钮：未注入=灰、已注入=高亮（on）、操作中=转圈（busy）。
+   与 Trae 的 dec-btn 同形不同色，一眼能分出「哪个是解密、哪个是采 token」 */
+.nav-item .hook-btn{color:var(--placeholder);cursor:pointer;border-radius:6px;padding:4px;font-size:15px;flex:none;margin-left:6px;opacity:.55;transition:all .15s}
+.nav-item:hover .hook-btn{opacity:1}
+.nav-item .hook-btn:hover:not(.busy){color:#fff;background:var(--primary)}
+.nav-item .hook-btn.on{color:var(--green);opacity:1}
+.nav-item .hook-btn.busy{color:var(--red);animation:pulse 1.5s ease-in-out infinite}
 .mini-warn{font-size:12.5px;color:#c26a1b;flex:none}
 /* trace span 树 */
 .span-list{border:1px solid var(--border-light);border-radius:8px;overflow:hidden}
