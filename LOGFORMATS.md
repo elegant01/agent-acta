@@ -674,13 +674,17 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 > **上下文压缩画像（2026-09-28，I12）。** 转录里有 `{"type":"system","subtype":"compact_boundary"}`
 > 系统行，`compactMetadata` 带 `trigger`（`auto`/`manual`）、`preTokens`/`postTokens`、
-> `durationMs`、`cumulativeDroppedTokens`（本机实测 `~/.claude/projects` 下 39 条，claude 与 qoder 都有）。
+> `durationMs`、`cumulativeDroppedTokens`（本机实测 `~/.claude/projects` 下 39 条 `compact_boundary`）。
 > 逐轮累加成七个字段：`compacts`（次数）、`compPre`/`compPost`（**最后一次**压缩的前/后 token）、
-> `compDrop`（累计丢弃 token）、`compMs`（累计等待时长）、`compAuto`/`compManual`（`trigger` 逐条计数）。
+> `compDrop`（**本轮**丢弃 token）、`compMs`（本轮等待时长）、`compAuto`/`compManual`（`trigger` 逐条计数）。
+> ⚠️ `compDrop` 的口径要分清：源里 `cumulativeDroppedTokens` 是**会话累计**（每压一次往上叠，不是这一
+> 次丢的量），落盘取的是**相邻事件累计的增量**再按轮求和，所以它是**本轮**压掉的总量（页面也是逐轮
+> 相加成会话小结，两头对得上）；直接把累计值相加会把每轮显示成「到该轮为止的运行总量」。
 > ⚠️ 两条边界：① `compDrop` **只有 claude 源有** `cumulativeDroppedTokens`，qoder 的 `compactMetadata`
 > 里没有 ⇒ 缺席时落 `undefined`（JSON 掉键），**不冒充 0**；② `trigger` 认不出的取值 `auto`/`manual`
-> 两边都不计。这次口径变更 **bump 了 `PARSER_REV.claude` 10→11**（`compact_boundary` 大多落在会话中后段，
-> 老会话的事件在 `off` 跳过的那一段里，不 bump 就永远补不回来）。此前这三个字段被 `emitClaudeTurns`
+> 两边都不计。这次口径变更 **bump 了 `PARSER_REV.claude` 11→12**（`compact_boundary` 大多落在会话中后段，
+> 老会话的事件在 `off` 跳过的那一段里，不 bump 就永远补不回来；11→12 那次是同功能内的 compDrop 口径修正）。
+> 此前这三个字段被 `emitClaudeTurns`
 > 的 `isQoder` 守卫挡住，只有 qoder 落盘 —— 该守卫已在本轮松开。
 
 ## 内置与自动发现

@@ -183,10 +183,13 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     ⚠️ **2026-09-23 更正**：这里原先写的理由是「claude 转录没有它」—— **该理由不成立**。本机实测
     `~/.claude/projects` 下有 39 条 `compact_boundary`，且 `parsers/claude.mjs` **本来就无条件**
     解析并累计了这些字段；丢掉它们的是 `emitClaudeTurns` 的 `isQoder` 守卫。
-    **I12（2026-09-28）已把这个守卫松开**（落盘口径 bump `PARSER_REV['claude']` 10→11，老索引失效重扫，
-    老会话的压缩画像补得回来），并顺带落了三个新位：
-    `compDrop`（累计丢弃 token，`cumulativeDroppedTokens`）/ `compMs`（压缩等待，`durationMs`）/
+    **I12（2026-09-28）已把这个守卫松开**（落盘口径先 bump `PARSER_REV['claude']` 10→11、后因 compDrop
+    口径修正再 bump 到 12，老索引失效重扫，老会话的压缩画像补得回来），并顺带落了三个新位：
+    `compDrop`（**本轮**丢弃 token）/ `compMs`（本轮压缩等待，`durationMs`）/
     `compAuto` + `compManual`（`trigger` 逐条计数）。逐轮、逐会话、两轮对比三处都有展示。
+    ⚠️ **`compDrop` 不是源里那个累计值**：`cumulativeDroppedTokens` 是**会话累计**（每压一次往上叠），
+    落盘取相邻事件累计的增量再按轮求和 ⇒ 才是「本轮丢了多少」；直接把累计值逐条相加会把每轮显示成
+    「到该轮为止的运行总量」（会话小结再求和约虚高 (k+1)/2 倍）。
     ⚠️ **缺席 ≠ 0**：`compDrop` **只有 claude 源有**这一位，qoder 的 `compactMetadata` 里没有 ⇒
     缺席时落 `undefined`（JSON 自动掉键），页面据「有没有这一位」决定说不说，**绝不补一个 0**
     （否则 qoder 会被读成「压过、却一个 token 都没丢」）。`trigger` 认不出的取值两边都不计。
@@ -416,7 +419,8 @@ GET  /api/session?key=&agent=&project=
                              `ctx`（窗口容量）/ `ctxUsed`（该轮结束时的占用）/ `ctxTbl`（这个 `ctx` 来自
                              「上下文窗口」查表而非日志，逐轮现算自 `srcs.kind`，不落盘）/ `compacts` +
                              `compPre` + `compPost`（压缩次数 / 压缩前 / 压缩后 token，**claude 与 qoder 两家**都落，
-                             见上方「压缩红点」段）/ `compDrop` + `compMs`（累计丢弃 token / 压缩等待时长，
+                             见上方「压缩红点」段）/ `compDrop` + `compMs`（**本轮**丢弃 token / 本轮压缩等待时长 ——
+                             compDrop 由源里**会话累计** `cumulativeDroppedTokens` 取相邻增量得到，
                              **只有 claude 源有 `compDrop`**，qoder 缺席即 undefined）/ `compAuto` + `compManual`
                              （`trigger` 逐条计数的自动 / 手动压缩次数）/ `credits` + `ctxRatio`（qoder 专属，
                              页面据此决定逐轮用量图画积分还是画 token）。

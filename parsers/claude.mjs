@@ -74,7 +74,8 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
       ...(isQoder ? { credits: t.credits || 0, ctxRatio: t.ctxRatio || 0 } : {}),
       // I12 上下文压缩画像（2026-09-28）：**不再只在 qoder 分支里** —— 源头（compact_boundary）
       // claude 与 qoder 都有，scanClaude 一直无条件解析，只是以前被上面的 isQoder 守卫丢掉了。
-      //   compDrop（累计丢弃 token）只有 claude 源有 ⇒ 缺席时落 undefined、JSON 自动丢，
+      //   compDrop（**本轮**丢弃 token，= 本轮各次压缩的会话累计增量之和）只有 claude 源有 ⇒
+      //   缺席时落 undefined、JSON 自动丢，
       //   页面据「有没有这一位」决定说不说，绝不印一个假 0（qoder 会被读成「压了却没丢 token」）；
       //   compMs（压缩等待）/ compAuto / compManual（自动 / 手动计数）两家都有。
       compacts: t.compacts || 0, compPre: t.compPre || 0, compPost: t.compPost || 0,
@@ -116,7 +117,7 @@ export function scanClaude(agent, root, onlyFile) {
       // curBranch / curVer / curPerm 是 I15 加的工作指纹游标（git 分支 / 产品版本 / 权限模式）：
       // 行是顺序读的，游标 = 「到当前行为止最后一次声明」，开轮时快照进轮、行尾回写当前轮 ——
       // 这样轮内取到的永远是**最后一次声明**（会话中途切分支/切权限，后面的才是当前值）。
-      const data = prev?.data || { cwd: '', title: '', lastPrompt: '', turns: [], emitted: 0 };
+      const data = prev?.data || { cwd: '', title: '', lastPrompt: '', turns: [], emitted: 0, lastCum: 0 };
       if (s <= off) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; }
       try {
         const rd = readCompleteLines(fp, off, s);
@@ -184,13 +185,20 @@ export function scanClaude(agent, root, onlyFile) {
             cur.compPre = cm.preTokens || 0;
             cur.compPost = cm.postTokens || 0;
             // I12 上下文压缩画像：把「压掉多少 / 等了多久 / 自动还是手动」也落下来。
-            //   compDrop = cumulativeDroppedTokens（本机实测就等于本条 compact 的 pre − post，
-            //   **只有 claude 源有**这一位；qoder 的 compactMetadata 里没有）；
-            //   compMs   = durationMs（这次压缩的等待时长，claude 与 qoder 都有）。
-            //   两个都按轮**累加**（一轮可能压不止一次）：要回答的是「这轮一共丢了多少 / 一共等了多久」。
+            //   compMs = durationMs（这次压缩的等待时长，claude 与 qoder 都有），按轮累加 —— 它本就是
+            //   逐事件的量，累加=「这轮一共等了多久」；
+            //   compDrop **只有 claude 源有**：源里的 `cumulativeDroppedTokens` 是**会话累计**（每压一次
+            //   往上叠，本机实测增量恰等于该次 pre − post），**不是**这次丢的量。所以按轮累加的是
+            //   「相邻事件累计值的增量」= 本轮真正丢掉的 token 数（一轮可能压不止一次才累加）。
+            //   ⚠️ 2026-09-28 修正：原写法直接把累计值逐条相加，于是每轮显示的是「到该轮为止的会话
+            //   运行总量」，会话小结再把逐轮值求和 ⇒ 约虚高 (k+1)/2 倍（本机 5 次压缩的会话
+            //   777,858 被读成 2,332,127，约 3×）。已在同一次未发版的 I12 内修正并 bump 到 12。
             //   ⚠️ 缺席 ≠ 0：源里没有这一位就保持 null（emit 时落 undefined），
             //   否则 qoder 会被读成「压过、却一个 token 都没丢」。
-            if (typeof cm.cumulativeDroppedTokens === 'number') cur.compDrop = (cur.compDrop || 0) + cm.cumulativeDroppedTokens;
+            if (typeof cm.cumulativeDroppedTokens === 'number') {
+              cur.compDrop = (cur.compDrop || 0) + (cm.cumulativeDroppedTokens - (data.lastCum || 0));
+              data.lastCum = cm.cumulativeDroppedTokens;
+            }
             if (typeof cm.durationMs === 'number') cur.compMs = (cur.compMs || 0) + cm.durationMs;
             // trigger 逐条计数：页面要说清「自动压缩」还是「用户手动压的」；
             // 认不出的取值两边都不计 —— 宁可少说，也不替源编一个。
