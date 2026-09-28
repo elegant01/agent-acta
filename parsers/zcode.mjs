@@ -173,7 +173,6 @@ export function scanZcode(agent, dbPath) {
           // 源头给的显式外键（子会话 id 指向父会话 id），不需要按时间区间猜父子。
           // 之前只用它给标题加了个「⤷ 」前缀，父子关系本身没往条目上落，聚合层也就无从成树。
           cur.parentId = s.parent_id || null;
-          cur.depth = s.parent_id ? 1 : 0;
           turns.push(cur);
           if (role === 'user') turnByUserMsg.set(m.id, cur);
           // 时间线锚点：这一轮的用户输入时刻（dsh 的 user/message 事件同义）
@@ -341,7 +340,7 @@ function emitZcodeTurns(agent, key, data, prevData) {
       ctx: 0, ctxUsed: t.ctxUsed || null,   // zcode 源头没有窗口容量字段：只显示占用，不画进度条
       rounds: t.callList.length, tools: t.tools.length, calls: t.callList.length,
       models: t.models, preview: t.preview, name: t.name || null,
-      // I16：子会话谱系（parent_id → 父会话 id；depth 0=人开的）。源头显式外键，直接透传。
+      // I16：子会话谱系（parent_id → 父会话 id；根会话不落 depth 这个键）。源头显式外键，直接透传。
       parent: t.parentId || undefined, depth: t.parentId ? 1 : undefined,
       finished: !!t.finished || i < data.turns.length - 1, aborted: !!t.aborted,
       toolNames: toolNameCounts(t.tools),

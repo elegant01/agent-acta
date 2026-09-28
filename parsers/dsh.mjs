@@ -90,7 +90,7 @@ function emitDshTurns(agent, fp, data, prevData) {
     addEntry(id, {
       agent, project: data.cwd || data.slug || '(未知项目)', session: data.sessionId || data.sessName || '',
       // I16 子 agent 拓扑：dsh **在会话头里直接写死谱系**（本机 34 个会话实测：30 个 depth=0 无 parent，
-      // 4 个 depth=1 且 origin='subagent'、parentSession 精确指到父会话 id）。这是**显式字段**，
+      // 4 个 depth=1、parentSession 精确指到父会话 id）。这是**显式字段**，
       // 不是靠时间区间猜的 —— 与前置闸推翻的那条路（[time, time+dur] 嵌套）毫无关系。
       //   · parentSession 是父会话的 `session-<uuid>` 全名，与本解析器落的 session 值同形，能直接对上；
       //   · delegationDepth 是深度（0=人开的，1=子 agent），页面据此决定缩进口径；
@@ -160,7 +160,8 @@ export function scanDshFile(agent, fp, slug, sessName) {
     // ⚠️ 会话头是**扁平**的（{type,version,id,createdAt,cwd,…}），不像后面的事件那样包在 data 里——
     // 照抄事件那套 `d.cwd` 会永远取到空值，项目名就悄悄退回目录 slug（`--F-centos-next-admin--`），
     // 页面按 projNorm 跟别的 agent 合并项目时也就对不上了。
-    // I16：谱系三字段（delegationDepth / parentSession / origin）同样在**扁平**的会话头上，别写成 d.*。
+    // I16：谱系两字段（delegationDepth / parentSession）同样在**扁平**的会话头上，别写成 d.*。
+    //（会话头里还有个 origin='subagent'，那只是探针核对该样本时的旁证，解析器不读它 —— 谱系一律以 parentSession 为准。）
     if (j.type === 'session') {
       cwd = j.cwd || ''; sessionId = j.id || '';
       if (j.parentSession) parentSess = String(j.parentSession);
