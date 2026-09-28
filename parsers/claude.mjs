@@ -25,8 +25,9 @@ export function claudeIsCommandText(text0) {
 
 export function claudeIdBase(fp) { return 'c#' + fp.replace(/[\\/:]/g, '~') + '#'; }
 // qoder-cn 专属字段（claude 转录里没有，别家解析出的条目也不该带）：
-//   credits / ctxRatio —— 来自 message.usage（qoder 的 token 全 0，真实用量只有积分和上下文占比）；
-//   compacts / compPre / compPost —— 来自 compact_boundary 系统行的 compactMetadata（压缩前后 token）。
+//   credits / ctxRatio —— 来自 message.usage（qoder 的 token 全 0，真实用量只有积分和上下文占比）。
+// 压缩画像（compacts / compPre / compPost / compDrop / compMs / compAuto / compManual）**不是**
+// qoder 专属：源头是 compact_boundary 系统行，claude 与 qoder 都有（I12，见下方 scanClaude）。
 function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
   const isQoder = agent === 'qoder' || agent === 'qoder-cn';
   const idBase = claudeIdBase(fp);
@@ -68,12 +69,17 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
       //（与 branch 同一条约定）。轮进行中（文件尾还没发 turn_duration）同样为 undefined。
       rdur: t.rdur || undefined, rdurMsg: t.rdurMsg || undefined,
       toolNames: t.toolNames || {},
-      // 仅 qoder 落这三个字段：页面据此把「积分 / 上下文占比 / 压缩前后 token」替进卡片
+      // 仅 qoder 落这两个字段：页面据此把「积分 / 上下文占比」替进卡片
       //（qoder 的 token 恒为 0，按原样渲染会是一排假 0）。
-      ...(isQoder ? {
-        credits: t.credits || 0, ctxRatio: t.ctxRatio || 0,
-        compacts: t.compacts || 0, compPre: t.compPre || 0, compPost: t.compPost || 0,
-      } : {}),
+      ...(isQoder ? { credits: t.credits || 0, ctxRatio: t.ctxRatio || 0 } : {}),
+      // I12 上下文压缩画像（2026-09-28）：**不再只在 qoder 分支里** —— 源头（compact_boundary）
+      // claude 与 qoder 都有，scanClaude 一直无条件解析，只是以前被上面的 isQoder 守卫丢掉了。
+      //   compDrop（累计丢弃 token）只有 claude 源有 ⇒ 缺席时落 undefined、JSON 自动丢，
+      //   页面据「有没有这一位」决定说不说，绝不印一个假 0（qoder 会被读成「压了却没丢 token」）；
+      //   compMs（压缩等待）/ compAuto / compManual（自动 / 手动计数）两家都有。
+      compacts: t.compacts || 0, compPre: t.compPre || 0, compPost: t.compPost || 0,
+      compDrop: t.compDrop ?? undefined, compMs: t.compMs ?? undefined,
+      compAuto: t.compAuto || 0, compManual: t.compManual || 0,
     }, { file: fp, turn: t.idx, kind: 'claude' });
   }
 }
@@ -155,7 +161,10 @@ export function scanClaude(agent, root, onlyFile) {
             data.turns.push({
               idx: data.turns.length, time: ts, lastTs: ts,
               tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, ctxUsed: 0,
-              credits: 0, ctxRatio: 0, compacts: 0, compPre: 0, compPost: 0, // qoder 专属，见 emitClaudeTurns
+              credits: 0, ctxRatio: 0, // qoder 专属，见 emitClaudeTurns
+              // I12 压缩画像：compacts / compPre / compPost 三家通用；compDrop / compMs 缺席保持
+              // null（源里没有这一位 ⇒ 不冒充 0），compAuto / compManual 是 trigger 的逐条计数。
+              compacts: 0, compPre: 0, compPost: 0, compDrop: null, compMs: null, compAuto: 0, compManual: 0,
               models: [], mids: [], err: false, aborted: interrupted,
               // I15：开轮时快照工作指纹游标（当前行已在上面更新过游标，快照即「本轮第一行的声明」；
               // 之后每行行尾回写覆盖，最终 = 轮内最后一次声明）。
@@ -168,14 +177,25 @@ export function scanClaude(agent, root, onlyFile) {
             // ⚠️ 2026-09-23 更正：本行原注释写「claude 转录没有这个 subtype」——**错的**。
             //    本机实测 ~/.claude/projects 下有 39 条 compact_boundary（trigger auto/manual、
             //    preTokens/postTokens、durationMs、cumulativeDroppedTokens 齐全）。
-            //    目前「只有 qoder 落这三个字段」的真正原因是**下面 emitClaudeTurns 的 isQoder 守卫**
-            //    把非 qoder 的它们丢掉了 —— 即落盘侧的结果，不是源头的限制。
-            //    要放开需 bump PARSER_REV['claude']（见候选 I12 与 agent-log-ideas.md §3.5）。
+            //    I12（2026-09-28）已把 emit 侧的 isQoder 守卫松开，落盘 turns 口径随之 bump 到 11。
             const cur = data.turns[data.turns.length - 1];
             const cm = j.compactMetadata || {};
             cur.compacts++;
             cur.compPre = cm.preTokens || 0;
             cur.compPost = cm.postTokens || 0;
+            // I12 上下文压缩画像：把「压掉多少 / 等了多久 / 自动还是手动」也落下来。
+            //   compDrop = cumulativeDroppedTokens（本机实测就等于本条 compact 的 pre − post，
+            //   **只有 claude 源有**这一位；qoder 的 compactMetadata 里没有）；
+            //   compMs   = durationMs（这次压缩的等待时长，claude 与 qoder 都有）。
+            //   两个都按轮**累加**（一轮可能压不止一次）：要回答的是「这轮一共丢了多少 / 一共等了多久」。
+            //   ⚠️ 缺席 ≠ 0：源里没有这一位就保持 null（emit 时落 undefined），
+            //   否则 qoder 会被读成「压过、却一个 token 都没丢」。
+            if (typeof cm.cumulativeDroppedTokens === 'number') cur.compDrop = (cur.compDrop || 0) + cm.cumulativeDroppedTokens;
+            if (typeof cm.durationMs === 'number') cur.compMs = (cur.compMs || 0) + cm.durationMs;
+            // trigger 逐条计数：页面要说清「自动压缩」还是「用户手动压的」；
+            // 认不出的取值两边都不计 —— 宁可少说，也不替源编一个。
+            if (cm.trigger === 'manual') cur.compManual++;
+            else if (cm.trigger === 'auto') cur.compAuto++;
           } else if (j.type === 'system' && j.subtype === 'turn_duration' && data.turns.length) {
             // I17 非 LLM 时间分解（2026-09-24）：产品在**每轮结束**时发 system/turn_duration，
             // 自报 durationMs = 这一轮的**真实工作时间**（产品侧主动测量，剔除用户离开/隔夜的

@@ -117,6 +117,11 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             老会话的 turn_duration 早已落在 `off` 跳过的那一段里（事件在轮末、平均在文件靠后，
 //             但增量读的窗口后移后同样扫不到）⇒ 必须 bump 让老 index 作废重扫，否则只有新会话
 //             有这个字段。
+// claude:11 —— I12 上下文压缩画像（2026-09-28）：落盘 turns 每轮多了 compDrop（累计丢弃 token，
+//             只有 claude 源有）/ compMs（压缩等待时长）/ compAuto + compManual（trigger 计数），
+//             且 compacts / compPre / compPost 从「仅 qoder」放开为三家通用（原 isQoder 守卫）。
+//             compact_boundary 事件在文件中部/后段（本机实测平均落在会话中后段）⇒ 老会话的事件
+//             大多已在 `off` 跳过的那一段里，不 bump 的话只有新会话有压缩画像，且永远补不回来。
 // doubao:1 —— 首次接入（R26）。新 kind 一上来就给编号：以后动落盘 turns 口径（如补 model/usage 字段）
 //             必须 +1，否则老 index 原样恢复 + off 在文件尾 = 重扫补不回来。
 // minimax:2 —— 口径修正（2026-09-21 真库复核）：① usage.input **不含** cache（totalTokens =
@@ -166,7 +171,7 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             ① 开轮只认「role==user 且 content 里有非空 text 块」（tool_result 也是 role:user，
 //                只看 role 会把 8 轮切成 23 轮）；② metrics.inputTokens **含**缓存（与 openclaw/minimax 相反），
 //                故 tin = input − cacheRead − cacheWrite、ctxUsed = 末次 input。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 10, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
+export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 11, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

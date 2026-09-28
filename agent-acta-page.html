@@ -794,9 +794,33 @@ const app = createApp({
       const ratio = qoder
         ? e => (e.ctxRatio > 0 ? Math.min(1, e.ctxRatio) : null)
         : e => (e.ctx > 0 ? Math.min(1, ctxUsed(e) / e.ctx) : null);
-      const compTip = e => e.compacts ? '\n压缩 ×' + e.compacts + (e.compPre ? '（' + fmtN(e.compPre) + ' → ' + fmtN(e.compPost) + ' tok）' : '') : '';
+      // I12 压缩画像（2026-09-28）：tooltip 一行说清「压了几次、自动还是手动、前后 token、
+      // 一共丢了多少、等了多久」。compDrop 只有 claude 源有 ⇒ 没有这一位就不说这句，
+      // 绝不补一个 0（qoder 会被读成「压过、却一个 token 都没丢」）。
+      const compTip = e => {
+        if (!e.compacts) return '';
+        const tg = (e.compAuto || e.compManual)
+          ? '（' + (e.compAuto ? '自动 ' + e.compAuto : '') + (e.compManual ? (e.compAuto ? ' / ' : '') + '手动 ' + e.compManual : '') + '）'
+          : '';
+        let s = '\n压缩 ×' + e.compacts + tg;
+        if (e.compPre) s += '（' + fmtN(e.compPre) + ' → ' + fmtN(e.compPost) + ' tok）';
+        if (e.compDrop) s += '　丢 ' + fmtN(e.compDrop) + ' tok';
+        if (e.compMs) s += '　等 ' + fmtDur(e.compMs);
+        return s;
+      };
       const mark = (e, r) => e.compacts ? { y: r == null ? 0 : r * 100, bare: r == null } : null;
       const hasMark = es.some(e => e.compacts);
+      // 会话级压缩小结（I12）：逐轮累加，回答「这个会话一共压掉多少 / 等了多久」。
+      // 一个都没压过就是 null，sess-view 那一行整个不出现（不印「压缩 0 次」）。
+      const comp = (() => {
+        let n = 0, drop = 0, ms = 0, auto = 0, manual = 0;
+        for (const e of es) {
+          if (!e.compacts) continue;
+          n += e.compacts; auto += e.compAuto || 0; manual += e.compManual || 0;
+          drop += e.compDrop || 0; ms += e.compMs || 0;
+        }
+        return n ? { n, drop, ms, auto, manual } : null;
+      })();
       if (qoder) {
         const maxCr = Math.max(1e-9, ...es.map(e => e.credits || 0));
         const rows = es.map((e, i) => {
@@ -810,7 +834,7 @@ const app = createApp({
           };
         });
         const linePts = es.map((e, i) => x(i) + ',' + (100 - Math.min(100, (e.ctxRatio || 0) * 100)).toFixed(2)).join(' ');
-        return { mode: 'qoder', rows, segs: [linePts], lineColor: 'var(--s-in)', hasMark, tickEvery };
+        return { mode: 'qoder', rows, segs: [linePts], lineColor: 'var(--s-in)', hasMark, tickEvery, comp };
       }
       const maxTok = Math.max(1, ...es.map(e => (e.tin || 0) + (e.tout || 0) + (e.tcache || 0)));
       const maxDur = Math.max(0, ...es.map(e => e.dur || 0));
@@ -849,7 +873,7 @@ const app = createApp({
           + (es.some(e => e.ctxTbl) ? '；这个窗口值来自「上下文窗口」查表，不是日志给的，表里填错曲线就跟着错' : '')
           + '；柱子按本会话最大那轮归一，与线不是同一把尺'
         : '';
-      return { mode: 'token', rows, segs, lineColor: 'var(--green)', hasMark, tickEvery, lineKind: win ? 'ctx' : 'dur', note };
+      return { mode: 'token', rows, segs, lineColor: 'var(--green)', hasMark, tickEvery, lineKind: win ? 'ctx' : 'dur', note, comp };
     });
     // 点柱子 = 定位并展开那一轮（与概览条 sessOvClick 同一语义：已展开就只滚动，不折回去）
     function sessChartGo(id) { sessToggleTurn(id, true); }

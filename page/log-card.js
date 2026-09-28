@@ -54,9 +54,6 @@ AACTA.LogCard = {
                 <div class="tok-tip">
                   <template v-if="isQoder(e)">
                     <div class="tr"><span>本轮积分</span><span>{{ fmtCredits(e.credits) }}</span></div>
-                    <div class="tr" v-if="e.compacts"><span>压缩次数</span><span>{{ e.compacts }}</span></div>
-                    <div class="tr" v-if="e.compPre"><span>压缩前 token</span><span>{{ (e.compPre||0).toLocaleString() }}</span></div>
-                    <div class="tr" v-if="e.compPost"><span>压缩后 token</span><span>{{ (e.compPost||0).toLocaleString() }}</span></div>
                     <div class="sep"></div>
                     <div class="tr"><span>说明</span><span>qoder 按积分计费，不暴露 token</span></div>
                   </template>
@@ -66,6 +63,17 @@ AACTA.LogCard = {
                     <div class="tr"><span>缓存命中</span><span>{{ (e.tcache||0).toLocaleString() }}</span></div>
                     <div class="sep"></div>
                     <div class="tr"><span>合计</span><span>{{ (e.total||0).toLocaleString() }}</span></div>
+                  </template>
+                  <!-- I12 压缩画像：与计费口径无关，qoder / token 两种卡片共用这一块。
+                       「丢多少 / 等多久」只有源里真有这一位才说（compDrop 是 claude 独有），
+                       缺席不补 0 —— 否则会把「没记」读成「压了却没丢」。 -->
+                  <template v-if="e.compacts">
+                    <div class="sep"></div>
+                    <div class="tr"><span>压缩次数</span><span>{{ e.compacts }}<template v-if="e.compAuto || e.compManual">（自动 {{ e.compAuto }} / 手动 {{ e.compManual }}）</template></span></div>
+                    <div class="tr" v-if="e.compPre"><span>压缩前 token</span><span>{{ (e.compPre||0).toLocaleString() }}</span></div>
+                    <div class="tr" v-if="e.compPost"><span>压缩后 token</span><span>{{ (e.compPost||0).toLocaleString() }}</span></div>
+                    <div class="tr" v-if="e.compDrop"><span>丢弃 token</span><span>{{ (e.compDrop||0).toLocaleString() }}</span></div>
+                    <div class="tr" v-if="e.compMs"><span>压缩等待</span><span>{{ fmtDur(e.compMs) }}</span></div>
                   </template>
                 </div>
               </template>
@@ -85,6 +93,8 @@ AACTA.LogCard = {
               <span class="m-val"><el-icon><Bottom></Bottom></el-icon>{{ fmtN(e.tout) }}</span>
               <span class="m-val hi"><el-icon><Coin></Coin></el-icon>{{ fmtN(e.total) }}</span>
               <span class="m-val"><el-icon><Files></Files></el-icon>{{ fmtN(e.tcache) }}</span>
+              <!-- I12 压缩徽章：claude 系以前只在 qoder 分支里印，现在压过就印（tooltip 里是明细） -->
+              <span v-if="e.compacts" class="m-val"><el-icon><Refresh></Refresh></el-icon>{{ e.compacts }} <small>压缩</small></span>
             </template>
             <!-- 一家源里没有逐轮 token（comate 只记上下文占用）就整栏留空，不印「0 0 0 0」：
                  四个 0 读起来像「这轮没花钱」，而真相是「这个产品没记」—— 与下面 ctx 那栏
@@ -107,6 +117,8 @@ AACTA.LogCard = {
             <template v-else-if="e.ctxUsed != null || e.ctx">
               <span class="m-val">{{ fmtN(ctxUsed(e)) }} <small v-if="e.ctx">/ {{ fmtN(e.ctx) }}</small></span>
               <span v-if="e.ctx" class="m-val"><span class="ctx-track"><i :style="{width: ctxPct(e)+'%'}"></i></span> {{ ctxPct(e) }}%</span>
+              <!-- I12：压过的轮把「压缩前 → 压缩后」也摆出来（与 qoder 分支同一画法） -->
+              <span v-if="e.compPre" class="m-val" style="color:var(--placeholder);font-weight:400"><small>{{ fmtN(e.compPre) }} → {{ fmtN(e.compPost) }}</small></span>
             </template>
             <span v-else class="m-val" style="color:var(--placeholder);font-weight:400">—</span>
           </div>

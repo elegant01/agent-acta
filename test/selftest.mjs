@@ -67,6 +67,7 @@ const SUITES = [
   { f: 'claude-title-test.mjs', g: 'parser', t: 'claude 会话命名（ai-title / last-prompt，I14）' },
   { f: 'work-fingerprint-test.mjs', g: 'parser', t: 'claude 工作指纹（分支/权限/版本，I15）' },
   { f: 'rdur-test.mjs', g: 'parser', t: 'claude 非 LLM 时间分解（turn_duration→rdur，I17）' },
+  { f: 'compact-test.mjs', g: 'parser', t: 'claude 上下文压缩画像（compact_boundary→丢多少/等多久/自动手动，I12）' },
   { f: 'doubao-test.mjs', g: 'parser', t: '豆包解析器全流程' },
   { f: 'minimax-test.mjs', g: 'parser', t: 'minimax（Mavis 本地运行时）解析器' },
   { f: 'openclaw-test.mjs', g: 'parser', t: 'openclaw（追加式会话树）解析器' },

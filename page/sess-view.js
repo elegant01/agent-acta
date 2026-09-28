@@ -73,6 +73,12 @@ AACTA.SessView = {
             <span><b>{{ sessCur.count }}</b> 轮</span>
             <span>↑{{ fmtN(sessCur.tin) }} · ↓{{ fmtN(sessCur.tout) }} · 缓存 {{ fmtN(sessCur.tcache) }}</span>
             <span>累计 token <b>{{ fmtN(sumTok(sessCur)) }}</b></span>
+            <!-- I12 压缩画像：会话级小结（逐轮累加），回答「一共压掉多少 / 等了多久」。
+                 只有真压过才有这一格；compDrop 只有 claude 源有 ⇒ 没有就不说，不印假 0。 -->
+            <span v-if="sessChart && sessChart.comp"
+              :title="(sessChart.comp.auto || sessChart.comp.manual) ? '自动压缩 ' + sessChart.comp.auto + ' 次 / 手动压缩 ' + sessChart.comp.manual + ' 次' : ''">
+              压缩 <b>{{ sessChart.comp.n }}</b> 次<template v-if="sessChart.comp.drop"> · 丢 {{ fmtN(sessChart.comp.drop) }} tok</template><template v-if="sessChart.comp.ms"> · 等 {{ fmtDurBig(sessChart.comp.ms) }}</template>
+            </span>
             <span>总耗时 <b>{{ fmtDurBig(sessCur.dur) }}</b></span>
             <span>{{ fmtTime(sessFrom) }} ~ {{ fmtTime(sessTo) }}</span>
             <span v-if="sessCur.models && sessCur.models.length" class="sess-models">{{ modelText(sessCur.models) }}</span>
@@ -82,6 +88,7 @@ AACTA.SessView = {
                token 系画「缓存+输入+输出」堆叠柱，线**只有一根**：拿得到窗口容量的会话画上下文占用率
                （0–100 绝对刻度，顶格＝满窗），一根都没有就退回耗时折线；qoder 画积分柱 + 上下文占比线。
                压缩红点两种模式通用（谁落了 compacts 就点谁），无分母时落基线画空心。
+               压缩数据自 I12（2026-09-28）起 claude 与 qoder 都会落（tooltip 带自动/手动、丢多少、等多久）。
                全 0（cursor 这类源头就没有用量）时 sessChart 为 null，整块不渲染（卡片上已有「无用量」说明，
                画一排 0 没有意义）。横轴是轮次序号（等宽），真实时间轴在下面概览条里，两图各司其职。
                点柱子 = 定位并展开那一轮，与概览条 sessOvClick 同一语义。 -->

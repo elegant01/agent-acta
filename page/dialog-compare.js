@@ -201,7 +201,16 @@ AACTA.DialogCompare = {
       push('上下文占用', ctxText(a), ctxText(b), ctxNum(a), ctxNum(b), v => Math.round(v * 100) + '%',
         ctxNum(a) == null ? NO_CTX : '', ctxNum(b) == null ? NO_CTX : '');
       if (a.compacts || b.compacts) {
-        const cp = e => e.compacts ? e.compacts + ' 次' + (e.compPre ? '（' + fmtN(e.compPre) + '→' + fmtN(e.compPost) + '）' : '') : DASH;
+        // I12：压缩对比也带上「自动/手动」「丢多少」「等多久」——两侧各自缺哪一位就不说哪一位。
+        const cp = e => {
+          if (!e.compacts) return DASH;
+          let s = e.compacts + ' 次';
+          if (e.compAuto || e.compManual) s += '（自动' + (e.compAuto || 0) + ' / 手动' + (e.compManual || 0) + '）';
+          if (e.compPre) s += '（' + fmtN(e.compPre) + '→' + fmtN(e.compPost) + '）';
+          if (e.compDrop) s += ' 丢 ' + fmtN(e.compDrop);
+          if (e.compMs) s += ' 等 ' + fmtDur(e.compMs);
+          return s;
+        };
         push('压缩', cp(a), cp(b));
       }
       return rows;

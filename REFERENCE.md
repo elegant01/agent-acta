@@ -179,14 +179,17 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     不足两个点的一段不画。柱子始终按本会话最大那轮归一，所以图下那行小字会同时说明「柱与线不是同一把尺」；
     分母来自「上下文窗口」查表的（`/api/session` 的 `ctxTbl`，即 claude / kimi）还会写明「表里填错曲线就跟着错」。
   - **压缩红点**落在该轮占用率的高度上，拿不到分母时改画**基线空心点**（只说「这轮压过」，高度不带含义）。
-    画法对所有 agent 生效，但字段目前**只有 qoder 一家真的落**（`compacts/compPre/compPost` 认的是
-    `system/compact_boundary` 那行）。
+    画法对所有 agent 生效；**claude 与 qoder 两家都会落**这些字段（认的是 `system/compact_boundary` 那行）。
     ⚠️ **2026-09-23 更正**：这里原先写的理由是「claude 转录没有它」—— **该理由不成立**。本机实测
-    `~/.claude/projects` 下有 39 条 `compact_boundary`，且 `parsers/claude.mjs:120-126` **本来就无条件**
-    解析并累计了这三个字段；丢掉它们的是 `emitClaudeTurns` 的 `isQoder` 守卫（`:56-59`）。也就是说
-    目前「只有 qoder 有」是**落盘侧的结果**、不是源头的限制。要放开需 bump `PARSER_REV['claude']`
-    （7→8），已作为候选 **I12** 立档，见 `agent-log-ideas.md`。将来哪个解析器开始落，点上就自动有，
-    不需要再改页面。
+    `~/.claude/projects` 下有 39 条 `compact_boundary`，且 `parsers/claude.mjs` **本来就无条件**
+    解析并累计了这些字段；丢掉它们的是 `emitClaudeTurns` 的 `isQoder` 守卫。
+    **I12（2026-09-28）已把这个守卫松开**（落盘口径 bump `PARSER_REV['claude']` 10→11，老索引失效重扫，
+    老会话的压缩画像补得回来），并顺带落了三个新位：
+    `compDrop`（累计丢弃 token，`cumulativeDroppedTokens`）/ `compMs`（压缩等待，`durationMs`）/
+    `compAuto` + `compManual`（`trigger` 逐条计数）。逐轮、逐会话、两轮对比三处都有展示。
+    ⚠️ **缺席 ≠ 0**：`compDrop` **只有 claude 源有**这一位，qoder 的 `compactMetadata` 里没有 ⇒
+    缺席时落 `undefined`（JSON 自动掉键），页面据「有没有这一位」决定说不说，**绝不补一个 0**
+    （否则 qoder 会被读成「压过、却一个 token 都没丢」）。`trigger` 认不出的取值两边都不计。
   - 卡片页脚的 session 链接仍然打开原来的会话时间线弹层（那是「一轮一行」的旧视图，两者并存）。
 - **历史归档**（侧栏第 4 项，R28）：浏览 `~/.agent-acta/archive/` 里被冻结的历史条目。
   左侧是 agent → 日期文件的树（带条数与最近归档日），每个 agent 前的箭头单独管**折叠/展开**
@@ -412,8 +415,10 @@ GET  /api/session?key=&agent=&project=
                              另有一批**按需透传**的键（没有就是 undefined、序列化时直接掉，别当必然存在）：
                              `ctx`（窗口容量）/ `ctxUsed`（该轮结束时的占用）/ `ctxTbl`（这个 `ctx` 来自
                              「上下文窗口」查表而非日志，逐轮现算自 `srcs.kind`，不落盘）/ `compacts` +
-                             `compPre` + `compPost`（压缩，**目前只有 qoder 落**；claude 的源里有该事件但被
-                             emit 守卫丢掉，见上方「压缩红点」那段的 2026-09-23 更正与候选 I12）/ `credits` + `ctxRatio`（同样 qoder 专属，
+                             `compPre` + `compPost`（压缩次数 / 压缩前 / 压缩后 token，**claude 与 qoder 两家**都落，
+                             见上方「压缩红点」段）/ `compDrop` + `compMs`（累计丢弃 token / 压缩等待时长，
+                             **只有 claude 源有 `compDrop`**，qoder 缺席即 undefined）/ `compAuto` + `compManual`
+                             （`trigger` 逐条计数的自动 / 手动压缩次数）/ `credits` + `ctxRatio`（qoder 专属，
                              页面据此决定逐轮用量图画积分还是画 token）。
                            agent / project 是**可选**收窄参数：都不传 = 只按 session 匹配（老行为，
                            页面的会话时间线弹层走的就是它）；传了才能精确命中重名的 session。
