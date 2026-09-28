@@ -56,8 +56,10 @@ function readStdin() {
 
 async function main() {
   const raw = await readStdin();
+  // 必须剥 BOM：Cursor（Windows）往 stdin 递的 JSON 以 UTF-8 BOM 开头（\uFEFF），
+  // 直接 JSON.parse 会抛 "Unexpected token '\uFEFF'"，整个脚本静默不落盘 —— 实测踩过。
   let j = null;
-  try { j = JSON.parse(raw); } catch { return; }   // 半截/非法 JSON：当没数据
+  try { j = JSON.parse(raw.replace(/^\uFEFF/, '').trim()); } catch { return; }   // 半截/非法 JSON：当没数据
   if (!j || typeof j !== 'object') return;
 
   const rec = {

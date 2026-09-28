@@ -10,6 +10,11 @@ import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 import { hasMavisSession } from './minimax.mjs';
 import { OPENCLAW_STATE_DIRNAMES, openclawTranscripts } from './openclaw.mjs';
 import { clineTranscripts } from './cline.mjs';
+// hasCursorTranscripts 里枚举转录走的是 cursor 解析器那一个函数（两种落法共用一套判定，见该函数注释）。
+// ⚠️ 这条 import 曾经漏掉过：函数体在外层 try{}catch{} 里，ReferenceError 被静默吞掉 →
+// hasCursorTranscripts **恒 false** → 自动发现整条 cursor 分支永不命中（症状 = 侧栏 cursor 恒 0 条，
+// 且因为本机那条是历史手动项而完全看不出来）。cursor-hook-test.mjs 的隔离 profile 现在守着它。
+import { cursorTranscriptFiles } from './cursor.mjs';
 
 // 各平台候选根目录：win / mac / linux / harmonyos(ohos 走 POSIX 分支)
 // 名字别名：codeart 的真实目录是 codearts-agent（华为 CodeArts IDE）

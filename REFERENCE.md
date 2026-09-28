@@ -343,6 +343,19 @@ GET  /api/selftest         上一次回归自检的结果（R32，见下面「�
 POST /api/agents           {name, path?} 添加
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
+GET  /api/cursor-hook      cursor 逐轮 token 采集 hook 的状态
+                           {ok, injected, script, file, log, command, error?}
+                           · injected = ~/.cursor/hooks.json 的 stop 里是否已有我们那条命令；
+                           · script = 随包的 hooks/cursor-usage-hook.mjs 在不在（不在则注入必然失败）；
+                           · file = hooks.json 的绝对路径，log = 侧车日志 ~/.agent-acta/cursor-usage.jsonl 路径
+POST /api/cursor-hook      {action:'install'|'uninstall'} 注入 / 卸载（侧栏 cursor 行那个图标按钮打的）
+                           · **合并，不覆盖**：只往 hooks.stop 里加/删我们那一条，用户自己的钩子与
+                             其它事件（beforeSubmitPrompt 等）原样保留；
+                           · 幂等：已注入再 install 回 {ok:true, already:true}，不会重复追加；
+                           · hooks.json **不是合法 JSON 时拒绝改动**（回 ok:false + error，文件一个字节不动）——
+                             宁可让人手工修，也不「重置成默认」把用户自己的钩子静默删掉；
+                           · 卸载只摘我们那条，**不删已采集的 cursor-usage.jsonl**（历史数据留着）
+                           口径（为什么只有这条路能拿到 cursor 的 token）见 LOGFORMATS.md 的 cursor 一节
 GET  /api/snapshot?limit   快照 {seq,total,shown,rangeTotal,scanMs,agents{名字:条数},projects{名字:条数},entries[]}
                            ?scan=1 先扫一轮再返回；?agent=名字 / ?project=归一化key / ?range=today|7d|30d
                            把「最近 limit 条」收窄到该 agent / 该项目的所有写法 / 该时间范围的内部（可叠加）
@@ -392,6 +405,10 @@ GET  /api/session?key=&agent=&project=
                              所以 `to - from` ≠ `dur`（dur 是各轮耗时之和）；
                            · entries 按时间**正序**，元素 {id,time,dur,status,preview,agent,project,
                              tin,tout,tcache,total,models,calls,tools}，**没有轮号字段**，轮号用下标。
+                             ⚠️ **cursor 的老版会话例外**：整段会话共用文件 mtime、所有轮 `time` 并列，
+                             而解析器是**倒序插入**的（见 `emitCursorTurns` 的注释），稳定排序下
+                             `entries[0]` 是**最后一轮** —— 这时下标**不是**轮号，要轮号得从 `id`
+                             末尾的 `#<ord>` 取（回归 `test/cursor-hook-test.mjs` 就是这么取的）。
                              另有一批**按需透传**的键（没有就是 undefined、序列化时直接掉，别当必然存在）：
                              `ctx`（窗口容量）/ `ctxUsed`（该轮结束时的占用）/ `ctxTbl`（这个 `ctx` 来自
                              「上下文窗口」查表而非日志，逐轮现算自 `srcs.kind`，不落盘）/ `compacts` +
@@ -994,7 +1011,8 @@ GET /api/analyze?range=30d&top=10        →  { …slowest, byTools, byCacheRate
 - **响应有上限**（默认 22 万字符，`AGENT_LOG_MCP_MAX_CHARS` 可改）：超了会削行数组并在 `truncated` 里说明削了谁。
   宁可不给全，也不给一个被客户端掐掉的 JSON。`get_entry` 的 `full: true` 是唯一故意放大的口子。
 - **`text` 不是全文检索**：只在"用户输入摘要"（前 300 字）里做子串匹配，助手正文与工具输出不在索引里。
-- **token 为 0 不等于没消耗**：qoder 走 `credits`、cursor 的转录里没有 usage 字段。这些键只在该条真有值时才出现。
+- **token 为 0 不等于没消耗**：qoder 走 `credits`、cursor 的转录里没有 usage 字段（要注了侧栏那个
+  `stop` 钩子才有逐轮 token，见 LOGFORMATS.md 的 cursor 一节）。这些键只在该条真有值时才出现。
 - **v1 不吃归档**：内存窗口有条数上限（LRU 淘汰最旧、每个 agent 至少保留最近 200 条），窗口外的历史只有页面
   「历史归档」能查。工具面暂时没这条，`overview` 的提醒里写明了。
 - **`tool_fails` 依赖搜索分片，而 MCP 进程自己不建索引**：工具失败画像的分子来自 `~/.agent-acta/search/`

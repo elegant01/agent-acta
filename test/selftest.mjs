@@ -98,6 +98,7 @@ const SUITES = [
   { f: 'r6-verify.mjs', g: 'release', t: 'R6 概览条与事件行 54 项', why: '要 junction 挂真实 agent 目录并拷真实 config，且会按 pid SIGKILL 兜底 —— 不该由页面触发' },
 
   { f: 'dsh-test.mjs', g: 'real', t: 'dsh 解析器', why: '必须有真实 ~/.dsh，缺了直接 exit 1；还会把真实会话 copy 进临时目录且不清理' },
+  { f: 'cursor-hook-test.mjs', g: 'real', t: 'cursor 逐轮 token 采集 hook（注入/卸载 + 配对口径）', why: '必须有本机 ~/.cursor 里那份真转录当老形态样本（缺了直接 exit 1）；注入/卸载那几条会往隔离 profile 写 hooks.json' },
   { f: 'r15-kimi-test.mjs', g: 'real', t: 'kimi 接入（R15）', why: '必须有真实 ~/.kimi-code 并从里面捞真 wire.jsonl 当样本' },
 
   { f: 'daily-parity.mjs', g: 'parity', t: '逐日聚合独立重算对账', why: '打的是常驻 14570 的真实数据（条目边跑边变），且 MAX_DAYS=400 之外的历史会让它对不上 —— 已知假红' },

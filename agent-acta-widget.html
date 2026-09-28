@@ -339,11 +339,12 @@ const fmtDur = ms => !ms ? '' : ms >= 60000 ? (ms / 60000).toFixed(1) + 'm' : (m
 
 // ---- 数据：byId 是唯一事实源；CAP 限制渲染条数（map 本身也不无限长，超出裁掉最老的） ----
 // CAP 跟窗口高度走（2026-09-23）：写死 5 的时候把窗口拉高，底下三分之一是空白。
-// 一张卡 float 模式下约 64px；下限 5（默认 404 高的档），上限 20。球模式 feed 是 display:none
-// （clientHeight=0 → 落回下限 5），切回卡片时 resize 会重算。
-let CAP = 5;
+// 一张卡 float 模式下约 100px（2026-09-24 对齐 demo 三段式布局后实测，含 10px 卡距；旧紧凑布局是 64px）；
+// 下限 3（默认 404 高的档刚好 ~3 张，同 demo max-h-320 露 3.2 张的观感），上限 20。球模式 feed 是 display:none
+// （clientHeight=0 → 落回下限 3），切回卡片时 resize 会重算。
+let CAP = 3;
 function syncCap() {
-  const c = Math.max(5, Math.min(20, Math.floor((feed.clientHeight - 8) / 64)));
+  const c = Math.max(3, Math.min(20, Math.floor((feed.clientHeight - 8) / 100)));
   if (c === CAP) return;
   CAP = c;
   fetchFeed();   // 变多要补拉（手里的条数可能不够）；变少 render 自己裁

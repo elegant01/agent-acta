@@ -112,6 +112,11 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 - **磁盘占用**（侧栏第 6 项）：按 agent 列「日志目录 / 归档 / 索引片」各占多少、谁最大，清理前先看清构成（`~/.agent-acta` 顶层逐项列出，含 widget 那份 Electron 运行时）。**只统计、不删除**；遍历带预算，走不完会明标「统计到一半」而不是给个看似完整的假数
 - **解析器自检**（侧栏同名一项）：改完解析口径，上一次回归跑成什么样 —— `test/` 下每个脚本各自的结果（绿 / 红 / 超时）、耗时、以及**这次没跑的以及为什么不跑**，一页看全。数据来自 `~/.agent-acta/selftest.json`（由 `node test/selftest.mjs` 写），这一页**只读、不在浏览器里跑测试**；结果出自另一版代码时顶部会黄条警告「这份绿不代表当前这版」
 - 侧栏每个 agent 旁的开关 = 临时禁用（不删配置）；`✕` = 移除该 agent 配置（不动本地日志文件）；`+` = 手动添加
+- **cursor 行那个图标按钮 = 注入 / 卸载 token 采集钩子**：cursor 的转录文件里没有 token，本地唯一的逐轮用量
+  来自它自己的 `stop` 钩子。点一下（二次确认）就往 `~/.cursor/hooks.json` 加一条命令，之后每轮的
+  input/output/缓存用量会被采到 `~/.agent-acta/cursor-usage.jsonl` 并贴回卡片上；再点一下卸载。
+  **只加自己那一条、不动你已有的钩子**；`hooks.json` 不是合法 JSON 时会拒绝改动而不是覆盖。口径见
+  [LOGFORMATS.md](LOGFORMATS.md) 的 cursor 一节，接口见 [REFERENCE.md](REFERENCE.md) 的 `POST /api/cursor-hook`
 - 桌面挂件（不用 Electron 的轻量玩法）：
   `msedge --app=http://127.0.0.1:14570/widget`，再用 PowerToys 置顶
 

@@ -13,7 +13,7 @@
 | codearts | `%APPDATA%/codearts-agent/User/logs` | 文本日志 | 轮 | ✅ | ✅ |
 | codebuddy / workbuddy | `~/.codebuddy/projects`、`~/.workbuddy/projects` | `<slug>/<会话 id>.jsonl`，每事件一行 | 轮（按 user 消息聚合） | ✅ 轮级 `durationMs` | ✅ 逐次调用累加（含缓存） |
 | gemini | `~/.gemini/tmp/<项目 slug>/` | `chats/session-*.jsonl`（会话正文，**新版 CLI 的行式格式**）+ `logs.json`（提示词流水，兜底） | 轮（按 user 消息聚合） | ✅ 时间戳差值 | ✅ 会话文件里有；仅剩 logs.json 的老会话没有 |
-| cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ❌ `dur` 恒为 0（源里的逐轮时间戳对不齐，见下面 cursor 一节）；**轮时间**另取新版每条 user 开头的 `<timestamp>`，老版退回转录文件 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下） |
+| cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ❌ `dur` 恒为 0（源里的逐轮时间戳对不齐，见下面 cursor 一节）；**轮时间**另取新版每条 user 开头的 `<timestamp>`，老版退回转录文件 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下）；**逐轮 token 只能靠注入 `stop` 钩子采**（侧栏 cursor 行的图标按钮，采到才有，见下面 cursor 一节） |
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | doubao（豆包 Work 智能体） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl` | OpenAI 风格逐行消息（`{role: user/assistant/tool, content, tool_calls}`） | 轮（role=user 开轮，其后 assistant/tool 归本轮） | ⚠️ 转录无时间戳，取同目录 `assignment.md` 的「## [时间] 需求」按**规范化文本**对齐（匹配不到 → 0，页面显示「—」） | ❌ 转录不落盘 token/模型（恒 0、模型留空，详情 callsNote 说明）；工具出入参按 `tool_call_id` 回填 |
@@ -518,11 +518,63 @@
 > 写 0 等于宣称这轮没调过模型，写下界又会被当成准数，于是一律留 `null`（页面据此隐藏这个徽章）。
 > 「N 轮」同理留空。
 >
-> **token 用量还是没有。** `usageData` 是空对象，每条消息的 `tokenCount` 恒为
+> **token 用量：落盘的这些文件里确实没有，但能从 Cursor 自己的 `stop` 钩子采回来**（见下面一节）。
+> 落盘侧是真的没有：`usageData` 是空对象，每条消息的 `tokenCount` 恒为
 > `{"inputTokens":0,"outputTokens":0}`；`promptTokenBreakdown` 是**上下文占用的估算**（按
 > system prompt / tools / rules / 对话分类），不是计费用量。耗时也拿不到：源里只在
 > 少数消息上零星记了 `startedAtMs`/`completedAtMs`（150/117 个，共 382 个），`turnDurationMs` 更是
 > 只在 19 个上、且不在用户气泡上 —— 不足以按轮算耗时，所以 `dur` 恒为 0。详情里会写一段话说明。
+
+### cursor 的逐轮 token：只能靠 `stop` 钩子采回来
+
+本地逐轮用量的**唯一来源**是 Cursor 在每轮 agent loop 结束时递给 `stop` 钩子的那份载荷。页面侧栏
+cursor 行那个图标按钮（`POST /api/cursor-hook`）往 `~/.cursor/hooks.json` 里加一条命令
+（`hooks/cursor-usage-hook.mjs`），脚本把用量追加到侧车日志 `~/.agent-acta/cursor-usage.jsonl`，
+解析器读那份日志、按会话配对贴回轮上。**没注入的机器上这份日志不存在，行为与从前完全一致**（全 0 +
+原来那段「源里没有」的说明）—— 所以下面所有分支都写成「读不到就当没有」。
+
+**脚本必须自己剥掉 stdin 的 UTF-8 BOM**：Cursor（Windows）递给钩子的 JSON 以 `\uFEFF` 开头，
+直接 `JSON.parse` 会抛 `Unexpected token '\uFEFF'`。这个失败**一点声响都没有** —— Cursor 自己的
+钩子日志写着 `exit code 0` / `executed successfully`，页面却永远没 token（实测踩过，见
+`cursor-hook-test.mjs` 的 [6] 段：把钩子当子进程真跑、喂带 BOM 的 stdin）。
+排查时先看 Cursor 自己的钩子日志：`%APPDATA%\Cursor\logs\<会话时间戳>\window*\output_*\cursor.hooks.*.log`
+（里面会记 `Loaded N user hook(s) for steps: stop`、命令原文、载荷原文与退出码）。
+
+**侧车日志每行一条**（脚本只白名单落这几个字段，别的载荷字段一律不落）：
+
+```json
+{"v":1,"ev":"stop","conv":"<会话 id>","gen":"<generation id>","ts":1789000000000,
+ "model":"claude-4.5-sonnet","status":"completed","in":5000,"out":300,"cr":2000,"cw":500}
+```
+
+`in`/`out`/`cr`/`cw` 就是载荷里的 `input_tokens` / `output_tokens` / `cache_read_tokens` /
+`cache_write_tokens`；`model` 取 `model_id || model`；`ts` 是脚本落盘时刻（毫秒）。`conv` 对上
+**转录所在目录的名字**（会话 id），这是配对的主键。
+
+**卡片上的口径（三条，都来自载荷的实测语义）**：
+
+| 卡片字段 | 算法 | 为什么 |
+|---|---|---|
+| `tin` | `max(0, in − cr − cw)` | 载荷里的 `input_tokens` **含**缓存两项，不减会重复计 |
+| `tcache` | `cr + cw` | 两项合并成一列「缓存」 |
+| `tout` | `out` | 原样 |
+
+`total` 照全项目惯例 = `tin + tout + tcache`。另外两条边界：**① 这是「这一轮」的累计值** ——
+一次用户请求里所有模型调用加总，不是单次调用；**② 不含子智能体（subagent）** —— Cursor 的
+`subagentStop` 只给元信息、不给 token，这部分目前采不到（注入之前的历史轮次同样没有，token 仍是 0：
+不是没记，是那时还没采）。
+
+**按轮配对的两条路**（`cursorPairUsage`）：
+
+- **转录里有 `<timestamp>`（新版）→ 按轮开始时间分桶**：某条用量的 `ts` 落在
+  `[第 k 轮开始, 第 k+1 轮开始)` 里就归第 k 轮。**早于整段会话的 `ts` 一律丢掉**，不硬塞给第 0 轮
+  （否则历史遗留记录会把第一轮顶得虚高）。
+- **转录里没有 `<timestamp>`（老版）→ 后缀对齐**：老版整段会话共用一个文件 mtime、没有任何时间锚点，
+  只能把日志里该会话的**最后 N 条**贴到**最后 N 轮**上（顺序一一对应）。所以老会话里只有末尾几轮有
+  token，前面的轮是 0 —— 这是源的边界，不是 bug。
+
+**签名**：用量日志也进 `scanCursorSlug` 的签名（`…;u:<mtimeMs>:<size>`）。只注 hook、转录没再写时
+签名照样变，会触发重解析把新用量贴上新卡片；否则新采的用量要等下次转录变动才出现。
 
 ## cline（Cline CLI 3.x）
 
