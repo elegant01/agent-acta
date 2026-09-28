@@ -34,17 +34,22 @@ AACTA.SessView = {
         <div class="sv-list" v-loading="sessListLoading">
           <div v-if="!sessListLoading && !sessList.length" class="empty sv-empty">当前范围内没有带会话标识的条目</div>
           <div v-else-if="!sessListFiltered.length" class="empty sv-empty">没有匹配的会话</div>
-          <div v-for="s in sessListFiltered" :key="s._sid" class="sv-item" :class="{on: sessPick && sessPick._sid === s._sid}" @click="$emit('pick-session', s)" :title="s.key">
+          <div v-for="s in sessListFiltered" :key="s._sid" class="sv-item" :class="{on: sessPick && sessPick._sid === s._sid, sub: s.parentKey}" @click="$emit('pick-session', s)" :title="s.key">
             <div class="sv-item-1">
+              <!-- I16：子 agent 会话缩进 + 折线前缀。判据是**服务端算好的显式谱系**（s.parentKey），
+                   不是按时间区间猜的 —— 见 server 的 sessionsAgg。认不出父的那些照旧平铺（不硬造层级）。 -->
+              <span v-if="s.parentKey" class="sv-sub-branch" title="子 agent 会话（父会话在当前列表里）">└</span>
               <img v-if="agentIcon(s.agent)" class="adot-img" :src="agentIcon(s.agent)">
               <span v-else class="adot" :style="{background: agentColor(s.agent)}"></span>
               <span class="sv-item-t">{{ s.name || s.key }}</span>
               <span v-if="s.status !== 'ok'" class="tag tag-err">有失败轮</span>
             </div>
-            <div class="sv-item-2">{{ s.agent }} · {{ s.project || '—' }}</div>
+            <div class="sv-item-2">{{ s.agent }} · {{ s.project || '—' }}<template v-if="s.sub"> · 子 agent</template></div>
             <div class="sv-item-3">
               <span>{{ s.turns }} 轮</span>
-              <span>{{ fmtN(s.total) }} tok</span>
+              <!-- I16：子树合计只在真有子会话时显示（subSelf=false），免得每行都挂一个和本体一样的数 -->
+              <span v-if="!s.subSelf" class="sv-item-sub" :title="'含 ' + s.subKids + ' 个子 agent 会话的合计'">合计 {{ s.subTurns }} 轮 · {{ fmtN(s.subTotal) }} tok</span>
+              <span v-else>{{ fmtN(s.total) }} tok</span>
               <span>{{ fmtDurBig(s.dur) }}</span>
               <span class="sv-item-n">{{ fmtAgo(s.to) }}</span>
             </div>
@@ -82,6 +87,35 @@ AACTA.SessView = {
             <span>总耗时 <b>{{ fmtDurBig(sessCur.dur) }}</b></span>
             <span>{{ fmtTime(sessFrom) }} ~ {{ fmtTime(sessTo) }}</span>
             <span v-if="sessCur.models && sessCur.models.length" class="sess-models">{{ modelText(sessCur.models) }}</span>
+          </div>
+
+          <!-- I16 子 agent 拓扑：这一坨的谱系。两件事分开说 ——
+               ①「我挂在谁下面」（父会话，可点着跳过去）；
+               ②「我下面挂了谁」（子会话清单，每个可点着跳过去）。
+               数据全部来自服务端的**显式外键**（dsh 会话头 parentSession / claude 的 subagents/ 目录层级 /
+               zcode·opencode 的 session.parent_id / hermes 的 parent_session_id），不是按时间区间猜的。
+               两边都认不出来时整块不渲染（不占位、不写「无」）—— 与「拿不到就不印 0」同一条约定。 -->
+          <div v-if="sessCur.parent || (sessCur.children && sessCur.children.length)" class="sv-tree">
+            <div v-if="sessCur.parent" class="sv-tree-row">
+              <span class="sv-tree-k">父会话</span>
+              <a class="sv-tree-link" :title="'跳到父会话 ' + sessCur.parent" @click="$emit('open-session', sessCur.parent)">{{ sessCur.parent }}</a>
+              <span class="sv-tree-note">这一坨是它派出来的子 agent</span>
+            </div>
+            <div v-if="sessCur.sub && sessCur.subMode" class="sv-tree-row">
+              <span class="sv-tree-k">派活</span>
+              <span class="sv-tree-sub">{{ sessCur.sub }}</span>
+              <span class="mini-tag" :title="sessCur.subMode === 'one-shot' ? '一次性子任务（跑完就结束）' : '可续的子会话（还能接着对话）'">{{ sessCur.subMode }}</span>
+            </div>
+            <div v-if="sessCur.children && sessCur.children.length" class="sv-tree-row sv-tree-kids">
+              <span class="sv-tree-k">子 agent</span>
+              <span class="sv-tree-note">{{ sessCur.children.length }} 个会话 · 合计 {{ sessCur.subTurns }} 轮 / {{ fmtN(sessCur.subTotal) }} tok（含本级）</span>
+              <div v-for="c in sessCur.children" :key="c.key" class="sv-tree-kid" :class="{err: c.status !== 'ok'}" @click="$emit('open-session', c.key)" :title="'跳到子会话 ' + c.key">
+                <i class="sv-chip" :style="{background: agentColor(sessPick && sessPick.agent)}"></i>
+                <span class="sv-tree-kid-t">{{ c.name || c.sub || c.key }}</span>
+                <span class="sv-tree-kid-n">{{ c.turns }} 轮 · {{ fmtN(c.total) }} tok</span>
+                <span v-if="c.subKids" class="mini-tag" :title="'它还挂着 ' + c.subKids + ' 层后代会话'">+{{ c.subKids }}</span>
+              </div>
+            </div>
           </div>
 
           <!-- 逐轮用量图：模式由**数据**决定（sessChart 的注释），不按 agent 名硬编码 ——
@@ -180,7 +214,7 @@ AACTA.SessView = {
               <span v-if="tk.status !== 'ok'" class="tag tag-err">ERR</span>
               <span class="sd">{{ fmtN(sumTok(tk)) }}</span>
               <span class="sd">{{ fmtDur(tk.dur) }}</span>
-              <span class="st-time">{{ fmtTime(tk.time) }}</span>
+              <span class="st-time">{{ tk.timeUnknown ? '时间未知' : fmtTime(tk.time) }}</span>
               <span class="sess-arrow">{{ sessOpen.has(tk.id) ? '▾' : '▸' }}</span>
             </div>
             <div v-if="sessOpen.has(tk.id)" class="sess-turn-body" @click.stop>
@@ -341,7 +375,7 @@ AACTA.SessView = {
   },
   emits: ['update:sess-search', 'update:sess-sort', 'update:sess-chart-open', 'pick-session',
     'toggle-turn', 'event-click', 'ov-click', 'chart-go', 'collapse-turn', 'load-full',
-    'fold-json', 'fold-callout'],
+    'fold-json', 'fold-callout', 'open-session'],
   setup() {
     return { fmtN, fmtDur, fmtDurBig, fmtTime, fmtAgo, sumTok, modelText, toolText, prettyJson, copyRaw, agentColor, agentIcon };
   }

@@ -31,11 +31,21 @@ export function claudeIdBase(fp) { return 'c#' + fp.replace(/[\\/:]/g, '~') + '#
 function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
   const isQoder = agent === 'qoder' || agent === 'qoder-cn';
   const idBase = claudeIdBase(fp);
+  // I16 子 agent 拓扑：`data.link` 是**这一份转录自己的谱系**（主转录为 null = 根会话；
+  // `subagents/agent-*.jsonl` 那些带 parent/depth/label，见 scanClaudeSub）。
+  // 源头给的是显式字段（目录层级 + .meta.json 的 spawnDepth / description），不是按时间区间猜的。
+  const link = data.link || null;
   for (let i = fromIdx; i < data.turns.length; i++) {
     const t = data.turns[i];
     const total = t.tin + t.tout + t.tcache;
     addEntry(idBase + t.idx, {
-      agent, project: data.cwd || slug, session: path.basename(fp, '.jsonl'),
+      // 子转录的项目**跟父走**（link.project，见 claudeParentProject）：它自己的 cwd 常是父项目的
+      // 子目录，照抄会让父子落到两个 projectKey、认父失败。拿不到父项目时才退回自己的 cwd。
+      agent, project: (link && link.project) || data.cwd || slug, session: path.basename(fp, '.jsonl'),
+      // 谱系三件套。根会话为 undefined ⇒ JSON 丢键，页面按「根」处理，不编层级。
+      parent: link ? link.parent : undefined,
+      depth: link ? link.depth : undefined,
+      sub: link ? link.label : undefined,
       // I14 会话命名：会话列表里这些会话以前全是裸 UUID，而名字**源头一直有** —— 就是产品自己
       // 写的 ai-title（见下 scanClaude 里的落点）。name 落在每一轮上，会话列表（sessionsAgg）
       // 取「任一轮有值即可」，所以 ai-title 出现在文件哪儿都不影响。
@@ -90,13 +100,16 @@ function emitClaudeTurns(agent, fp, slug, data, fromIdx) {
 export function scanClaude(agent, root, onlyFile) {
   const slugs = listDirCached(root);
   if (!slugs) return;
-  // onlyDir 提前算好并**排在 isDir 之前**：分片时每次只处理一个文件，而这个循环是「所有 slug × 每次调用」，
+  // onlySlug 提前算好并**排在 isDir 之前**：分片时每次只处理一个文件，而这个循环是「所有 slug × 每次调用」，
   // 把 isDir（一次 statSync）留在前面会让 stat 次数变成 slug 数 × 文件数（本机 workbuddy 34×59 ≈ 2000 次，
-  // 白白多花 ~0.2s）。dirname 是纯字符串运算，放在最前面就能把这一坨整个省掉。
-  const onlyDir = onlyFile ? path.dirname(onlyFile) : null;
+  // 白白多花 ~0.2s）。path.relative 是纯字符串运算，放在最前面就能把这一坨整个省掉。
+  // ⚠️ I16 改的是**判据粒度**（原为 dir 全等，现在只比 slug）：子转录在
+  // <root>/<slug>/<会话>/subagents/ 下，它的 dirname 不是 <root>/<slug>，用 dir 全等会把这一整批
+  // 从分片首扫里整段跳过（同步扫描看不到这个问题，只有首扫分片路径会漏）。
+  const onlySlug = onlyFile ? path.relative(root, onlyFile).split(path.sep)[0] : null;
   for (const slug of slugs) {
     const dir = path.join(root, slug);
-    if (onlyDir && dir !== onlyDir) continue; // 不是这个项目目录，整段跳过
+    if (onlySlug && slug !== onlySlug) continue; // 不是这个项目目录，整段跳过
     if (!isDir(dir)) continue;
     const names = listDirCached(dir);
     if (!names) continue;
@@ -104,176 +117,267 @@ export function scanClaude(agent, root, onlyFile) {
       if (!n.endsWith('.jsonl')) continue;
       const fp = path.join(dir, n);
       if (onlyFile && fp !== onlyFile) continue;
-      let fst; try { fst = fs.statSync(fp); } catch { continue; }
-      const key = fp, m = fst.mtimeMs, s = fst.size;
-      const prev = files.get(key);
-      if (prev && prev.m === m && prev.s === s) {
-        // 重启后 entries 为空但 files 状态被恢复：从状态直接重建条目，不重扫文件
-        if (prev.data?.turns?.length && !entries.has(claudeIdBase(fp) + (prev.data.turns.length - 1))) emitClaudeTurns(agent, fp, slug, prev.data, 0);
-        continue;
+      scanClaudeFile(agent, fp, slug, null);
+    }
+    // I16 子 agent 拓扑：claude 把子 agent 的转录写在**会话目录下面的 subagents/ 子目录**里
+    //   ~/.claude/projects/<slug>/<父会话 uuid>/subagents/agent-<id>.jsonl（本机实测 27 份）。
+    // 以前这一层**整个没扫**（只读 <slug>/*.jsonl），所以子 agent 的轮次在面板上完全不存在。
+    // 谱系是源头写死的三层：① 目录层级（subagents/ 的父目录名 = 父会话 uuid）；
+    // ② 转录自己的 sessionId 字段（= 父会话 uuid，与父转录的 session 值同形，能直接对上）；
+    // ③ 同目录的 <同名>.meta.json（agentType / description / spawnDepth）—— 子 agent 是干嘛的。
+    // 不靠时间区间推、不猜：三条都是显式字段。
+    for (const sess of listDirCached(dir) || []) {
+      const subDir = path.join(dir, sess, 'subagents');
+      const subNames = listDirCached(subDir);
+      if (!subNames) continue;
+      for (const sn of subNames) {
+        if (!sn.endsWith('.jsonl')) continue;
+        const fp = path.join(subDir, sn);
+        if (onlyFile && fp !== onlyFile) continue;
+        // parentFp 是给「子转录继承父会话的项目」用的，见 claudeParentProject
+        scanClaudeFile(agent, fp, slug, { dir: subDir, parentSess: sess, parentFp: path.join(dir, sess + '.jsonl') });
       }
-      const off = prev?.off || 0;
-      // title / lastPrompt 是 I14 加的会话名（老 state 没有这两个键，undefined 即「还没读到」）
-      // curBranch / curVer / curPerm 是 I15 加的工作指纹游标（git 分支 / 产品版本 / 权限模式）：
-      // 行是顺序读的，游标 = 「到当前行为止最后一次声明」，开轮时快照进轮、行尾回写当前轮 ——
-      // 这样轮内取到的永远是**最后一次声明**（会话中途切分支/切权限，后面的才是当前值）。
-      const data = prev?.data || { cwd: '', title: '', lastPrompt: '', turns: [], emitted: 0, lastCum: 0 };
-      if (s <= off) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; }
-      try {
-        const rd = readCompleteLines(fp, off, s);
-        if (!rd) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); continue; } // 尚无完整行
-        const newOff = rd.newOff;
-        for (const line of rd.lines) {
-          if (!line.trim()) continue;
-          let j; try { j = JSON.parse(line); } catch { continue; }
-          if (j.cwd && !data.cwd) data.cwd = j.cwd;
-          // I15 工作指纹游标（2026-09-23）：git 分支 / 产品版本 / 权限模式。
-          //   gitBranch / version 在**几乎所有顶层行**上（user / assistant / attachment / system…）；
-          //   permissionMode 在 permission-mode 行（**无时间戳**，现有分支都不处理它，正好在此层收下）
-          //   与部分 user 行上。统一在这层更新游标：行是顺序读的，先声明、后续行覆盖，
-          //   最后一行 = 到当前为止的**最后一次声明**。轮内取最后一条（会话中途切分支/切权限，
-          //   后面的才是当前值）。qoder 转录没有这些字段 → 游标保持 undefined → 如实无此维度。
-          if (j.gitBranch) data.curBranch = String(j.gitBranch);
-          if (j.version) data.curVer = String(j.version);
-          if (j.permissionMode) data.curPerm = String(j.permissionMode);
-          // I14 会话命名：**产品自己起的标题**，源头一直有、只是以前没读 —— 会话列表里这 100 多个
-          // claude 会话以前全是裸 UUID（见 agent-log-ideas.md 的 I14）。
-          //   ai-title（本机 3718 条，{"aiTitle":"ZCode 日志数据源适配"}）是首选，质量就是给人看的会话名；
-          //   last-prompt（3737 条，用户最后一句原话）是次级兜底 —— qoder-cn 实测**只有它、没有 ai-title**。
-          // 两者都取**最后一条**：会话进行中产品会重写标题，后面的才是当前的。
-          // 这两行没有 timestamp，必须在下面取 ts 之前处理（它们不开轮、不进 lastTs）。
-          if (j.type === 'ai-title' && j.aiTitle) {
-            const s = String(j.aiTitle).replace(/\s+/g, ' ').trim();
-            if (s) data.title = s.slice(0, 60);
-          } else if (j.type === 'last-prompt' && j.lastPrompt) {
-            const s = String(j.lastPrompt).replace(/\s+/g, ' ').trim();
-            if (s) data.lastPrompt = s.slice(0, 60);
-          }
-          const ts = j.timestamp ? Date.parse(j.timestamp) : 0;
-          if (j.type === 'user') {
-            const content = j.message?.content;
-            if (claudeIsToolResultOnly(content)) continue; // 工具结果不开新轮
-            const text0 = claudeUserText(content);
-            if (!text0) continue;
-            if (claudeIsCommandText(text0)) continue; // 命令消息不算请求
-            // 用户中断（Esc）：转录里是一条 user 角色的 "[Request interrupted by user…]"，
-            // 它不是真实请求，但按「开卡标特殊状态」口径保留记录 —— aborted=true，页面灰显「已打断」。
-            const interrupted = /^\[Request interrupted by user( for tool use)?\]$/.test(text0.trim());
-            data.turns.push({
-              idx: data.turns.length, time: ts, lastTs: ts,
-              tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, ctxUsed: 0,
-              credits: 0, ctxRatio: 0, // qoder 专属，见 emitClaudeTurns
-              // I12 压缩画像：compacts / compPre / compPost 三家通用；compDrop / compMs 缺席保持
-              // null（源里没有这一位 ⇒ 不冒充 0），compAuto / compManual 是 trigger 的逐条计数。
-              compacts: 0, compPre: 0, compPost: 0, compDrop: null, compMs: null, compAuto: 0, compManual: 0,
-              models: [], mids: [], err: false, aborted: interrupted,
-              // I15：开轮时快照工作指纹游标（当前行已在上面更新过游标，快照即「本轮第一行的声明」；
-              // 之后每行行尾回写覆盖，最终 = 轮内最后一次声明）。
-              branch: data.curBranch, cliVer: data.curVer, permMode: data.curPerm,
-              preview: text0.replace(/\s+/g, ' ').slice(0, 300),
-              toolNames: {}, // R20：工具名去重计数（toolNameCounts 说的第二形态：逐行扫到就累计）
-            });
-          } else if (j.type === 'system' && j.subtype === 'compact_boundary' && data.turns.length) {
-            // 上下文压缩事件。这里**无条件**解析并累计到轮状态（claude 与 qoder 都会走到）。
-            // ⚠️ 2026-09-23 更正：本行原注释写「claude 转录没有这个 subtype」——**错的**。
-            //    本机实测 ~/.claude/projects 下有 39 条 compact_boundary（trigger auto/manual、
-            //    preTokens/postTokens、durationMs、cumulativeDroppedTokens 齐全）。
-            //    I12（2026-09-28）已把 emit 侧的 isQoder 守卫松开，落盘 turns 口径随之 bump 到 11。
-            const cur = data.turns[data.turns.length - 1];
-            const cm = j.compactMetadata || {};
-            cur.compacts++;
-            cur.compPre = cm.preTokens || 0;
-            cur.compPost = cm.postTokens || 0;
-            // I12 上下文压缩画像：把「压掉多少 / 等了多久 / 自动还是手动」也落下来。
-            //   compMs = durationMs（这次压缩的等待时长，claude 与 qoder 都有），按轮累加 —— 它本就是
-            //   逐事件的量，累加=「这轮一共等了多久」；
-            //   compDrop **只有 claude 源有**：源里的 `cumulativeDroppedTokens` 是**会话累计**（每压一次
-            //   往上叠，本机实测增量恰等于该次 pre − post），**不是**这次丢的量。所以按轮累加的是
-            //   「相邻事件累计值的增量」= 本轮真正丢掉的 token 数（一轮可能压不止一次才累加）。
-            //   ⚠️ 2026-09-28 修正：原写法直接把累计值逐条相加，于是每轮显示的是「到该轮为止的会话
-            //   运行总量」，会话小结再把逐轮值求和 ⇒ 约虚高 (k+1)/2 倍（本机 5 次压缩的会话
-            //   777,858 被读成 2,332,127，约 3×）。已在同一次未发版的 I12 内修正并 bump 到 12。
-            //   ⚠️ 缺席 ≠ 0：源里没有这一位就保持 null（emit 时落 undefined），
-            //   否则 qoder 会被读成「压过、却一个 token 都没丢」。
-            if (typeof cm.cumulativeDroppedTokens === 'number') {
-              cur.compDrop = (cur.compDrop || 0) + (cm.cumulativeDroppedTokens - (data.lastCum || 0));
-              data.lastCum = cm.cumulativeDroppedTokens;
-            }
-            if (typeof cm.durationMs === 'number') cur.compMs = (cur.compMs || 0) + cm.durationMs;
-            // trigger 逐条计数：页面要说清「自动压缩」还是「用户手动压的」；
-            // 认不出的取值两边都不计 —— 宁可少说，也不替源编一个。
-            if (cm.trigger === 'manual') cur.compManual++;
-            else if (cm.trigger === 'auto') cur.compAuto++;
-          } else if (j.type === 'system' && j.subtype === 'turn_duration' && data.turns.length) {
-            // I17 非 LLM 时间分解（2026-09-24）：产品在**每轮结束**时发 system/turn_duration，
-            // 自报 durationMs = 这一轮的**真实工作时间**（产品侧主动测量，剔除用户离开/隔夜的
-            // idle gap），messageCount = 本轮消息数。事件落点 = 轮末 ⇒ 记到当前打开的那一轮，
-            // 与 compact_boundary 同一条挂载逻辑（轮进行中读到的是上一轮的 turn_duration，
-            // 下一轮 user 消息还没发，所以挂在当前轮正好对上）。墙钟 dur 不动，rdur 并存。
-            const cur = data.turns[data.turns.length - 1];
-            cur.rdur = j.durationMs || 0;
-            cur.rdurMsg = j.messageCount || 0;
-          } else if (j.type === 'assistant' && data.turns.length) {
-            const cur = data.turns[data.turns.length - 1];
-            // 同一 message.id 可能因续写出现多行，去重避免 token 翻倍。
-            // 但 tool_use 是独立调用，不能因为 mid 重复就跳过整条消息：qoder-cn 在同一轮内所有 assistant 消息共享同一个 id，
-            // 若直接 continue 会把后续含 tool_use 的消息全部丢弃 → tools=0。
-            // 处理：mid 命中去重时只跳过 usage/calls/models（token 口径需要去重），tool_use 与时间戳照常累计。
-            const mid = j.message?.id;
-            let seenMid = false;
-            if (mid) {
-              if ((seenMid = cur.mids.includes(mid))) { /* duplicate – skip token fields */ }
-              else cur.mids.push(mid);
-            }
-            if (!seenMid) {
-              const u = j.message?.usage || {};
-              cur.tin += u.input_tokens || 0;
-              cur.tout += u.output_tokens || 0;
-              cur.tcache += (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-              const ctxNow = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-              if (ctxNow > 0) cur.ctxUsed = ctxNow;
-              cur.calls++;
-              const model = j.message?.model;
-              const mn = modelName(model);
-              if (mn && !cur.models.includes(mn)) cur.models.push(mn);
-            }
-            // qoder：token 全 0，真实用量在 credits（每次调用计费额）与 context_usage_ratio。
-            // 必须放在 mid 去重**之外**：qoder 同轮所有 assistant 消息共享同一个 id（见上方去重注释），
-            // 放进 seenMid 守卫里的话一轮只累计到第一次调用。claude 没有这两个字段（|| 0 无副作用），
-            // 其续写重复行即使带 usage 也不含 credits，不会重复计费。
-            {
-              const u = j.message?.usage || {};
-              cur.credits += u.credits || 0;
-              if (u.context_usage_ratio > 0) cur.ctxRatio = u.context_usage_ratio;
-            }
-            const blocks = j.message?.content;
-            if (Array.isArray(blocks)) {
-              for (const b of blocks) {
-                if (!b || b.type !== 'tool_use') continue;
-                cur.tools++;
-                const nm = typeof b.name === 'string' && b.name ? b.name : '?';
-                cur.toolNames[nm] = (cur.toolNames[nm] || 0) + 1;
-              }
-            }
-            if (j.isApiErrorMessage) cur.err = true;
-            if (ts) cur.lastTs = ts;
-          }
-          // I15：行尾把工作指纹游标回写到**当前轮**（若已开轮）—— 声明在开轮之后的行
-          // （permission-mode 无时间戳、可能落在 user 行之后；assistant 行也带 gitBranch/version）
-          // 也要让当前轮看到，保证「轮内最后一次声明」成立。快照与回写都做，游标本身也持久化。
-          if (data.turns.length) {
-            const curT = data.turns[data.turns.length - 1];
-            curT.branch = data.curBranch; curT.cliVer = data.curVer; curT.permMode = data.curPerm;
-          }
-        }
-        files.set(key, { agent, kind: 'claude', m, s, off: newOff, data });
-        markKind('claude');
-        // 从最后一个已发轮起重发（进行中的轮会被原地更新）
-        emitClaudeTurns(agent, fp, slug, data, Math.max(0, data.emitted - 1));
-        data.emitted = data.turns.length;
-      } catch {}
     }
   }
+}
+
+// I16：子 agent 转录旁边的那份 `<同名>.meta.json`。它是**唯一**能回答「这个子 agent 是干嘛的」的地方：
+//   {"agentType":"Explore","description":"Find docs referencing data dir","toolUseId":"…","spawnDepth":1}
+// 读不出来（没有 / 坏 JSON）就如实返回空 —— 谱系本身仍由目录层级给出，不因为缺这份文件而丢掉父子关系。
+// 名字有上限：description 可能是一整句派活原文，截到 80 字随条目下发（与 preview 同一条「够看就行」约定）。
+const claudeSubMetaCache = new Map();   // fp -> {m, v}
+function claudeSubMeta(dir, base) {
+  const fp = path.join(dir, base + '.meta.json');
+  let st; try { st = fs.statSync(fp); } catch { return {}; }
+  const hit = claudeSubMetaCache.get(fp);
+  if (hit && hit.m === st.mtimeMs && hit.s === st.size) return hit.v;
+  let v = {};
+  try {
+    const j = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    const desc = String(j.description || '').replace(/\s+/g, ' ').trim();
+    v = {
+      agentType: j.agentType ? String(j.agentType) : '',
+      label: desc ? desc.slice(0, 80) : '',
+      spawnDepth: Number(j.spawnDepth) > 0 ? Number(j.spawnDepth) : 0,
+    };
+  } catch { /* 坏 JSON：只丢描述，父子关系照旧由目录给出 */ }
+  if (claudeSubMetaCache.size > 256) claudeSubMetaCache.clear();
+  claudeSubMetaCache.set(fp, { m: st.mtimeMs, s: st.size, v });
+  return v;
+}
+
+// I16：子转录要继承**父会话的项目**，不能照抄自己的 cwd。
+// 为什么：claude 子 agent 的 cwd 常是父项目的**子目录**（本机实测 `F:\centos\agentLog\agent-acta`、
+// `…\agent-log-plugin\agent-log-hook`），而 project 会被归一化成 projectKey；两边一旦不同，服务端
+// 按 (agent, projectKey, key) 认父就查不到（agent-acta-server.mjs 的 sessionsAgg），这批子会话
+// 就如实降级成根 —— 树断掉、父行少一截合计（2026-09-28 实测 27 份里丢 10 份）。
+// 父的 cwd 取两条路，**都不依赖扫描顺序**：① 本进程已扫过这个父（内存态，热启动走这条）；
+//    ② 直接读父转录开头找第一条带 cwd 的行 —— 首扫分片下 `subagents/` 排在 `<会话>.jsonl` 前面
+//       （sliceFiles 先推目录项、再推它下面的子文件），内存态这时往往还没有。
+// 两条都拿不到（父转录不在盘上）→ 返回空，调用方如实退回自己的 cwd，不编一个项目出来。
+const claudeCwdCache = new Map();   // parentFp -> cwd
+function claudeParentProject(fp) {
+  const st = files.get(fp);
+  if (st?.data?.cwd) return st.data.cwd;
+  if (claudeCwdCache.has(fp)) return claudeCwdCache.get(fp);
+  let v = '';
+  try {
+    const fst = fs.statSync(fp);
+    const rd = readCompleteLines(fp, 0, Math.min(fst.size, 262144));
+    for (const line of (rd ? rd.lines : [])) {
+      if (!line.includes('"cwd"')) continue;
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      if (j.cwd) { v = String(j.cwd); break; }
+    }
+  } catch { /* 父转录读不动：如实留空 */ }
+  if (claudeCwdCache.size > 256) claudeCwdCache.clear();
+  claudeCwdCache.set(fp, v);
+  return v;
+}
+
+// 读一份 claude 转录（主转录或 subagents/*.jsonl）。sub 非空 = 这是子 agent 转录，带谱系上下文。
+export function scanClaudeFile(agent, fp, slug, sub) {
+  let fst; try { fst = fs.statSync(fp); } catch { return; }
+  const key = fp, m = fst.mtimeMs, s = fst.size;
+  const prev = files.get(key);
+  if (prev && prev.m === m && prev.s === s) {
+    // 重启后 entries 为空但 files 状态被恢复：从状态直接重建条目，不重扫文件
+    if (prev.data?.turns?.length && !entries.has(claudeIdBase(fp) + (prev.data.turns.length - 1))) emitClaudeTurns(agent, fp, slug, prev.data, 0);
+    return;
+  }
+  const off = prev?.off || 0;
+  // title / lastPrompt 是 I14 加的会话名（老 state 没有这两个键，undefined 即「还没读到」）
+  // curBranch / curVer / curPerm 是 I15 加的工作指纹游标（git 分支 / 产品版本 / 权限模式）：
+  // 行是顺序读的，游标 = 「到当前行为止最后一次声明」，开轮时快照进轮、行尾回写当前轮 ——
+  // 这样轮内取到的永远是**最后一次声明**（会话中途切分支/切权限，后面的才是当前值）。
+  const data = prev?.data || { cwd: '', title: '', lastPrompt: '', turns: [], emitted: 0, lastCum: 0 };
+  // I16：谱系只认**子转录**这一层（主转录 link = null = 根会话）。link 随 index 一起落，
+  // 老 index 没有 link ⇒ 恢复出来就是根会话 —— 与「老会话本来也没扫过子转录」自洽。
+  if (sub) {
+    const meta = claudeSubMeta(sub.dir, path.basename(fp, '.jsonl'));
+    data.link = {
+      parent: sub.parentSess,
+      depth: meta.spawnDepth > 0 ? meta.spawnDepth : 1,
+      label: meta.label,
+      // 继承父项目的 cwd（拿不到则空串，emitClaudeTurns 退回自己的 cwd）
+      project: sub.parentFp ? claudeParentProject(sub.parentFp) : '',
+      agentType: meta.agentType,
+    };
+  }
+  if (s <= off) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); return; }
+  try {
+    const rd = readCompleteLines(fp, off, s);
+    if (!rd) { files.set(key, { agent, kind: 'claude', m, s, off, data }); markKind('claude'); return; } // 尚无完整行
+    const newOff = rd.newOff;
+    for (const line of rd.lines) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      if (j.cwd && !data.cwd) data.cwd = j.cwd;
+      // I15 工作指纹游标（2026-09-23）：git 分支 / 产品版本 / 权限模式。
+      //   gitBranch / version 在**几乎所有顶层行**上（user / assistant / attachment / system…）；
+      //   permissionMode 在 permission-mode 行（**无时间戳**，现有分支都不处理它，正好在此层收下）
+      //   与部分 user 行上。统一在这层更新游标：行是顺序读的，先声明、后续行覆盖，
+      //   最后一行 = 到当前为止的**最后一次声明**。轮内取最后一条（会话中途切分支/切权限，
+      //   后面的才是当前值）。qoder 转录没有这些字段 → 游标保持 undefined → 如实无此维度。
+      if (j.gitBranch) data.curBranch = String(j.gitBranch);
+      if (j.version) data.curVer = String(j.version);
+      if (j.permissionMode) data.curPerm = String(j.permissionMode);
+      // I14 会话命名：**产品自己起的标题**，源头一直有、只是以前没读 —— 会话列表里这 100 多个
+      // claude 会话以前全是裸 UUID（见 agent-log-ideas.md 的 I14）。
+      //   ai-title（本机 3718 条，{"aiTitle":"ZCode 日志数据源适配"}）是首选，质量就是给人看的会话名；
+      //   last-prompt（3737 条，用户最后一句原话）是次级兜底 —— qoder-cn 实测**只有它、没有 ai-title**。
+      // 两者都取**最后一条**：会话进行中产品会重写标题，后面的才是当前的。
+      // 这两行没有 timestamp，必须在下面取 ts 之前处理（它们不开轮、不进 lastTs）。
+      if (j.type === 'ai-title' && j.aiTitle) {
+        const s = String(j.aiTitle).replace(/\s+/g, ' ').trim();
+        if (s) data.title = s.slice(0, 60);
+      } else if (j.type === 'last-prompt' && j.lastPrompt) {
+        const s = String(j.lastPrompt).replace(/\s+/g, ' ').trim();
+        if (s) data.lastPrompt = s.slice(0, 60);
+      }
+      const ts = j.timestamp ? Date.parse(j.timestamp) : 0;
+      if (j.type === 'user') {
+        const content = j.message?.content;
+        if (claudeIsToolResultOnly(content)) continue; // 工具结果不开新轮
+        const text0 = claudeUserText(content);
+        if (!text0) continue;
+        if (claudeIsCommandText(text0)) continue; // 命令消息不算请求
+        // 用户中断（Esc）：转录里是一条 user 角色的 "[Request interrupted by user…]"，
+        // 它不是真实请求，但按「开卡标特殊状态」口径保留记录 —— aborted=true，页面灰显「已打断」。
+        const interrupted = /^\[Request interrupted by user( for tool use)?\]$/.test(text0.trim());
+        data.turns.push({
+          idx: data.turns.length, time: ts, lastTs: ts,
+          tin: 0, tout: 0, tcache: 0, tools: 0, calls: 0, ctxUsed: 0,
+          credits: 0, ctxRatio: 0, // qoder 专属，见 emitClaudeTurns
+          // I12 压缩画像：compacts / compPre / compPost 三家通用；compDrop / compMs 缺席保持
+          // null（源里没有这一位 ⇒ 不冒充 0），compAuto / compManual 是 trigger 的逐条计数。
+          compacts: 0, compPre: 0, compPost: 0, compDrop: null, compMs: null, compAuto: 0, compManual: 0,
+          models: [], mids: [], err: false, aborted: interrupted,
+          // I15：开轮时快照工作指纹游标（当前行已在上面更新过游标，快照即「本轮第一行的声明」；
+          // 之后每行行尾回写覆盖，最终 = 轮内最后一次声明）。
+          branch: data.curBranch, cliVer: data.curVer, permMode: data.curPerm,
+          preview: text0.replace(/\s+/g, ' ').slice(0, 300),
+          toolNames: {}, // R20：工具名去重计数（toolNameCounts 说的第二形态：逐行扫到就累计）
+        });
+      } else if (j.type === 'system' && j.subtype === 'compact_boundary' && data.turns.length) {
+        // 上下文压缩事件。这里**无条件**解析并累计到轮状态（claude 与 qoder 都会走到）。
+        // ⚠️ 2026-09-23 更正：本行原注释写「claude 转录没有这个 subtype」——**错的**。
+        //    本机实测 ~/.claude/projects 下有 39 条 compact_boundary（trigger auto/manual、
+        //    preTokens/postTokens、durationMs、cumulativeDroppedTokens 齐全）。
+        //    I12（2026-09-28）已把 emit 侧的 isQoder 守卫松开，落盘 turns 口径随之 bump 到 11。
+        const cur = data.turns[data.turns.length - 1];
+        const cm = j.compactMetadata || {};
+        cur.compacts++;
+        cur.compPre = cm.preTokens || 0;
+        cur.compPost = cm.postTokens || 0;
+        // I12 上下文压缩画像：把「压掉多少 / 等了多久 / 自动还是手动」也落下来。
+        //   compMs = durationMs（这次压缩的等待时长，claude 与 qoder 都有），按轮累加 —— 它本就是
+        //   逐事件的量，累加=「这轮一共等了多久」；
+        //   compDrop **只有 claude 源有**：源里的 `cumulativeDroppedTokens` 是**会话累计**（每压一次
+        //   往上叠，本机实测增量恰等于该次 pre − post），**不是**这次丢的量。所以按轮累加的是
+        //   「相邻事件累计值的增量」= 本轮真正丢掉的 token 数（一轮可能压不止一次才累加）。
+        //   ⚠️ 2026-09-28 修正：原写法直接把累计值逐条相加，于是每轮显示的是「到该轮为止的会话
+        //   运行总量」，会话小结再把逐轮值求和 ⇒ 约虚高 (k+1)/2 倍（本机 5 次压缩的会话
+        //   777,858 被读成 2,332,127，约 3×）。已在同一次未发版的 I12 内修正并 bump 到 12。
+        //   ⚠️ 缺席 ≠ 0：源里没有这一位就保持 null（emit 时落 undefined），
+        //   否则 qoder 会被读成「压过、却一个 token 都没丢」。
+        if (typeof cm.cumulativeDroppedTokens === 'number') {
+          cur.compDrop = (cur.compDrop || 0) + (cm.cumulativeDroppedTokens - (data.lastCum || 0));
+          data.lastCum = cm.cumulativeDroppedTokens;
+        }
+        if (typeof cm.durationMs === 'number') cur.compMs = (cur.compMs || 0) + cm.durationMs;
+        // trigger 逐条计数：页面要说清「自动压缩」还是「用户手动压的」；
+        // 认不出的取值两边都不计 —— 宁可少说，也不替源编一个。
+        if (cm.trigger === 'manual') cur.compManual++;
+        else if (cm.trigger === 'auto') cur.compAuto++;
+      } else if (j.type === 'system' && j.subtype === 'turn_duration' && data.turns.length) {
+        // I17 非 LLM 时间分解（2026-09-24）：产品在**每轮结束**时发 system/turn_duration，
+        // 自报 durationMs = 这一轮的**真实工作时间**（产品侧主动测量，剔除用户离开/隔夜的
+        // idle gap），messageCount = 本轮消息数。事件落点 = 轮末 ⇒ 记到当前打开的那一轮，
+        // 与 compact_boundary 同一条挂载逻辑（轮进行中读到的是上一轮的 turn_duration，
+        // 下一轮 user 消息还没发，所以挂在当前轮正好对上）。墙钟 dur 不动，rdur 并存。
+        const cur = data.turns[data.turns.length - 1];
+        cur.rdur = j.durationMs || 0;
+        cur.rdurMsg = j.messageCount || 0;
+      } else if (j.type === 'assistant' && data.turns.length) {
+        const cur = data.turns[data.turns.length - 1];
+        // 同一 message.id 可能因续写出现多行，去重避免 token 翻倍。
+        // 但 tool_use 是独立调用，不能因为 mid 重复就跳过整条消息：qoder-cn 在同一轮内所有 assistant 消息共享同一个 id，
+        // 若直接 continue 会把后续含 tool_use 的消息全部丢弃 → tools=0。
+        // 处理：mid 命中去重时只跳过 usage/calls/models（token 口径需要去重），tool_use 与时间戳照常累计。
+        const mid = j.message?.id;
+        let seenMid = false;
+        if (mid) {
+          if ((seenMid = cur.mids.includes(mid))) { /* duplicate – skip token fields */ }
+          else cur.mids.push(mid);
+        }
+        if (!seenMid) {
+          const u = j.message?.usage || {};
+          cur.tin += u.input_tokens || 0;
+          cur.tout += u.output_tokens || 0;
+          cur.tcache += (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+          const ctxNow = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+          if (ctxNow > 0) cur.ctxUsed = ctxNow;
+          cur.calls++;
+          const model = j.message?.model;
+          const mn = modelName(model);
+          if (mn && !cur.models.includes(mn)) cur.models.push(mn);
+        }
+        // qoder：token 全 0，真实用量在 credits（每次调用计费额）与 context_usage_ratio。
+        // 必须放在 mid 去重**之外**：qoder 同轮所有 assistant 消息共享同一个 id（见上方去重注释），
+        // 放进 seenMid 守卫里的话一轮只累计到第一次调用。claude 没有这两个字段（|| 0 无副作用），
+        // 其续写重复行即使带 usage 也不含 credits，不会重复计费。
+        {
+          const u = j.message?.usage || {};
+          cur.credits += u.credits || 0;
+          if (u.context_usage_ratio > 0) cur.ctxRatio = u.context_usage_ratio;
+        }
+        const blocks = j.message?.content;
+        if (Array.isArray(blocks)) {
+          for (const b of blocks) {
+            if (!b || b.type !== 'tool_use') continue;
+            cur.tools++;
+            const nm = typeof b.name === 'string' && b.name ? b.name : '?';
+            cur.toolNames[nm] = (cur.toolNames[nm] || 0) + 1;
+          }
+        }
+        if (j.isApiErrorMessage) cur.err = true;
+        if (ts) cur.lastTs = ts;
+      }
+      // I15：行尾把工作指纹游标回写到**当前轮**（若已开轮）—— 声明在开轮之后的行
+      // （permission-mode 无时间戳、可能落在 user 行之后；assistant 行也带 gitBranch/version）
+      // 也要让当前轮看到，保证「轮内最后一次声明」成立。快照与回写都做，游标本身也持久化。
+      if (data.turns.length) {
+        const curT = data.turns[data.turns.length - 1];
+        curT.branch = data.curBranch; curT.cliVer = data.curVer; curT.permMode = data.curPerm;
+      }
+    }
+    files.set(key, { agent, kind: 'claude', m, s, off: newOff, data });
+    markKind('claude');
+    // 从最后一个已发轮起重发（进行中的轮会被原地更新）
+    emitClaudeTurns(agent, fp, slug, data, Math.max(0, data.emitted - 1));
+    data.emitted = data.turns.length;
+  } catch {}
 }
 
 // 详情：重读转录按 src.turn 过滤。开轮判定与扫描侧走同一套谓词（claudeUserText /

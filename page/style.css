@@ -271,6 +271,9 @@ h1{font-size:20px;font-weight:700;color:var(--text);line-height:1.3}
 .tag-plain{color:var(--secondary);background:#f2f3f5;font-weight:500}
 /* I17 非 LLM 时间分解：卡片上「实际」真实工作时间徽章，比墙钟主 tag 更哑，只作对比不作主读 */
 .tag-rdur{color:var(--placeholder);background:transparent;border:1px dashed var(--border-light);font-weight:400}
+/* I16/D2：时间未知的轮（atomcode 那批 .jsonl 0 字节 / turn_id 缺失的轮）—— 哑色虚线标签，
+   与「实际」徽章同一档视觉，别用错误色：它不是故障，是源里没有这个信息。 */
+.tag-unknown{color:var(--placeholder);background:transparent;border:1px dashed var(--border-light);font-weight:400;font-size:11.5px;padding:0 4px;border-radius:3px}
 
 /* I9 两轮 diff：卡片顶行的「对比」按钮（未选中 = 常规态，选中 = 高亮描边） */
 .cmp-pick{font-size:12px;font-weight:600;cursor:pointer;border-radius:20px;padding:2px 10px;line-height:18px;white-space:nowrap;
@@ -572,9 +575,32 @@ h4 .copy-btn:hover{background:var(--panel);border-color:var(--primary)}
 .sv-item-2{font-size:11.5px;color:var(--placeholder);margin:2px 0 0 17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sv-item-3{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--secondary);margin:3px 0 0 17px;font-variant-numeric:tabular-nums}
 .sv-item-n{margin-left:auto;color:var(--placeholder)}
+/* I16 子 agent 拓扑：列表里的子会话缩进 + 折线前缀（层级判据来自服务端的显式谱系 parentKey，
+   认不出父的那些照旧平铺）。合计那一格只在真有子会话时出现，用哑色副文本，不跟本体的数抢注意力。 */
+.sv-item.sub{padding-left:20px}
+.sv-item.sub .sv-item-2,.sv-item.sub .sv-item-3,.sv-item.sub .sv-item-4{margin-left:17px}
+.sv-sub-branch{color:var(--placeholder);font-family:monospace;flex:none;margin-left:-11px}
+.sv-item-sub{color:var(--placeholder)}
 .sv-item-4{margin:3px 0 0 17px}
 .sv-head{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .sv-title{font-size:17px;font-weight:700;color:var(--text);line-height:1.35;word-break:break-all}
+
+/* I16 子 agent 拓扑：右栏顶部的「父会话 / 子 agent」块。左边一条竖线表示这是谱系不是普通统计条，
+   与 .sess-sum 那排数字在视觉上分开（后者是「花了多少」，这里是「这些东西是谁跟谁」）。 */
+.sv-tree{margin:0 0 12px;padding:8px 10px;border-left:2px solid var(--border-light);background:var(--panel);border-radius:0 6px 6px 0}
+.sv-tree-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--secondary)}
+.sv-tree-row+.sv-tree-row{margin-top:5px}
+.sv-tree-k{color:var(--placeholder);flex:none}
+.sv-tree-link{color:var(--primary);cursor:pointer;text-decoration:none;font-family:monospace;word-break:break-all}
+.sv-tree-link:hover{text-decoration:underline}
+.sv-tree-note{color:var(--placeholder);font-size:11.5px}
+.sv-tree-sub{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:520px}
+.sv-tree-kids{display:block}
+.sv-tree-kid{display:flex;align-items:center;gap:7px;padding:3px 6px;margin-top:4px;border-radius:6px;cursor:pointer;background:var(--card);border:1px solid var(--border-light)}
+.sv-tree-kid:hover{border-color:var(--primary)}
+.sv-tree-kid.err{border-left:3px solid var(--red)}
+.sv-tree-kid-t{font-size:12px;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sv-tree-kid-n{margin-left:auto;font-size:11.5px;color:var(--placeholder);font-variant-numeric:tabular-nums;flex:none}
 
 /* 概览条：定宽容器内**按真实时间比例**落点（同 .st-mtrack / .st-mseg 的「按比例分段 + 段间 2px 缝」，
    见 :422-426），但位置由时间决定而不是等分 —— 轮与轮之间可能有真实的挂机空档，等分会把空档画成工作。

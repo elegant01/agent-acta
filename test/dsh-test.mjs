@@ -165,10 +165,17 @@ function realSessions() {
     for (const sess of fs.readdirSync(sd)) {
       const dir = path.join(sd, sess);
       if (!fs.statSync(dir).isDirectory()) continue;
-      for (const n of ['session.v3.jsonl.zstd', 'session.jsonl.zstd']) {
-        const fp = path.join(dir, n);
-        if (fs.existsSync(fp)) { out.push({ fp, slug, sess, file: n }); break; }
+      // 会话文件名带格式版本（v3 / v4 …），取版本号最高的一份 —— 这里**独立**再写一遍同样的选法，
+      // 不 import 服务的 dshSessionFile：一旦两边选法分道扬镳（比如服务又写死了某个版本），
+      // 条目数对账那一项必须能红，而不是跟着服务一起错。
+      let best = '', bestRank = -2;
+      for (const n of fs.readdirSync(dir)) {
+        const m = /^session(?:\.v(\d+))?\.jsonl\.zstd$/.exec(n);
+        if (!m) continue;
+        const rank = m[1] ? Number(m[1]) : -1;
+        if (rank > bestRank) { bestRank = rank; best = n; }
       }
+      if (best && fs.statSync(path.join(dir, best)).isFile()) out.push({ fp: path.join(dir, best), slug, sess, file: best });
     }
   }
   return out;
@@ -307,11 +314,23 @@ try {
   // 不能把整个会话判成坏的、也不能凭空多出轮次。断言「服务扫出来的 == 独立解码器在同一份
   // 截断字节上算出来的」，两边都不许对半帧做特殊照顾。
   console.log('\n⑤ 半帧（把一个会话截断到 60%，模拟扫描时正好撞上未写完的帧）');
-  const victim = realSessions()[0];
+  // ⚠️ victim 必须是**多帧**文件：这一组要的是「完整帧照解、半帧被跳过」，所以 60% 之后得还剩完整的帧。
+  // 不能像从前那样取 `realSessions()[0]` —— 会话目录按 uuid 排，随时可能冒出一个**刚建好、只有一帧
+  // （实测 325 字节）**的新会话排在首位，60% 把它整个切没，这一组就变成「拿空文件对账」而假红
+  // （2026-09-28 v4 会话立即可见后当场踩到）。按 magic 帧数降序取最耐切的那份。
+  const ranked = realSessions().map(s => {
+    let magics = 0;
+    try { magics = exactRangeDecode(fs.readFileSync(s.fp)).magics; } catch {}
+    return { s, magics };
+  }).sort((a, b) => b.magics - a.magics);
+  check(!!ranked[0] && ranked[0].magics >= 2, '对账集合里存在多帧会话，半帧样本才立得住',
+    '最多帧 ' + (ranked[0] ? ranked[0].magics : 0) + ' 帧');
+  const victim = ranked[0].s;
   const whole = fs.readFileSync(victim.fp);
   fs.writeFileSync(victim.fp, whole.subarray(0, Math.floor(whole.length * 0.6)));
   const exp5 = expectTurns(victim.fp);
-  console.log('   截断：' + whole.length + ' → ' + fs.statSync(victim.fp).size + ' 字节，期望 ' + exp5.turns.length + ' 轮');
+  console.log('   截断：' + victim.sess.slice(0, 24) + ' 原 ' + ranked[0].magics + ' 帧 · ' +
+    whole.length + ' → ' + fs.statSync(victim.fp).size + ' 字节，期望 ' + exp5.turns.length + ' 轮');
   check(exp5.turns.length > 0, '截断后仍能解出完整的帧（不是整个会话作废）', exp5.turns.length + ' 轮');
   seedConfig({});   // 空配置 → 走自动发现
   U = await boot();

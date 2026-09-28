@@ -144,7 +144,10 @@ AACTA.LogCard = {
       </div>
 
       <div class="card-foot">
-        <span>{{ fmtTime(e.time) }}</span>
+        <!-- I16/D2：时间未知的轮如实标出来，不印 1970。atomcode 里这类轮本机占 44.6%
+             （.jsonl 0 字节 / turn_id 在 jsonl 里不存在），回落 updated_at 会假装它们同时发生。 -->
+        <span v-if="e.timeUnknown" class="tag-unknown" title="这一轮拿不到时间戳（源里没有可用的轮时间），不拿会话更新时刻冒充；它不参与按天统计与时间排序">时间未知</span>
+        <span v-else>{{ fmtTime(e.time) }}</span>
         <!-- R6：session 可点击 → 会话时间线弹层（stop 防止触发卡片展开） -->
         <span class="r"><span class="sess-link" title="查看该会话完整时间线" @click.stop="$emit('open-session', e.session, e.agent, e.project)">{{ e.project }} · {{ e.session || '(无会话)' }}</span></span>
       </div>

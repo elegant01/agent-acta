@@ -107,7 +107,7 @@
       :tool-json-fold="toolJsonFold" :call-open="callOpen"
       @toggle-turn="sessToggleTurn" @event-click="sessEventClick" @ov-click="sessOvClick"
       @chart-go="sessChartGo" @collapse-turn="sessCollapseTurn" @load-full="sessLoadFull"
-      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut"></aa-sess-view>
+      @fold-json="toggleJsonFold" @fold-callout="toggleCallOut" @open-session="openSessionByKey"></aa-sess-view>
     </div>
   </div>
 
@@ -621,6 +621,26 @@ const app = createApp({
         sessCur.value = null;
         ElMessage.error('会话加载失败：' + e.message);
       } finally { if (my === sessSeq) sessCurLoading.value = false; }
+    }
+
+    // I16 子 agent 拓扑：从「父会话 / 子 agent」那两条链接跳过去。
+    // 传的是一个**会话 key**（不是列表项），所以 agent / project 从当前这一屏拿 —— session 值跨
+    // agent、跨项目都不唯一（server 的聚合键就带着这两维），只按 key 打开会跳错人。
+    // 优先复用列表里那一项（能连带把左栏选中态对上）；列表里没有（父会话被时间范围筛掉了）时
+    // 就拿当前会话的 agent/projectKey 兜一个最小项出来 —— 跳过去仍能看，只是左栏不一定高亮。
+    function openSessionByKey(key) {
+      if (!key) return;
+      const k = String(key);
+      const hit = sessList.value.find(s => s.key === k && s.agent === (sessPick.value && sessPick.value.agent)
+        && s.projectKey === (sessPick.value && sessPick.value.projectKey));
+      if (hit) return pickSession(hit);
+      const c = sessCur.value;
+      if (!c) return;
+      pickSession({
+        key: k, agent: c.agent || (sessPick.value && sessPick.value.agent) || '',
+        project: c.project || '', projectKey: c.projectKey || '', name: null,
+        _sid: (c.agent || '') + '\u0000' + (c.projectKey || '') + '\u0000' + k,
+      });
     }
 
     // 展开 / 折叠一轮。forceOpen = 从概览条点过来的「定位」：已经展开就只滚动，不把它又折回去。
@@ -1937,7 +1957,7 @@ const app = createApp({
       ctxwVisible, refreshCtxUnfilled, ctxUnfilled,
       // R6 会话视图（view='sess'）：状态、派生量、以及那几个动作都要在这里露出去
       view, switchView, loadSessions, sessList, sessListLoading, sessListCapped, sessListError,
-      sessSearch, sessSort, sessListFiltered, sessPick, pickSession, sessCur, sessCurLoading,
+      sessSearch, sessSort, sessListFiltered, sessPick, pickSession, openSessionByKey, sessCur, sessCurLoading,
       sessOpen, sessToggleTurn, sessDetail, sessFullIds, sessLoadFull, sessHi, sessEventClick,
       sessCursor, sessSpan, sessFrom, sessTo, sessHasEvents, sessOvTurns, sessOvEvents, sessEvIndex, sessEvRows, sessOvClick,
       sessChart, sessChartOpen, sessChartGo, sessCollapseTurn,

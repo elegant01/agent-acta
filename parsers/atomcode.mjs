@@ -152,16 +152,35 @@ export function datalogCalls(src, fallbackModel) {
 // ---------------- 条目生成 ----------------
 export function expandMeta(agent, metaPath, base, jsonlRef, data) {
   const jsonlPath = jsonlRef ? jsonlRef[0] : metaPath.slice(0, -5) + '.jsonl';
-  const turnTs = jsonlRef ? (files.get(jsonlRef[0])?.data?.turnTs || {}) : {};
-  const preview = jsonlRef ? (files.get(jsonlRef[0])?.data?.preview || {}) : {};
+  const jdata = jsonlRef ? files.get(jsonlRef[0])?.data : null;
+  const turnTs = jdata?.turnTs || {};
+  const preview = jdata?.preview || {};
   const md5ish = metaPath.replace(/[\\/:]/g, '~');
   for (const t of data.turns) {
     // 确定性 id：meta 每轮都会变、会重扫，自增 id 会导致同一轮重复灌入（曾放大到 67 份）
     const id = 'a#' + md5ish + '#' + t.turn_id;
+    // I16 / D1：`time` 一律取**轮起点**，与全项目口径一致（claude / dsh / zcode / codex 全取起点）。
+    //   以前写的是 `turnTs[t.turn_id]`，而 jsonl 的 `ts` 是**轮结束**时刻（对账 ts − started_at
+    //   ≈ duration_ms，本机 773 条样本平均偏差 15ms 证实）⇒ atomcode 是唯一一家取终点的，
+    //   卡片/会话页显示的时间戳整体偏一个轮长、按天分桶也跟着偏。
+    //   jsonl 里**同时**有 started_at（起点）与 ts（终点）：优先取 started_at，拿不到才退 ts − dur
+    //   （dur = meta 的 duration_ms，本身就是「终点−起点」），两者都拿不到才算时间未知。
+    // I16 / D2：拿不到时间时**不再沉默回落 updated_at**。那会让同一会话几十轮全塌成同一时刻
+    //   （本机 2391/3492 轮 = 68.5% 是这么来的），页面看上去「这些轮同时发生」，而真相是「不知道」。
+    //   改成落 `timeUnknown: true` + time=0 —— 页面按「时间未知」如实标注并把它排到最后，
+    //   不拿会话更新时刻冒充轮时间。这是前置闸那条「排除时间未知的轮」的落点。
+    const end = Number(turnTs[t.turn_id]);
+    const start = Number(jdata?.turnStart?.[t.turn_id]);
+    const dur = Number(t.dur) || 0;
+    let time = 0, unknown = false;
+    if (start > 0) time = start;
+    else if (end > 0) time = Math.max(0, end - dur);
+    else unknown = true;
     addEntry(id, {
       agent, project: data.project || '(未知项目)', session: data.name || base,
-      time: turnTs[t.turn_id] || data.updated || data.created || 0,
-      dur: t.dur, status: t.errored ? 'error' : 'ok',
+      time, dur: t.dur, status: t.errored ? 'error' : 'ok',
+      // 时间未知的轮如实标注：页面据此不拿它做时间轴/拓扑排序，也不并进按天分桶的假位置。
+      timeUnknown: unknown ? true : undefined,
       // total 与别家口径统一：轮内各次调用的累加（meta 的 model_usage 本来就是按轮累加的）。
       // ⚠️ 不能再用 meta.total_tokens 当 total —— 实测它 = **末轮 prompt+completion**（986 个样本 985 个精确相等），
       // 语义是「这一轮结束时的上下文占用」，跟 tin/tout/tcache（各轮累加）不是一个量纲。
@@ -172,7 +191,7 @@ export function expandMeta(agent, metaPath, base, jsonlRef, data) {
       // round_count 就是轮内 LLM 调用次数（拿 datalog 的逐轮块数对过：1015 轮里 896 轮精确相等，
       // 少数差 1 是被打断没跑完的那轮）——以前写死 null 让「N 次 LLM」徽章一直不显示，数字其实一直在手上
       rounds: t.rounds, tools: t.tools, calls: t.rounds,
-      toolNames: (jsonlRef ? (files.get(jsonlRef[0])?.data?.toolNames || {})[t.turn_id] : null) || {},
+      toolNames: (jdata?.toolNames || {})[t.turn_id] || {},
       models: t.models, preview: preview[t.turn_id] || '',
     }, { file: jsonlPath, turn: Number(t.turn_id), kind: 'atomcode' });
   }
@@ -193,7 +212,7 @@ export function scanAtomcodeDir(agent, names, dir) {
     const prev = files.get(key);
     if (prev && prev.m === m && prev.s === s) continue;
     const off = prev?.off || 0;
-    let data = prev?.data || { turnTs: {}, preview: {}, toolNames: {} };
+    let data = prev?.data || { turnTs: {}, turnStart: {}, preview: {}, toolNames: {} };
     if (s <= off) continue;
     try {
       // 只推进到最后一个完整行，避免半截行被吞（旧版 off=size+shift 每次追加丢一条）
@@ -201,10 +220,15 @@ export function scanAtomcodeDir(agent, names, dir) {
       if (!rd) { files.set(key, { agent, kind: 'jsonl', m, s, off, data }); continue; }
       const newOff = rd.newOff;
       for (const line of rd.lines) {
-        const tm = line.match(/"turn_id":(\d+)/), tsm = line.match(/"ts":(\d+)/);
-        if (!tm || !tsm) continue;
+        // I16 / D1：`ts` 是**轮结束**时刻、`started_at` 才是**轮起点**（全项目口径取起点）。
+        // 两个都收下来，emit 时优先用 started_at（见 expandMeta），拿不到才退 `ts − duration_ms`。
+        // 老 state 没有 turnStart ⇒ 缺这一位时回落仍成立，不会把已有的轮时间弄丢。
+        const tm = line.match(/"turn_id":(\d+)/), tsm = line.match(/"ts":(\d+)/), sam = line.match(/"started_at":(\d+)/);
+        if (!tm || (!tsm && !sam)) continue;
         const tid = tm[1];
-        if (!data.turnTs[tid]) data.turnTs[tid] = Number(tsm[1]);
+        if (tsm && !data.turnTs[tid]) data.turnTs[tid] = Number(tsm[1]);
+        if (!data.turnStart) data.turnStart = {};
+        if (sam && !data.turnStart[tid]) data.turnStart[tid] = Number(sam[1]);
         if (!data.preview[tid]) {
           const um = line.match(/"user":"((?:[^"\\]|\\.)*)"/);
           if (um) data.preview[tid] = um[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').replace(/\\u[\dA-Fa-f]{4}/g, '·').slice(0, 200);

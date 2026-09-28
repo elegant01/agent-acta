@@ -26,6 +26,9 @@ AACTA.DialogStats = {
       <span v-if="stats.label !== '全部时间'">（可统计的数据本身受左侧「时间范围 = {{ stats.label }}」限制）</span>
       <!-- 跨度大到只统计了最近 400 天时说出来：上限本身是防病态跨度的，但少算了哪一段必须让用户知道 -->
       <span v-if="stats.daysCapped" style="color:#c26a1b">⚠ 跨度超过 400 天，只统计了最近 400 天。</span>
+      <!-- I16/D2：时间未知的轮不进这张按天图（它们没有可用的时间戳）。不说明的话，
+           合计会比上面那个条数少一截，读起来像漏算 —— 那是把「不知道」读成了「丢了」。 -->
+      <span v-if="stats.timeUnknown" style="color:#c26a1b" title="源里没有这些轮的时间戳（atomcode 的 .jsonl 0 字节 / turn_id 在 jsonl 里不存在）。它们仍在列表与卡片里，只是不参与按天统计与时间排序——不拿会话更新时刻冒充轮时间。">⚠ 另有 <b>{{ stats.timeUnknown }}</b> 轮时间未知，未计入下面的按天统计。</span>
     </div>
     <el-skeleton v-if="stats.loading" :rows="7" animated></el-skeleton>
     <el-alert v-else-if="stats.error" :title="stats.error" type="error" :closable="false" show-icon></el-alert>
@@ -354,6 +357,7 @@ AACTA.DialogStats = {
       viewN: 7, viewEnd: null,   // 图表可视窗口：默认最近 7 天；viewEnd=null = 贴最新一侧
       modelsLoading: false, modelError: '',   // 按模型跟着窗口重新取数（服务端聚合，前端切不了）
       models: [], modelTotals: {}, noModel: 0, multi: 0,   // 按模型那一块（/api/models）
+      daysCapped: 0, timeUnknown: 0,   // 按天统计的两个「少算了什么」：跨度截断 / 时间未知的轮（I16/D2）
     });
     const hoverDay = Vue.ref('');
     // 段高（%）超过它才在段之间留 2px 缝：约等于 5px（图表内容高 123px）。
@@ -376,6 +380,7 @@ AACTA.DialogStats = {
         stats.totals = j.totals || {};
         stats.label = j.label || '全部时间';
         stats.daysCapped = j.daysCapped || 0;
+        stats.timeUnknown = j.timeUnknown || 0;   // I16/D2：未计入按天统计的时间未知轮数（如实说明）
         stats.filterText = r.filterText || '';   // 记下「这份数字是按什么筛出来的」，中途改筛选也不会让已显示的数字对不上
         hoverDay.value = '';
         stats.tab = 'day';

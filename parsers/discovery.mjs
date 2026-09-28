@@ -473,16 +473,28 @@ export function hasKimiSessions(base) {
 // dsh 会被认成 atomcode，而 atomcode 的解析器一个文件都匹配不到 → 侧栏 0 条、且完全静默
 // （这正是 kimi 当初的处境，见 sniffBase 里那段）。判据因此必须排在兜底前面。
 //
-// 一个会话目录里**可能同时躺着两份**：session.v3.jsonl.zstd（当前格式）与 session.jsonl.zstd
-// （格式迁移前的残留，实测只有会话头 + 几条配置事件、没有轮次）。两个都在时以 .v3 为准。
-const DSH_SESSION_FILES = ['session.v3.jsonl.zstd', 'session.jsonl.zstd'];
+// 会话文件名**带格式版本**（dsh 自己升版就改名）：实测 v3，2026-09-28 起落 v4。
+//   · 同目录里可能同时躺着多份，取**版本号最高**的那份；
+//   · 早期格式 session.jsonl.zstd（无版本号）是迁移前残留（实测只有会话头 + 几条配置事件、
+//     没有轮次），永远排最后兜底。
+// ⚠️ 曾经把版本号**写死**成 v3（`['session.v3.jsonl.zstd', …]`）：dsh 一升到 v4，新会话就整批
+// 静默消失 —— 症状是「聊了一下午，面板今天 0 条」，而解析器本身完全读得动 v4（事件类型与 v3 同构，
+// 多出来的 request/header、system/message 等新类型本就被忽略）。所以这里**不许再写死版本号**。
+const DSH_SESSION_RE = /^session(?:\.v(\d+))?\.jsonl\.zstd$/;
+const DSH_PLAIN_RANK = -1;   // 无版本号：比任何 vN 都旧
 
 export function dshSessionFile(sessDir) {
-  for (const n of DSH_SESSION_FILES) {
-    const fp = path.join(sessDir, n);
-    try { if (fs.statSync(fp).isFile()) return fp; } catch {}
+  let ents;
+  try { ents = fs.readdirSync(sessDir, { withFileTypes: true }); } catch { return null; }
+  let best = '', bestRank = DSH_PLAIN_RANK - 1;
+  for (const e of ents) {
+    if (!e.isFile()) continue;
+    const m = DSH_SESSION_RE.exec(e.name);
+    if (!m) continue;
+    const rank = m[1] ? Number(m[1]) : DSH_PLAIN_RANK;
+    if (rank > bestRank) { bestRank = rank; best = e.name; }
   }
-  return null;
+  return best ? path.join(sessDir, best) : null;
 }
 
 // 判据**只看有没有 .zstd 会话文件、不解压**：sniffBase 每轮扫描都要跑，解压太贵。

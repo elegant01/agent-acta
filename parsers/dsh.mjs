@@ -89,6 +89,13 @@ function emitDshTurns(agent, fp, data, prevData) {
     ids.add(id);
     addEntry(id, {
       agent, project: data.cwd || data.slug || '(未知项目)', session: data.sessionId || data.sessName || '',
+      // I16 子 agent 拓扑：dsh **在会话头里直接写死谱系**（本机 34 个会话实测：30 个 depth=0 无 parent，
+      // 4 个 depth=1 且 origin='subagent'、parentSession 精确指到父会话 id）。这是**显式字段**，
+      // 不是靠时间区间猜的 —— 与前置闸推翻的那条路（[time, time+dur] 嵌套）毫无关系。
+      //   · parentSession 是父会话的 `session-<uuid>` 全名，与本解析器落的 session 值同形，能直接对上；
+      //   · delegationDepth 是深度（0=人开的，1=子 agent），页面据此决定缩进口径；
+      //   · 缺席（老会话/别家）→ undefined → JSON 丢键，页面按「根会话」处理、不编层级。
+      parent: data.parentSess || undefined, depth: data.depth || undefined,
       time: t.time, dur: Math.max(0, (t.endTs || t.lastTs) - t.time), status: t.err ? 'error' : 'ok',
       tin: t.tin, tout: t.tout, tcache: t.tcache, total: t.tin + t.tout + t.tcache,
       rounds: t.calls, tools: t.tools.length, calls: t.calls,
@@ -98,6 +105,9 @@ function emitDshTurns(agent, fp, data, prevData) {
       // ctxUsed 是本轮最后一次调用的 prompt 全量。两者都有，页面才画得出真的进度条。
       ctx: t.ctx || data.ctxWin || 0, ctxUsed: t.ctxUsed || null,
       name: data.title || null,
+      // 子 agent 的「派活描述」。只有子会话有（descriptor 事件），根会话为 undefined。
+      sub: data.subLabel ? data.subLabel : undefined,
+      subMode: data.subMode || undefined, subProvider: data.subProvider || undefined,
     }, { file: fp, turn: i, kind: 'dsh' });
   });
   // 会话被重写/截断（比如调用了 compact）时，旧的轮要撤掉，否则新旧并存
@@ -140,6 +150,8 @@ export function scanDshFile(agent, fp, slug, sessName) {
   // routeModel 是**路由上**的模型名（request/context），只用来给「没提交出消息的调用」兜底：
   // 失败的那次没有 message.source.model，不留名字的话整轮 models 空着、卡片标题就没模型可显示。
   let cwd = '', sessionId = '', title = '', ctxWin = 0, routeModel = '', cur = null;
+  // I16 子 agent 拓扑：这三样全部来自会话头 / subagent 事件，是**源头写死的谱系**（见 emitDshTurns）。
+  let parentSess = '', depth = 0, subLabel = '', subMode = '', subProvider = '';
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let j; try { j = JSON.parse(line); } catch { continue; }
@@ -148,8 +160,25 @@ export function scanDshFile(agent, fp, slug, sessName) {
     // ⚠️ 会话头是**扁平**的（{type,version,id,createdAt,cwd,…}），不像后面的事件那样包在 data 里——
     // 照抄事件那套 `d.cwd` 会永远取到空值，项目名就悄悄退回目录 slug（`--F-centos-next-admin--`），
     // 页面按 projNorm 跟别的 agent 合并项目时也就对不上了。
-    if (j.type === 'session') { cwd = j.cwd || ''; sessionId = j.id || ''; continue; }
+    // I16：谱系三字段（delegationDepth / parentSession / origin）同样在**扁平**的会话头上，别写成 d.*。
+    if (j.type === 'session') {
+      cwd = j.cwd || ''; sessionId = j.id || '';
+      if (j.parentSession) parentSess = String(j.parentSession);
+      if (typeof j.delegationDepth === 'number' && j.delegationDepth > 0) depth = j.delegationDepth;
+      else if (parentSess) depth = 1;            // 有父没写深度：至少是 1，不编更深的
+      continue;
+    }
     if (j.type === 'session/title') { if (d.title) title = String(d.title); continue; }
+    // 子 agent 的描述符：这是**唯一**能回答「这个子会话是干嘛的 / 怎么起来的」的地方
+    //（label 是派活时给的任务名，mode 是 continuable / one-shot，provider 是 spawn / fork）。
+    // 只取字符串、截断后随条目下发；子会话本来就有自己的 title，两者互补。
+    if (j.type === 'subagent/descriptor') {
+      if (d.label) subLabel = String(d.label).replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (d.mode) subMode = String(d.mode);
+      if (d.provider) subProvider = String(d.provider);
+      continue;
+    }
+    if (j.type === 'subagent/catalog') continue;   // 父侧的子会话清单：父子关系已由子会话头的 parentSession 给出，不重复收
     if (j.type === 'request/context') {
       if (d.contextWindow) { ctxWin = d.contextWindow; if (cur) cur.ctx = ctxWin; }
       const rm = modelName(d.model);
@@ -316,6 +345,8 @@ export function scanDshFile(agent, fp, slug, sessName) {
   }
   const data = {
     slug, sessName, cwd, sessionId, title, ctxWin, turns,
+    // I16：谱系随 data 一起落（dsh 不进 OFF_KINDS，本就不落 index，这里是给 emit 用的）。
+    parentSess, depth, subLabel, subMode, subProvider,
     rev: (prev?.data?.rev || 0) + 1,
   };
   files.set(key, { agent, kind: 'dsh', m, s, off: 0, data });

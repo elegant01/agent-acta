@@ -15,7 +15,7 @@
 | gemini | `~/.gemini/tmp/<项目 slug>/` | `chats/session-*.jsonl`（会话正文，**新版 CLI 的行式格式**）+ `logs.json`（提示词流水，兜底） | 轮（按 user 消息聚合） | ✅ 时间戳差值 | ✅ 会话文件里有；仅剩 logs.json 的老会话没有 |
 | cursor | `~/.cursor/projects/<项目 slug>/agent-transcripts/<会话 id>/<同名>.jsonl`（也认平铺的 `agent-transcripts/<名>.jsonl`） | 每行 `{role, message}`，只有 text 块；新版另有 `<timestamp>` 与 `turn_ended` | 轮（按 user 消息聚合） | ❌ `dur` 恒为 0（源里的逐轮时间戳对不齐，见下面 cursor 一节）；**轮时间**另取新版每条 user 开头的 `<timestamp>`，老版退回转录文件 mtime | ❌ 没有（模型名与上下文占用另从 Cursor IDE 的 `state.vscdb` 取，见下）；**逐轮 token 只能靠注入 `stop` 钩子采**（侧栏 cursor 行的图标按钮，采到才有，见下面 cursor 一节） |
 | kimi | 三份根，见下面那段：`~/.kimi-code/sessions/…`、`~/.kimi/sessions/…`、桌面版 `<shareDir>/…/runtime/kimi-code/home/sessions/…` | `wire.jsonl` 事件流（`turn.prompt` 开轮 → `context.append_loop_event` 记工具调用 → `usage.record` 记 token） | 轮（`turn.prompt` 分界） | ✅ 轮内首末事件的时间差 | ✅ 按 `usageScope=turn` 的 `usage.record` 累加；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
-| dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v3.jsonl.zstd` —— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
+| dsh（DeepSeek Harness） | `~/.dsh/sessions/<项目 slug>/<会话目录>/` | `session.v<N>.jsonl.zstd`（**名字里的版本 dsh 自己升，实测 v3 → 2026-09-28 起 v4，取版本最高的一份**）—— **zstd 多帧拼接**的 JSONL 事件流（`turn/start` 开轮 → `assistant/message` 记正文与用量 → `tool/call`/`tool/result` 记工具） | 轮（`turn/start` 分界；一轮可含多步） | ✅ 轮内首末事件的时间差 | ✅ `assistant/message` 的 `usage`；每轮的上下文占用取**最后一次调用**的 prompt 全量 |
 | doubao（豆包 Work 智能体） | `%LOCALAPPDATA%\DoubaoWork\User Data\Default\.doubaowork\agent_mode\workspace\.sessions\<会话 id>\agents\<agent id>\system\trajectory.jsonl` | OpenAI 风格逐行消息（`{role: user/assistant/tool, content, tool_calls}`） | 轮（role=user 开轮，其后 assistant/tool 归本轮） | ⚠️ 转录无时间戳，取同目录 `assignment.md` 的「## [时间] 需求」按**规范化文本**对齐（匹配不到 → 0，页面显示「—」） | ❌ 转录不落盘 token/模型（恒 0、模型留空，详情 callsNote 说明）；工具出入参按 `tool_call_id` 回填 |
 | minimax（MiniMax Mavis 本地运行时） | `~/.minimax/v2/sessions/YYYY/MM/DD/<HH-MM-SS-mmm-session_<id>>/messages.jsonl` | 每消息一行（Anthropic 风格 wrapper：`{message_id, turn_id, message:{…}}`）；同目录 `manifest.json` / `llm-call.json` | 轮（`message.role=user` 开轮，同 `turn_id` 的多 assistant/toolResult 归本轮） | ⚠️ 取下一轮 user 时间差（末轮 0）；**逐次调用耗时源头不落盘**，`calls[].dur` 恒 0 | ✅ assistant 行 `message.usage`（**`tin = input` 直接取——input 不含 cache**，tcache=cacheRead）；ctx 分母 = 同目录 `llm-call.json` 的 `maxTokens`（128000） |
 | mimocode（记忆/检查点类 agent） | `~/.local/share/mimocode/mimocode.db`（Drizzle/SQLite，**真源**）；`memory/` 下那些 `checkpoint.md`/`notes.md`/`MEMORY.md` 是库导出的展示层，仅作库读不动时的只读兜底 | SQLite：`session`(一次会话) / `message`(一条消息，**不是一轮**，`data` 含 `role`/`time.{created,completed}`/`tokens.{input,output,reasoning,cache}`/`cost`/`finish`/`error`；**assistant 的模型在顶层 `modelID`/`providerID`，user 才是 `model.{providerID,modelID}`**) / `part`(`data.type` ∈ text/reasoning/tool/step-start/step-finish；tool 碎片带 `callID`/`tool`/`state.{status,input,output}`/`time.{start,end}`) / `project`(`worktree`) | 轮（**一条 user `message` 开一轮**，其后所有 assistant `message` 并入该轮 —— 与 opencode 同款；首条非 user 也算一轮） | ✅ 轮内最早 `message.data.time.created`（**毫秒，原样透传**，与全项目 13 位毫秒口径一致） | ✅ 逐次累加：`tin=Σtokens.input` / `tout=Σ(tokens.output+reasoning)` / `tcache=Σ(cache.read+cache.write)` / `total` 优先取库自带 `tokens.total`（实测 = input+output+reasoning+cache）；`rounds=calls=`轮内 assistant message 数，`tools=`轮内 tool 碎片数，`state.status==='error'` 的碎片 → 轮 `status='error'`；`dur` = 轮内 (最晚 completed − 最早 created)，**毫秒**（与 claude/opencode 同口径，页面 `fmtDur` 按毫秒读）；`models` 取轮内 assistant 顶层 `modelID`（缺则 user 的 `model.modelID`）；`nollm` = 轮内无 assistant（用户刚发问）；详情 `user` **剥掉 `<system-reminder>` 注入块**（真用户输入常只有注入块的百分之一），`calls[]` 给逐次 LLM 调用明细；`ctx` 恒 0（库里没有窗口字段，页面按查表退化）。库读不动时回退 markdown 层（token/工具恒 0，详情 `note` 说明）。⚠️ **`PARSER_REV.mimocode` 管的是搜索分片**（本 kind 不落 index），改轮口径必须 bump 它 —— 否则老分片按旧 `turn` 下标返回错轮的正文且不会自愈 |
@@ -340,6 +340,12 @@
 > 另：正在写入的那一帧会解压失败，**跳过**即可（下一轮扫描它写完了自然会被解出来），
 > 不要因此把整个会话判成坏的。
 >
+> **会话文件名里带格式版本**（`session.v3.jsonl.zstd` / `session.v4.jsonl.zstd`；dsh 升版就改名，
+> 实测 2026-09-28 起落 v4）。选文件时按**版本号取最高**的一份，早期的 `session.jsonl.zstd`
+> （无版本号，迁移前残留）排最后兜底。⚠️ 这里**不许写死版本号**：曾写死 v3，v4 一落地新会话就整批
+> 静默消失（症状 = 当天聊了一下午、面板当天 0 条），而解析器读 v4 毫无问题（事件类型与 v3 同构，
+> 只多出 `request/header`、`system/message`、`command/*` 等本就忽略的新类型）。
+>
 > **dsh 要 Node 22.15+**：`zstdDecompressSync` 是那时才有的。更老的 Node 上 dsh 仍会被**认出来**
 > （目录、格式都判对），但扫不出条目 —— 这时「环境诊断」里会直接写清是 Node 版本的问题，
 > 而不是笼统的「格式细节对不上」。`package.json` 的 `engines.node` 保持 `>=22.5`：
@@ -348,6 +354,46 @@
 > **dsh 的「N 次 LLM」怎么数的**：一次**已结算**的模型调用算一次，包括没拿到回复的那些
 > （`assistant/attempt`：报错 / 被中断）。不这么算的话，一轮全是失败时卡片会显示「0 次调用 + token 全 0」，
 > 看着像解析器没接上，而实际上确实调了、只是都失败了 —— 那种轮的状态是 error，详情里会带上源头的报错原文。
+>
+> **子 agent 谱系（I16，2026-09-28）**：dsh 把谱系**写死在会话头**上，不需要按时间区间猜父子：
+> `delegationDepth`（0 = 人开的，1 = 子 agent）、`parentSession`（父会话的 `session-<uuid>` 全名，
+> 与解析器落的 `session` 值同形，能直接对上）、`origin`（子会话为 `"subagent"`）。
+> 子会话另有 `subagent/descriptor` 事件给 `label`（派活名）/ `mode`（`continuable` / `one-shot`）/
+> `provider`（`spawn` / `fork`）—— 落成条目的 `sub` / `subMode` / `subProvider`。
+> ⚠️ 这三样在**扁平的会话头**上（不是事件那样包在 `data` 里）；父侧那条 `subagent/catalog` 事件
+> **不收**（父子关系已由子会话头给出，收两处就是两份真相）。
+> 条目的 `parent` / `depth` / `sub` 缺席即 JSON 丢键 —— 根会话如实为空，不编层级。
+
+## 子 agent 谱系（I16 统一口径，2026-09-28）
+
+> **判据是源头给的显式外键，不是时间区间。** 2026-09-28 的前置闸已证伪「按 `[time, time+dur]` 嵌套
+> 判父子」这条路：atomcode 那 11047 对嵌套 100% 是噪声（`time` 取轮终点 + 时间未知回落 `updated_at`
+> 两处缺陷叠出来的），修正后嵌套对 = 0。所以各家一律只认下面这些**显式字段**：
+
+| 来源 | 显式谱系字段 | 落成条目 |
+| --- | --- | --- |
+| claude / qoder-cn | `<slug>/<父会话 uuid>/subagents/agent-<id>.jsonl` 的**目录层级**（父 = 上级目录名）；同目录 `<同名>.meta.json` 给 `description` / `agentType` / `spawnDepth` | `parent` / `depth` / `sub` |
+| dsh | 会话头 `parentSession` / `delegationDepth`；`subagent/descriptor` 给 `label` / `mode` | `parent` / `depth` / `sub` / `subMode` |
+| zcode | `session.parent_id` | `parent` / `depth` |
+| opencode / kilo | `session.parent_id` | `parent` / `depth` |
+| hermes | `sessions.parent_session_id` | `parent` / `depth` |
+
+> 聚合侧（`sessionsAgg` / `sessionAgg`）按 `agent + 归一化项目 + parent→key` 上卷成树：
+> `parentKey`（父会话在列表里的 key）、`children[]`、`subTurns / subTotal / subDur`（**含自身**的子树合计）。
+> **认不出父就如实降级成根**（父不在筛选窗口 / 盘上没有 / 被 LRU 淘汰）：不硬造一个不存在的父节点。
+> 源里没有这一层的 agent → 不落字段、页面不显示任何层级，**不印 0、不画假树**。
+>
+> ⚠️ **子转录的 `project` 必须跟父走，不能照抄自己的 `cwd`**（claude:14 的收口）。claude 子 agent 的
+> `cwd` 常是父项目的**子目录**（本机实测 `F:\centos\agentLog\agent-acta`、`…\agent-log-plugin\agent-log-hook`），
+> 而聚合侧的认父键里有**归一化项目**这一位 —— 照抄自己的 cwd 会让父子落进两个 projectKey，
+> 于是「目录层级明明对得上」的父子在列表里认不出来、被降级成两根（2026-09-28 真机实测 27 份子转录丢 10 份，
+> 两条父会话的合计整块消失）。父的 cwd 取两条路且**都不依赖扫描顺序**：内存态（热启动）→ 读父转录开头
+> 找第一条带 `cwd` 的行（首扫分片下 `subagents/` 排在 `<会话>.jsonl` 前面）；两条都拿不到才退回自己的 cwd。
+>
+> ⚠️ claude 的子转录在 `<slug>/<会话>/subagents/` 下一层：`sliceFiles`（首扫分片）必须一起列出来，
+> 且 `scanClaude` 的 `onlyFile` 判据只能比 **slug**（原来比整个 `dirname`，会把这一批整段跳过）。
+> 动这一层落盘内容 ⇒ **必须 bump `PARSER_REV.claude`**（新增字段 + 新增条目都在「落盘 turns 内容」里；
+> 改 `project` 这一位同样要 bump —— 它是**已落盘的每轮字段**，老索引会一路走 m/s 相等短路、永不自愈）。
 
 ## doubao（豆包 Work 智能体）
 
@@ -640,6 +686,17 @@ cursor 行那个图标按钮（`POST /api/cursor-hook`）往 `~/.cursor/hooks.js
 > **逐轮耗时那一列显示 `—` 是正常的**：5.1.0 之前的 atomcode 不记这个（旧命名格式里那个 `_(3.9s)_`
 > 是**工具**耗时，不是这一轮的请求耗时，不能拿来充数）。本面板已经能认 v5.1.0 新增的 `dur=Nms`，
 > 装上升级后**新产生的轮次**会自动带上耗时；升级之前的轮次不会补写，永远只能是 `—`。
+>
+> **`time` 取轮起点，拿不到就如实标「时间未知」（I16/D1/D2，2026-09-28 修）**：
+> `.jsonl` 每行**同时**有 `started_at`（轮**起点**）与 `ts`（轮**终点**，对账 `ts − started_at ≈ duration_ms`，
+> 本机 773 条样本平均偏差 15ms）。全项目口径是**起点**（claude / dsh / zcode / codex 全取起点），
+> 而 atomcode 原先取的是 `ts` —— **唯一一家取终点的**，于是卡片/会话页显示的时间戳整体偏一个轮长、
+> 按天分桶也跟着偏。现在：`started_at` > `ts − duration_ms` > **时间未知**。
+> 拿不到时间的轮（`.jsonl` 0 字节、或 `turn_id` 在 jsonl 里不存在 —— 会话目录有 `rewind.json`，
+> 是打断/回退留下的轮；本机实测这两类合计 **2391/3492 = 68.5%**）**不再回落 `updated_at`**：
+> 那会让同会话几十轮全塌成同一时刻，把「不知道」冒充成「这时候发生的」。
+> 改成 `time = 0` + `timeUnknown: true`，页面如实标注、不拿它做时间轴与拓扑排序。
+> 改这两处动了落盘 turns ⇒ **已 bump `PARSER_REV.jsonl` 1→2**。
 
 ## codebuddy / workbuddy
 

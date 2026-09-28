@@ -110,6 +110,9 @@ function makeTurn(s, ts) {
     model: s.model || '',
     project: s.cwd || '(未知项目)', session: s.id,
     name: (s.parent_session_id ? '⤷ ' : '') + String(s.title || '').trim(),
+    // I16 子 agent 拓扑：`sessions.parent_session_id` 是源头给的显式外键（本机 fixture 实测
+    // 子会话 B 的 parent = 主会话 A）。以前只用它给标题加「⤷ 」前缀，父子关系没往条目上落。
+    parentId: s.parent_session_id || null,
     user: '', texts: [], tools: [], byTool: new Map(),
     callList: [], models: [], events: [], others: [],
     tin: 0, tout: 0, tcache: 0, ctxUsed: 0,
@@ -293,6 +296,8 @@ function emit(agent, dbPath, data, prevData) {
       models: t.models,
       preview: t.preview,
       name: t.name || null,
+      // I16：子会话谱系（parent_session_id → 父会话 id）。源头显式外键，直接透传。
+      parent: t.parentId || undefined, depth: t.parentId ? 1 : undefined,
       finished: !!t.finished,
       aborted: false,
       toolNames: toolNameCounts(t.tools),

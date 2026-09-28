@@ -319,6 +319,8 @@ function emit(agent, dbPath, data, prevData, fam) {
       models: t.models,
       preview: t.preview,
       name: t.name || null,
+      // I16：子会话谱系（session.parent_id → 父会话 id）。源头显式外键（kilo 是它的 fork，同一份口径）。
+      parent: t.parentId || undefined, depth: t.parentId ? 1 : undefined,
       finished: !!t.finished,
       aborted: !!t.aborted,
       toolNames: toolNameCounts(t.tools),

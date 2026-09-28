@@ -94,6 +94,11 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 - **按会话浏览**（侧栏第 2 项）：以 session 为单位看完整多轮演进；dsh / zcode / trae 的会话带真实时间轴。
   会话名取**产品自己起的标题**（I14：claude 系读转录里的 `ai-title`、没有则退回 `last-prompt`；dsh / gemini /
   buddy / zcode / traedb / opencode / kilo / hermes / devin 各有各的源头），都没有才退回显示会话 key —— **不拿文件名冒充标题**
+- **子 agent 拓扑**（I16）：会话列表里子 agent 会话缩进带 `└`，父会话那行显示「合计 N 轮 · x tok」（含自身）；
+  右栏顶部可点着**跳父 / 跳子**。判据是源头的显式谱系外键（dsh 的 `parentSession`、claude 的 `subagents/` 目录 +
+  `.meta.json`、zcode/opencode 的 `session.parent_id`、hermes 的 `parent_session_id`），**不按时间区间猜**
+- **时间未知如实标注**（I16）：拿不到轮时间戳的轮（atomcode 的 `.jsonl` 0 字节 / `turn_id` 缺失，本机 44.6%）
+  不再拿会话 `updated_at` 冒充 —— 卡片标「时间未知」，且不进按天统计（统计弹层写明少算了几轮）
 - **用量统计**（工具栏折线图标）：按天聚合 token 与耗时 + 按模型聚合，跟随当前筛选；
   「时延分析」里有四个排行子 tab —— 最慢轮 / 工具调用 / 缓存命中率 / **工具失败画像**（I6：哪个工具最常失败，
   含覆盖度表：哪几家源头根本没有逐工具失败信号，那里空着不是"从不出错"）

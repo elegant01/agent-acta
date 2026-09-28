@@ -1544,6 +1544,11 @@ const SLICE_BY_FILE = new Set(['claude', 'buddyjsonl', 'codearts']);
 
 // 切片清单 = 这些 kind 下面要挨个扫的文件。非目标文件也列进去无所谓：
 // 扫描器自己会按扩展名/正则跳过，多出来的是一次几十微秒的空调用。
+// ⚠️ I16：claude 除了 <slug>/*.jsonl，还要列 **<slug>/<会话>/subagents/*.jsonl** —— 子 agent 转录
+//    是「按会话目录再下一层」摆的，只列第一层的话首扫分片会把它们整批漏掉（同步扫描没这问题，
+//    但首扫走的是分片路径，漏了就是「冷启动看不到子 agent、等下一轮补扫才冒出来」）。多列一层带来的
+//    额外开销是「非会话目录也去 statSync 一个不存在的 subagents/」——listDirCached 对不存在的目录
+//    直接返回 null（一次必然失败的 statSync），本机 9 个 slug ≈ 98 次，可忽略。
 function sliceFiles(kind, root) {
   const out = [];
   if (kind === 'codearts') {
@@ -1552,7 +1557,12 @@ function sliceFiles(kind, root) {
   }
   for (const slug of listDirCached(root) || []) {
     const dir = path.join(root, slug);
-    for (const n of listDirCached(dir) || []) out.push(path.join(dir, n));
+    for (const n of listDirCached(dir) || []) {
+      out.push(path.join(dir, n));
+      // I16：会话子目录里的 subagents/*.jsonl（claude 才有这一层；别的目录下探不到就跳过）
+      const subDir = path.join(dir, n, 'subagents');
+      for (const sn of listDirCached(subDir) || []) out.push(path.join(subDir, sn));
+    }
   }
   return out;
 }
@@ -2041,6 +2051,13 @@ function customBounds(from, to) {
 }
 // 按天分桶用**同一套本地自然日**口径（否则「今天」这个桶会跨到昨天去，柱状图与范围筛选对不上）
 const dayKey = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+// I16/D2：**时间未知**的轮（`timeUnknown === true`，time 落 0）不进任何按时间的口径。
+// 它们原先（回落 updated_at 时）是「假装有一个时间」，现在如实为 0 —— 若不管，1970-01-01 会冒出
+// 一个上千条的巨大桶、把按天柱状图的横轴拉成 56 年，而那个桶里的轮其实分布在好几个月里。
+//   · 时间范围筛选（rangeBounds / customBounds）下**天然落到区间外**，无需特判；
+//   · 按天分桶要显式跳过（否则 1970 那个桶）；
+//   · 排序统一用 `time || 0` 之后它们自然沉底（页面如实标「时间未知」）。
+const hasTime = e => (e.time || 0) > 0 && !e.timeUnknown;
 
 // ---------------- 归档（调度与 CLI 入口，核心在 archive.mjs） ----------------
 // 装配：entries / srcs 是扫描链的共享 Map，dayKey 与 entryContent 都在本文件（详情要回读源文件），
@@ -2302,7 +2319,11 @@ function newBucket(day) {
 function dailyAgg(agentFilter, projectFilter, range, from, to, work) {
   const { list, rb } = filterEntries(agentFilter, projectFilter, range, from, to, work);
   const map = new Map();
-  for (const e of list) {
+  // I16/D2：时间未知的轮不进按天分桶 —— 它们 time=0，落下去就是 1970-01-01 一个巨桶，
+  // 会把柱状图横轴从几个月拉成 56 年。它们仍躺在列表里（页面如实标「时间未知」），只是不参与按天统计。
+  const timed = list.filter(hasTime);
+  let skipped = list.length - timed.length;
+  for (const e of timed) {
     const k = dayKey(e.time);
     let o = map.get(k);
     if (!o) { o = newBucket(k); map.set(k, o); }
@@ -2318,9 +2339,9 @@ function dailyAgg(agentFilter, projectFilter, range, from, to, work) {
   // 「隔了两周没干活」看起来和「连着两天」一样。
   const days = [];
   let capped = 0;
-  if (list.length || rb) {
-    const firstT = rb ? rb.from : list[list.length - 1].time;   // list 是按时间降序的
-    const lastT = rb ? rb.to : list[0].time;
+  if (timed.length || rb) {
+    const firstT = rb ? rb.from : timed[timed.length - 1].time;   // list 是按时间降序的
+    const lastT = rb ? rb.to : timed[0].time;
     const cur = new Date(firstT); cur.setHours(0, 0, 0, 0);
     const stop = new Date(lastT); stop.setHours(0, 0, 0, 0);
     // 上限只是防病态跨度（几年前的日志 + 今天会拉出上千根柱子）：超了丢最旧的并如实报出来，
@@ -2351,6 +2372,9 @@ function dailyAgg(agentFilter, projectFilter, range, from, to, work) {
     from: days.length ? days[0].day : null,
     to: days.length ? days[days.length - 1].day : null,
     daysCapped: capped ? 1 : 0,     // 1 = 跨度过大，只统计了最近 400 天
+    // I16/D2：**没进这张图**的时间未知轮数，如实报出来（页面据此说明「有 N 轮时间未知、未计入」）。
+    // 不报的话，按天合计会小于列表里看到的条数，看着像漏算 —— 那是把「不知道」读成了「丢了」。
+    timeUnknown: skipped || 0,
     days, totals,
   };
 }
@@ -2470,6 +2494,50 @@ function workAgg(agentFilter, projectFilter, range, from, to, work) {
   };
 }
 
+// I16：某个会话名下的**子 agent 会话**清单（只回答问题「这一坨是谁挂出来的」，不做树上卷）。
+// 判据与 sessionsAgg 的树完全一致：条目上的显式 `parent` 外键 + 同一 agent + 同一归一化项目
+//（session 值跨 agent/项目不唯一，不带上这两维就会把同名会话错挂成别人的孩子）。
+// 返回逐子会话一行的小结；父会话不在当前筛选集合里时**如实返回空数组**，不编。
+// ⚠️ seen 是**防环**用的，不是优化：源里理论上不该成环（父指向子、子指向父），但日志是外部写进来的，
+//    真出现环时没有这道闸就是**无限递归**（服务端会栈溢出崩掉，而不是少显示一行）。
+function sessionChildren(sessionKey, agent, projectK, seen) {
+  const guard = seen || new Set([sessionKey]);
+  const map = new Map();
+  for (const e of entries.values()) {
+    if (e.agent !== agent || e.parent !== sessionKey) continue;
+    if (projKey(e.project) !== projectK) continue;
+    const sk = e.session || '';
+    if (!sk || guard.has(sk)) continue;
+    let o = map.get(sk);
+    if (!o) {
+      o = { key: sk, name: e.name || null, sub: e.sub || null, subMode: e.subMode || null, turns: 0, total: 0, dur: 0, status: 'ok', from: e.time, to: e.time };
+      map.set(sk, o);
+    }
+    o.turns++;
+    o.total += e.total || 0;
+    o.dur += e.dur || 0;
+    if (e.time < o.from) o.from = e.time;
+    if (e.time > o.to) o.to = e.time;
+    if (e.status === 'error') o.status = 'error';
+    if (!o.name && e.name) o.name = e.name;
+    if (!o.sub && e.sub) o.sub = e.sub;
+    if (!o.subMode && e.subMode) o.subMode = e.subMode;
+  }
+  const kids = [...map.values()].sort((a, b) => (a.from - b.from) || String(a.key).localeCompare(String(b.key)));
+  // 子会话自己还可能挂子会话（dsh 的 delegationDepth 支持多层）：逐层的后代合计算进 subKids。
+  // 每个子会话各带一份自己的 guard 副本（不能共用同一个 Set，否则兄弟分支会互相误伤）。
+  for (const k of kids) {
+    const nextSeen = new Set(guard); nextSeen.add(k.key);
+    const grand = sessionChildren(k.key, agent, projectK, nextSeen);
+    k.childCount = grand.length;
+    k.subKids = grand.reduce((a, c) => a + 1 + (c.subKids || 0), 0);
+    k.subTurns = k.turns + grand.reduce((a, c) => a + (c.subTurns || c.turns || 0), 0);
+    k.subTotal = k.total + grand.reduce((a, c) => a + (c.subTotal || c.total || 0), 0);
+    k.subDur = k.dur + grand.reduce((a, c) => a + (c.subDur || c.dur || 0), 0);
+  }
+  return kids;
+}
+
 // ---------------- 按会话聚合（R6） ----------------
 // session 值来自各解析器落的条目字段（e.session），同一会话的多轮共享同一个值。
 // 返回该 session 的全部轮次（时间正序）+ 会话级汇总。轮次正文不在这里给——前端拿到 id 列表后
@@ -2526,6 +2594,27 @@ function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
     for (const m of e.models || []) modelSet.add(m);
   }
   agg.models = [...modelSet];
+  // I16：单会话视图要能点着跳到父 / 子会话，所以把「这一坨到底是哪个 agent / 哪个项目」也直接给出，
+  // 免得页面从 agents/projects 那两个计数对象里猜（它们是多值映射，猜错了跳转就跳飞）。
+  agg.agent = list[0].agent; agg.project = list[0].project; agg.projectKey = projKey(list[0].project);
+  // I16 子 agent 拓扑：这一坨轮次自己的谱系（取任一轮带值即可，解析器落在每一轮上）。
+  //   parent = 父会话 id；depth = 深度（0/undefined = 人开的）；sub/subMode = 子 agent 的派活描述。
+  for (const e of list) {
+    if (!agg.parent && e.parent) agg.parent = e.parent;
+    if (e.depth && (!agg.depth || e.depth > agg.depth)) agg.depth = e.depth;
+    if (!agg.sub && e.sub) agg.sub = e.sub;
+    if (!agg.subMode && e.subMode) agg.subMode = e.subMode;
+  }
+  // 子会话清单（**只在这一屏回答「这个会话下面挂了哪些子 agent」**）：按同一套 agent/project 口径
+  // 在内存条目里反查 parent === 本会话 key 的会话。与 sessionsAgg 的树同一份判据（显式外键），
+  // 不是按时间推的。父不在筛选里时这里会空 —— 如实空着，不编。
+  agg.children = sessionChildren(agg.session, list[0]?.agent || '', projKey(list[0]?.project));
+  agg.subTurns = list.length;
+  agg.subTotal = agg.tin + agg.tout + agg.tcache;
+  agg.subDur = agg.dur;
+  for (const c of agg.children) {
+    agg.subTurns += c.turns; agg.subTotal += c.total; agg.subDur += c.dur;
+  }
   // ctx / ctxUsed / credits / ctxRatio / 压缩画像 按需透传：
   // qoder 的 token 恒为 0、真实用量在积分与上下文占比（见 parsers/claude.mjs 的 emitClaudeTurns），
   // 会话视图的逐轮用量图靠这些字段决定画「积分模式」还是「token 模式」；普通 agent 这些键是
@@ -2536,7 +2625,7 @@ function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
   // ctxTbl 不走解析器、只问已落盘的 srcs.kind：CTX_WINDOW_KINDS 里那几家的窗口容量日志里根本没有，
   // 是分母只能查表（可在侧栏「上下文窗口」改）的 —— 占用率线据此标出「这个百分比是查表算的」，
   // 免得表里填错时曲线读起来像个硬事实。自带窗口的 agent 为 undefined，同样零增量。
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, compDrop: e.compDrop, compMs: e.compMs, compAuto: e.compAuto, compManual: e.compManual, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, rdur: e.rdur, rdurMsg: e.rdurMsg, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
+  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, compDrop: e.compDrop, compMs: e.compMs, compAuto: e.compAuto, compManual: e.compManual, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, rdur: e.rdur, rdurMsg: e.rdurMsg, timeUnknown: e.timeUnknown || undefined, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
   return { ok: true, ...agg };
 }
 
@@ -2585,6 +2674,16 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
     if (e.time > o.to) o.to = e.time;
     if (e.status === 'error') o.status = 'error';   // 会话里有失败轮就标出来，不静默藏掉
     if (!o.name && e.name) o.name = e.name;          // 标题可能只落在其中几轮上
+    // I16 子 agent 拓扑：谱系取**任一轮带值即可**（解析器把它落在每一轮上）。
+    //   parent = 父会话 id（源头显式外键：dsh 的 session 头 parentSession、claude 的 subagents/
+    //   目录层级、zcode/opencode 的 session.parent_id、hermes 的 parent_session_id）。
+    //   ⚠️ 不按时间区间推父子 —— 那条路在 2026-09-28 的前置闸里被证伪（atomcode 那 11047 对
+    //   嵌套 100% 是「time 取轮终点 + 时间未知回落 updated_at」两处缺陷叠出来的噪声）。
+    if (!o.parent && e.parent) o.parent = e.parent;
+    if (e.depth && (!o.depth || e.depth > o.depth)) o.depth = e.depth;
+    if (!o.sub && e.sub) o.sub = e.sub;                                   // 子 agent 的派活描述
+    if (!o.subMode && e.subMode) o.subMode = e.subMode;                   // continuable / one-shot
+    if (e.timeUnknown) o.timeUnknown = true;                              // I16/D2：时间未知如实带上
     // hasTimeline 按**条目来源的 kind** 判（srcs），不按 agent 名 —— 两者不总是一回事：
     // trae 系列 agent 的 DB 解析 kind 是 'traedb'，agent 名却是 trae/traework（详见下方名单注释）。
     if (!o.hasTimeline && EVENT_AGENTS.has(srcs.get(e.id)?.kind)) o.hasTimeline = true;
@@ -2602,6 +2701,50 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
     //    页面侧另有一道自纠正兜底（真加载到 events 就不显示那条告警，见 agent-acta-page.html 的
     //    sessHasEvents），所以最坏情况是「名单漏更新」，不会是「明明有数据却被藏起来」。
   }
+  // ---- I16：按显式谱系上卷出树（父子 + 子树合计） ----
+  // 三件事必须在**分页（limit）之前**做完，否则截断会把父子拆散：
+  //   ① 认父：父会话必须与子在同一 agent + 同一项目下（session 值跨 agent/项目不唯一，见上面的聚合键）；
+  //   ② 认不出父的（父不在当前筛选窗口 / 源里根本没有那个父 / 父被淘汰）→ 如实**降级成根**，
+  //      不硬造一个不存在的父节点；
+  //   ③ 子树合计（subTurns / subTotal / subDur）**含自身**，回答原来那个「这一坨一共花了多少」。
+  const byKey = new Map(sessions.map(s => [s.agent + '\u0000' + s.projectKey + '\u0000' + s.key, s]));
+  // ⚠️ 先给**所有**会话建好 children 数组，再挂孩子：父会话在数组里的位置是任意的（这边按
+  //    map 插入序、没有任何排序保证），边遍历边初始化会让「父排在子后面」的那些 p.children.push
+  //    直接 TypeError —— 而 /api/sessions 一崩，整个页面连会话列表都出不来（不是少一行的问题）。
+  for (const s of sessions) s.children = [];
+  for (const s of sessions) {
+    if (!s.parent) continue;
+    const p = byKey.get(s.agent + '\u0000' + s.projectKey + '\u0000' + s.parent);
+    // 自环（源里 parent 指回自己）也当没有父，免得后面 DFS 无限转
+    if (p && p !== s) { s.parentKey = p.key; p.children.push(s); }
+  }
+  for (const s of sessions) {
+    if (!s.children.length) delete s.children;
+  }
+  // 子树合计：从根往下推（先算 depth 序，父子不会成环 —— 上面的自环已排除；真出现环也只是这一支不计入）
+  const roots = sessions.filter(s => !s.parentKey);
+  const seen = new Set();
+  const walk = s => {
+    if (seen.has(s)) return null;   // 防御：万一源数据成环，只算一次
+    seen.add(s);
+    let turns = s.turns, total = s.total, dur = s.dur, tin = s.tin, tout = s.tout, tcache = s.tcache, calls = s.calls, tools = s.tools;
+    let kids = 0;
+    for (const c of s.children || []) {
+      const r = walk(c);
+      if (!r) continue;
+      turns += r.turns; total += r.total; dur += r.dur;
+      tin += r.tin; tout += r.tout; tcache += r.tcache; calls += r.calls; tools += r.tools;
+      kids += 1 + r.kids;
+    }
+    s.subTurns = turns; s.subTotal = total; s.subDur = dur;
+    s.subTin = tin; s.subTout = tout; s.subTcache = tcache; s.subCalls = calls; s.subTools = tools;
+    s.subKids = kids;                      // 后代（子 agent）会话数，不含自己
+    s.subSelf = turns === s.turns && total === s.total;   // true = 没有子，页面不必显示「合计」那一列
+    return { turns, total, dur, tin, tout, tcache, calls, tools, kids };
+  };
+  for (const r of roots) walk(r);
+  // 兜底：成环的会话不会从任何根走到，单独各算各的（不让它们带着 undefined 的 sub* 出去）
+  for (const s of sessions) if (!seen.has(s)) walk(s);
   sessions.sort((a, b) => (b.to - a.to) || String(a.key).localeCompare(String(b.key)));
   const capped = sessions.length > limit;
   return { ok: true, range: range || 'all', count: sessions.length, capped: capped ? 1 : 0, sessions: capped ? sessions.slice(0, limit) : sessions };

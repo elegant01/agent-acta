@@ -164,8 +164,8 @@ try {
 
   console.log('\n[4] 复现包 meta 里的口径号');
   const meta = (await get('/api/repro?id=' + encodeURIComponent(aTurns[0].id))).meta;
-  ok('D · PARSER_REV.claude = 12（I15 用掉 9、I17 用掉 10、I12 用掉 11、compDrop 口径修正又 bump 到 12；忘了它 [1] 组就会红）',
-    meta && meta.parserRev && meta.parserRev.claude === 12, JSON.stringify(meta && meta.parserRev));
+  ok('D · PARSER_REV.claude = 14（I15 用掉 9、I17 用掉 10、I12 用掉 11、compDrop 口径修正 12、I16 子 agent 谱系 13、I16 收口「子转录项目跟父走」14；忘了它 [1] 组就会红）',
+    meta && meta.parserRev && meta.parserRev.claude === 14, JSON.stringify(meta && meta.parserRev));
 } catch (e) {
   fail++;
   console.log('  ✗ 测试执行异常：' + e.message);

@@ -122,6 +122,16 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             且 compacts / compPre / compPost 从「仅 qoder」放开为三家通用（原 isQoder 守卫）。
 //             compact_boundary 事件在文件中部/后段（本机实测平均落在会话中后段）⇒ 老会话的事件
 //             大多已在 `off` 跳过的那一段里，不 bump 的话只有新会话有压缩画像，且永远补不回来。
+// jsonl:2 —— I16 的两处 atomcode 时间面修复（D1/D2，2026-09-28 前置闸顺带查出、本次一并修）：
+//             ① **D1 `time` 取起点**：原来取 jsonl 的 `ts`，而那是**轮结束**时刻
+//                （ts − started_at ≈ duration_ms，本机 773 条样本平均偏差 15ms 证实）—— atomcode 是
+//                唯一一家取终点的，卡片/会话页显示的时间戳整体偏一个轮长、按天分桶也跟着偏。
+//                现在优先取 jsonl 的 `started_at`，拿不到才退 `ts − duration_ms`（data 新增 turnStart）。
+//             ② **D2 不再沉默回落 updated_at**：轮在 jsonl 里找不到时原来退 `data.updated || data.created`，
+//                让同一会话几十轮全塌成同一时刻（本机 2391/3492 轮 = 68.5%）——那是「不知道」被冒充成
+//                「这时候发生的」。现在落 `timeUnknown: true` + time=0，页面如实标「时间未知」。
+//             ⚠️ 必须 bump：`time` 是整个索引里排第一的字段，而 atomcode 的 jsonl/meta 的 m/s 都没变、
+//             `off` 又已在文件尾 —— 不 bump 的话老索引原样恢复，页面照旧显示偏一个轮长的旧时间戳。
 // claude:12 —— I12 口径修正（2026-09-28，同一次未发版功能内）：compDrop 从「cumulativeDroppedTokens
 //             逐条相加」改为「相邻事件累计值的增量之和」。源里这一位是**会话累计**不是单次丢弃量，
 //             逐条相加会把每轮显示成「到该轮为止的运行总量」，会话小结再求和约虚高 (k+1)/2 倍
@@ -176,7 +186,20 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             ① 开轮只认「role==user 且 content 里有非空 text 块」（tool_result 也是 role:user，
 //                只看 role 会把 8 轮切成 23 轮）；② metrics.inputTokens **含**缓存（与 openclaw/minimax 相反），
 //                故 tin = input − cacheRead − cacheWrite、ctxUsed = 末次 input。
-export const PARSER_REV = { jsonl: 1, buddyjsonl: 5, claude: 12, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
+// claude:14 —— I16 收口（2026-09-28）：子转录的 project **跟父走**（parsers/claude.mjs 的
+//             claudeParentProject），不再照抄自己的 cwd —— claude 子 agent 的 cwd 常是父项目的
+//             **子目录**，两边 projectKey 不同 ⇒ 服务端按 (agent, projectKey, key) 认父查不到，
+//             这批子会话被如实降级成根（真机实测 27 份丢 10 份，也就是两条父会话的合计整块消失）。
+//             ⚠️ 必须 bump：project 是**已落盘的每轮字段**，且这些子转录的 m/s 没变、`off` 又在文件尾 ——
+//             不 bump 的话老索引会一路走 m/s 相等短路，把旧的（错项目的）条目继续回吐，永远不自愈。
+// claude:13 —— I16 子 agent 拓扑（2026-09-28）：① 新增扫描 `~/.claude/projects/<slug>/<会话>/subagents/*.jsonl`
+//             （以前这一层整个没读 ⇒ 子 agent 的轮次在面板上根本不存在），落盘 turns 每轮多了
+//             parent（父会话 id）/ depth（spawnDepth）/ sub（派活描述，取自 <同名>.meta.json 的 description）
+//             / subMode / subProvider（dsh 侧）；② dsh 同样是新增字段（parent / depth / sub / subMode / subProvider）。
+//             ⚠️ 必须 bump：子转录的 `link` 与这些字段是**新增的落盘内容**，而主转录的 m/s 都没变、
+//             `off` 又已推到文件尾 —— 不 bump 的话老索引里既没有 link 也没有 sub，页面永远显示不出
+//             父子关系（且那些子转录根本不会出现在条目里，重扫走的是 m/s 相等短路，补不回来）。
+export const PARSER_REV = { jsonl: 2, buddyjsonl: 5, claude: 14, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

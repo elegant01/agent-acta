@@ -163,6 +163,21 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
     列表退回显示会话 key（裸 UUID/sessionId）——**不拿文件名冒充标题**。
     claude 系是这次**新接上**的（此前 101 个会话 0% 有名字、全是裸 UUID）；因 `ai-title` 平均落在
     文件 48.8% 处，老会话必须重扫才补得上（`PARSER_REV.claude` 已 7→8）。
+  - **子 agent 拓扑（2026-09-28，I16）**：会话列表里，**子 agent 会话**缩进一级并带 `└` 前缀；
+    没有子会话的行 token 那一格照旧，**有**子会话的父会话那一格换成「合计 N 轮 · x tok」（含自身，
+    鼠标悬浮说明含几个子会话）。右栏顶部多一块「父会话 / 子 agent」：能点着**跳到父**、也能点着**跳到某个子**。
+    判据全是源头的**显式谱系外键**（dsh 会话头的 `parentSession` / `delegationDepth`；
+    claude 的 `<slug>/<父会话>/subagents/agent-*.jsonl` 目录层级 + `<同名>.meta.json` 的
+    `description` / `spawnDepth`；zcode / opencode `/ kilo` 的 `session.parent_id`；hermes 的
+    `parent_session_id`），**不按时间区间判父子** —— 那条路已被 2026-09-28 的前置闸证伪（见 `LOGFORMATS.md`
+    的「子 agent 谱系」一节）。认不出父的会话**如实当根**（不硬造父节点），源里没这一层的 agent
+    不显示任何层级（**不印 0、不画假树**）。
+  - **`updated_at` 不再冒充轮时间（I16/D2）**：atomcode 里 `.jsonl` 0 字节、或 `turn_id` 在 jsonl 里
+    不存在（打断/回退留下的轮）的轮**拿不到时间戳**，本机实测占 **44.6%**。这类轮现在 `time = 0` +
+    `timeUnknown: true`：卡片与会话视图如实标「**时间未知**」，**不参与按天统计**（否则 1970-01-01
+    会冒出一个巨桶把横轴拉成 56 年），统计弹层会写明「另有 N 轮时间未知，未计入」。同时 `time` 改成取
+    **轮起点**（`started_at`）而不是轮终点（`ts`）—— 后者是 atomcode 独有的取法，会让卡片时间整体偏一个轮长。
+    动了落盘口径 ⇒ `PARSER_REV.jsonl` 已 1→2。
   - 点开某一轮：**dsh** 会画出**真实时间轴** —— 每一步的等待（TTFT）、流式解码段、每次工具的真实耗时，
     横轴按真实时间比例（**不给任何段画等宽**）；顶部的会话总览条按同一套比例画段，点击可定位到对应轮次并高亮。
     概览条**不支持滚轮缩放/拖动**（这是既有决策，见 `agent-log-next-steps.md`）。
@@ -406,7 +421,16 @@ GET  /api/session?key=&agent=&project=
                            · **calls / tools 在这里是数字**（会话内合计），跟 /api/entry 里的同名
                              字段（那是**数组**）不是一个东西 —— 同一个名字两种类型，写代码时注意；
                            · **没有 `total`**（只有 tin/tout/tcache 三项，要合计得自己加），
-                             也**没有 `hasTimeline`**（那是 /api/sessions 才有）与顶层 agent / project；
+                             也**没有 `hasTimeline`**（那是 /api/sessions 才有）；
+                              **但 I16 起有顶层 `agent` / `project` / `projectKey`** ——
+                              页面从「父会话 / 子 agent」那两条链接跳转时要靠它们（session 值跨 agent、
+                              跨项目都不唯一，只按 key 打开会跳错人）；
+                           · **I16 子 agent 拓扑（2026-09-28）**：`parent`（父会话 id）/ `depth` / `sub` /
+                              `subMode` + `children[]`（这个会话下面挂的子 agent 会话清单，每行
+                              `{key,name,sub,subMode,turns,total,dur,status,from,to,childCount,subKids,subTurns,subTotal,subDur}`）
+                              + `subTurns` / `subTotal` / `subDur`（**含自身**的子树合计）。
+                              判据与 /api/sessions 的树**同一份**（显式谱系外键 + 同 agent + 同归一化项目）；
+                              父会话不在当前筛选集里时 `children` **如实为空数组**，不编；
                            · `to` = **最后一轮的起点**（= max(轮.time)），不是会话结束时间 ——
                              所以 `to - from` ≠ `dur`（dur 是各轮耗时之和）；
                            · entries 按时间**正序**，元素 {id,time,dur,status,preview,agent,project,
@@ -432,7 +456,9 @@ GET  /api/session?key=&agent=&project=
 GET  /api/sessions?agent=&project=&range=&from=&to=&limit=
                            **会话列表 + 会话级汇总**（页面「按会话浏览」用的就是它）
                            {ok,range,count,capped,sessions[{key,agent,project,projectKey,name,turns,
-                           tin,tout,tcache,total,dur,calls,tools,from,to,status,models[],hasTimeline}]}
+                           tin,tout,tcache,total,dur,calls,tools,from,to,status,models[],hasTimeline,
+                           parent?,parentKey?,children[]?,depth?,sub?,subMode?,timeUnknown?,
+                           subTurns,subTotal,subDur,subKids,subSelf}]}
                            · name = 会话名（各 agent 自带的标题，如 claude 系的 ai-title；都没有则 null，
                              页面退回显示 key）—— 见页面上方「按会话浏览」那条的说明；
                            · 参数与 /api/daily 完全一致（可叠加），同样**不吃「条/页」窗口** ——
@@ -445,6 +471,26 @@ GET  /api/sessions?agent=&project=&range=&from=&to=&limit=
                            · hasTimeline = 该会话的轮次有没有逐事件时间线，**目前 dsh / zcode / traedb 为 true**。
                              页面据它决定画时间轴还是走「无逐事件时间」的兜底渲染 ——
                              这样页面**不需要硬编码 agent 名单**，将来别的 agent 补上 events 也自动生效。
+                           · **I16 子 agent 拓扑（2026-09-28）**：`parent`（父会话 id）/ `depth` / `sub`
+                             （子 agent 的派活描述）来自解析器落的**显式谱系外键**（dsh 会话头 parentSession、
+                             claude 的 `subagents/` 目录层级 + `.meta.json`、zcode/opencode 的
+                             `session.parent_id`、hermes 的 `parent_session_id`）。聚合侧按
+                             `agent + projKey + parent→key` 上卷：
+                             `parentKey` = 父会话在**本次返回的列表里**的 key（认不出父时**缺席**，
+                             这时该会话如实当根用，不硬造一个不存在的父节点）；
+                             `children[]` = 直接子会话（每行 `{key,name,sub,subMode,turns,total,dur,status,from,to,subKids}`）；
+                             `subTurns / subTotal / subDur / subTin / subTout / subTcache / subCalls / subTools`
+                             = **含自身**的子树合计（回答「这一坨一共花了多少」）；
+                             `subKids` = 后代子会话数（不含自己）；`subSelf` = true 表示没有子会话
+                             （页面据此不显示「合计」那一列，免得每行都挂一个和本体相同的数）。
+                             ⚠️ **不按时间区间判父子** —— 那条路已被 2026-09-28 的前置闸证伪
+                             （atomcode 那 11047 对区间嵌套是「time 取轮终点 + 时间未知回落 updated_at」
+                             两处缺陷叠出来的噪声，修正后嵌套 = 0）。源里没有谱系字段的 agent 一律不带这些键。
+                           · **`timeUnknown`** = 这一轮**拿不到时间戳**（atomcode 的 `.jsonl` 0 字节，或
+                             `turn_id` 在 jsonl 里不存在）。这类轮 `time = 0` 且带 `timeUnknown: true`，
+                             **不回落会话 `updated_at`**（那会让同会话几十轮塌成同一时刻）；它们
+                             **不参与按天统计**（否则 1970-01-01 会冒出一个巨桶把横轴拉成 56 年），
+                             页面在卡片与会话视图里如实标「时间未知」。
 GET  /api/events           SSE：hello / update / remove / agents / settings / resync / scanning + 每 25s 心跳
                            hello 里带 scanning:{done,total,agent}（连上来时首扫还没跑完才有，否则为 null）
                            scanning {phase:'start'|'progress'|'done',done,total,agent}：首扫进度，

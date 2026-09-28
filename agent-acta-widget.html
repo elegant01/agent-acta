@@ -166,6 +166,25 @@ html.float.ball #ball:hover .ball-num b{transform:scale(1.15)}
   -webkit-app-region:no-drag}
 #ball:hover .ball-btn{opacity:.9}
 #ball .bopen{left:calc(var(--bs) * 12 / 116)} #ball .bclose{right:calc(var(--bs) * 12 / 116)}
+
+/* ===== 卡片 ⇄ 球的形变动画（「从哪来回哪去」）=====
+   窗口尺寸只能瞬移（壳 setBounds 一步跳、锚定右下角），形变全在页面里做，把窗口跳变藏进
+   「前后两帧画面重合」的瞬间：
+   收球（morph-out）：窗口还是卡片大小时，#wrap 朝球心缩成一个点并淡出，到位同帧才换 class +
+     叫壳缩窗 —— 紧跟着真球自带的 ball-in 在那个点弹出，看着就是卡片坍缩成了球。
+   回卡片（morph-in）：壳先把窗口放大，#wrap 从球心那个点长回整张卡。
+   球心位置：球窗 112px、球居中 ⇒ 距窗口右/下边各 56px；#wrap 比窗口小一圈 body 留白 12px，
+   换算成 #wrap 的 transform-origin 就是 calc(100% - 44px)。 */
+html.float.morph-out #wrap{transform-origin:calc(100% - 44px) calc(100% - 44px);
+  animation:wrap-to-ball .26s ease-in forwards}
+html.float.morph-in #wrap{transform-origin:calc(100% - 44px) calc(100% - 44px);
+  animation:wrap-from-ball .3s cubic-bezier(.3,1.3,.5,1)}
+@keyframes wrap-to-ball{to{transform:scale(.12);border-radius:50%;opacity:0}}
+@keyframes wrap-from-ball{from{transform:scale(.12);border-radius:50%;opacity:0}}
+/* 回卡片的预藏帧：窗口放大锚定右下角 ⇒ 左上角往左上挪，Windows 在新帧交付前会把
+   旧窗口的最后一帧钉在新窗口**左上角**重放 —— 不先把球藏起来，用户就会看到球在左上闪一下
+   （2026-09-28 实测）。opacity 挂在 #wrap 上连同两个辉光伪元素一起藏。 */
+html.float.morph-pre #wrap{opacity:0}
 /* 水球整套（液面/波浪/水色档/满球气泡）2026-09-24 移除：换成 gemini-code demo 的暗黑发光球。
    卡通（表情脸/托球小手/☺开关）更早一轮（2026-09-23）已删。 */
 
@@ -526,7 +545,8 @@ $('wclose').onclick = () => { if (window.floatApi) window.floatApi.hide(); };
 //   1) 右下角拖拽柄改窗口大小 —— 无边框透明窗没有系统拉边框，自己从拖动起点算目标尺寸报给壳（壳负责夹紧）
 //   2) Ctrl+滚轮缩放内容（Electron 无边框窗不管这套默认手势，自己拦）
 // 卡片 ⇄ 小球：点顶栏小球收成一颗球（只显示今日 token），点球回来。
-// 窗口尺寸切换在壳里（floatApi.setMode，锚定右下角）；页面只换 class。
+// 窗口尺寸切换在壳里（floatApi.setMode，锚定右下角）；页面换 class + 播形变动画
+// （morph-out / morph-in，见 CSS「从哪来回哪去」那段），窗口跳变藏进形变缝里。
 // 上次以球模式关的，壳会用 &mode=ball 打开，这里照 URL 落 initial class。
 // mode/applyMode 放在 floatApi 守卫**外面**：浏览器直接开 /widget?float=1&mode=ball 也能预览球
 // （没有壳只是切不了窗口尺寸，球的样式照样渲染），调球的样式不用起 Electron。
@@ -579,7 +599,51 @@ if (FLOAT && window.floatApi) {
     window.floatApi.zoom(e.deltaY < 0 ? 0.1 : -0.1);
   }, { passive: false });
 
-  const enterBall = () => { mode = 'ball'; applyMode(); window.floatApi.setMode('ball'); };
+  // 收球：先播 #wrap 缩进球心的形变（此刻窗口还是卡片大小），到位同帧换 class + 叫壳缩窗。
+  // morphing 期间重复点 ○ / 状态灯 / 球都吞掉，不打断半截动画。
+  let morphing = false;
+  const MORPH_OUT_MS = 240, MORPH_IN_MS = 330;
+  const enterBall = () => {
+    if (morphing || mode === 'ball') return;
+    morphing = true;
+    document.documentElement.classList.add('morph-out');
+    setTimeout(() => {
+      document.documentElement.classList.remove('morph-out');
+      mode = 'ball'; applyMode();
+      window.floatApi.setMode('ball');
+      morphing = false;
+    }, MORPH_OUT_MS);
+  };
+  // 回卡片：窗口放大是瞬移，顺序得倒过来 —— 先叫壳放大，等 resize 落定（窗口已是卡片尺寸）
+  // 页面才换 class，#wrap 从球心长回整张卡：形变发生在新窗口里，不是在 112px 球窗里硬撑。
+  // 但直接放大会把「旧球窗的最后一帧」钉在新窗口左上角重放一帧（球在左上闪一下）——
+  // 所以先加 morph-pre 把球连同辉光藏掉，等两帧确认合成器送出的已是全透明，才叫壳放大。
+  // 代价是几十 ms 的空窗（球先没、卡片再从原地长出来），比左上闪球干净。
+  // resize 判定用「宽度涨过球窗的 1.5 倍」而不是定值：Ctrl+滚轮缩放过的内容 CSS px 会跟窗口物理 px 错开。
+  // resize 等不到（壳异常）有 600ms 兜底直接换皮，不会永远卡在球里。
+  const expandCard = () => {
+    if (morphing || mode !== 'ball') return;
+    morphing = true;
+    const root = document.documentElement;
+    root.classList.add('morph-pre');
+    const ballW = window.innerWidth;
+    let done = false;
+    const finish = grew => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('resize', onResize);
+      root.classList.remove('morph-pre');   // morph-in 的 from{opacity:0} 接住，不会闪回可见
+      mode = 'card'; applyMode();
+      if (grew) {   // 兜底路径窗没动就不播形变：在 112px 球窗里播展开只会看到一闪
+        root.classList.add('morph-in');
+        setTimeout(() => { root.classList.remove('morph-in'); morphing = false; }, MORPH_IN_MS);
+      } else morphing = false;
+    };
+    const onResize = () => { if (window.innerWidth > ballW * 1.5) finish(true); };
+    window.addEventListener('resize', onResize);
+    requestAnimationFrame(() => requestAnimationFrame(() => window.floatApi.setMode('card')));
+    setTimeout(() => finish(false), 600);
+  };
   dot.style.cursor = 'pointer';
   dot.title = '收成小球';
   dot.onclick = enterBall;
@@ -613,7 +677,7 @@ if (FLOAT && window.floatApi) {
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
       window.removeEventListener('blur', up);
-      if (!moved) { mode = 'card'; applyMode(); window.floatApi.setMode('card'); }
+      if (!moved) expandCard();   // 原地松开 = 点击 = 长回卡片（带形变动画）
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
