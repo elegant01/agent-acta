@@ -146,6 +146,100 @@ Step 0 落地时有三件事是这份清单教出来的，写进断言里（都�
 **不含** `archive.mjs` / `search.mjs` / `mcp-server.mjs` —— 搬家前也只哈希入口一个，本步只补回「因搬家
 而变窄」的那部分，不顺手扩面（扩面会让每次改搜索/归档都触发一次换班提示）。
 
+### 更正 5：Step 2 落地时的会签面与十三处订正（2026-09-29，claude 侧写，Step 2 提交）
+
+**这是插件侧唯一需要读的一节**：形状与 §5 的旧写法有出入的地方全在这里，以本节为准。
+
+#### 5.1 四个导出签名（最终形状，插件侧照这个写 plugin.mjs）
+
+```js
+import { handle, ROUTES, ROUTE_PREFIXES, start, stop, MODE, MODES } from 'agent-acta/core/service.mjs';
+
+handle(req, res)            // 请求入口。宿主内**只要它**，不要 server 对象
+ROUTES                      // 33 条精确路由：[{ path, method, methods, miss, fn }]
+ROUTE_PREFIXES              // 2 条前缀路由：[{ path, fn }]（'/vendor/'、'/page/'）
+await start(opts)           // opts = { mode, keepAlive, listen, exitPolicy }，返回 { mode, listen, keepAlive }
+stop(reason)                // 停服务；退不退出进程由 start 注入的 exitPolicy 决定
+MODE / MODES                // 当前载体名 / 合法载体名数组，供宿主自查
+```
+- **字段没有改名**（与 §5 第 3 条、§0.5 更正 1 写的 `{ mode, keepAlive, listen, exitPolicy }` 一致），
+  默认值：`mode='cli'`、`keepAlive=true`、`listen = (mode==='cli')`、`exitPolicy` 按 mode 给
+  （cli → `c => process.exit(c)`，其余 → 空函数）。宿主侧**显式传**比依赖默认值好：
+  插件至少该写 `{ mode:'hosted', listen:false, keepAlive:true, exitPolicy: () => {} }`。
+- `MODE` / `MODES` 是本次多导出的两个名字（自查用，插件可以不 import）。
+- `stop()` 对**没 start 过**的进程也安全（它就是日志 + 清理）。
+
+#### 5.2 `migrateDataDir` 没有搬进 `start()`（§5 的 `:3502-3506` 那半句作废）
+
+§5 说 `start()` 承接 `migrateDataDir / mkdir / loadConfig / loadModelDisplayMap`。实测它**只在入口**
+（Step 1 搬完就留在那儿了：它要探端口，是「老 CLI 的数据往哪搬」的入口语义）。搬进 core 要连
+`portOpen` 一起搬，更要紧的是**宿主里的插件不该替用户搬数据目录** —— 配置搬错是整件事里唯一不可逆的
+损失。所以：`migrateDataDir` 留在入口、`start()` 之前 `await`；`start()` 只做
+`mkdirSync(DATA_DIR)` + `loadConfig()` + `loadModelDisplayMap(QODER_RUNS_DIR)`。
+⇒ **hosted 模式下不搬目录**。已经在跑 CLI 服务的机器上无所谓（早就搬过）；全新机器上先有一次
+`agentacta --ensure` 就位即可。这是取舍，不是遗漏。
+
+#### 5.3 定时器登记面 = **全部常驻定时器**，不是 §5 点名的两个
+
+§5 只让登记 `saveIndex` 的 60s 与 `checkIdle` 的 30s。但 hosted 的 `stop(reason)` 语义是「只停循环」——
+漏掉扫描自续期 / 归档轮 / 搜索轮任何一个，宿主那边「已经停掉的服务」还在后台扫盘写索引。
+所以 core 里加了一张登记表（`timers` + `after/every/cancel/clearTimers`），把
+**心跳 / 扫描自续期 / saveIndex / checkIdle / 归档轮 / 搜索轮 / scheduleSave** 全登记进去，
+`stop()` 一句 `clearTimers()` 全撤。语义与裸 `setInterval/setTimeout` 逐字相同，只是可撤销。
+一次性定时器用 `after()` 自撤登记（否则自续期的 `scanTimer` 会在表里攒句柄）。
+
+#### 5.4 其余十处（按落地顺序）
+
+1. **`ENSURE_FLAG` 已删**。SSE 心跳改由 `start({ keepAlive })` 挂（`startHeartbeat()`，25s 不变）；
+   `--ensure` 那个进程根本不调 `start()`，所以「不挂定时器」不用再判旗标。服务侧现在**一个 CLI 旗标都不认**。
+2. **退出策略默认空函数**（不是 `process.exit`）：失败方向的选择 —— 宿主忘了传也绝不会关掉 DSH；
+   cli 那条路在入口显式传 `c => process.exit(c)`。
+3. **写闸有三处**（`saveConfig` / `loadIndex` 的旧索引改名 / `saveIndex`），Step 1 只搬对了后两处的可见性，
+   `saveConfig` 与 `loadConfig` 里那两处 `LIB` 在本次一并换成 `MODE === 'lib'`。
+   ⚠ 教训：`node --check` 查不出这个（`LIB` 是运行到才 ReferenceError），**下一次再做这类改名，
+   必须先把基线文件里这个标识符的**全部**出现处列出来逐条对**，别靠 grep 单个模式。
+4. **装配点合并成 `assemble()`**（`initArchive` + `initSearch` + `setSaveHook` 三处一处也不散）。
+   模块加载时装一遍（**lib 模式就到这儿为止**，它不经过 `start()`，而这一遍与 Step 1 前逐字一致），
+   `start()` 里按新 MODE 再装一遍 —— 不重装的话 hosted 会得到一个「能扫不能存」的服务，而且不报错。
+5. **`checkPageAssets()`**：原来写在入口 listen 回调里的页面自检（R12 / R25 批 0）提成具名函数搬进 core，
+   仍由 listen 回调调用。hosted 不调（它不 listen，且这不是它的门）。
+6. **`--ensure` 那条路不再有模块级心跳**，`runEnsure` 行为不变（它本来就 `process.exit(0)`）。
+7. **hosted 会在 `start()` 里主动踢首扫**（`if (!listen) startScanning()`）。常规路径的首扫由
+   `/api/ping` 触发，而 hosted 没有自己的端口、没人 ping 它；不主动踢的话「写路径开着但什么都不发生」
+   （归档轮 / 搜索轮 / 周期落盘全挂在 `startScanning` 里）。
+8. **`server.on('error')` 留在入口**（EADDRINUSE 那段 CLI 话术用了 `probeVersion`）。
+   顺序：入口先 `server.on('error', …)` 再 `await start({listen:true})`。`server` 仍然导出。
+9. **路由表就是派发表**，不是「声明一份、实现另一份」：`handle()` 遍历 `ROUTES` 找 `path`，命中后按
+   `methods` / `miss` 决定放行还是答 405。`miss` 两种取值的来历：
+   `'405'` = 原来写作「进分支后再判 `req.method`」（`/api/shutdown`、`/api/client`）；
+   `'404'` = 原来写作 `pathname && req.method === 'POST'` 同判（三条 isolated）。
+   `/api/agents`、`/api/trae/capture-key`、`/api/cursor-hook`、`/api/settings`、`/api/alert`、
+   `/api/ctxwindows`、`/api/repro` 的 `methods` 是 `null`：它们分支在函数体里，**一行没动**（搬进表
+   反而会改掉 405 响应头的形状）。前缀路由单独一张 `ROUTE_PREFIXES`，精确路由扫完再扫它。
+10. **`test/lib/routes-of.mjs`** 是新文件：用**子进程**把导出的表打成一行 JSON 给守卫读。
+    为什么是子进程：core 被 import 时会把 `console.log` 改道 stderr，守卫自己 import 它会让
+    自己的 ✓/✗ 全跑 stderr 去。**不在** `test/` 顶层，所以不受 `selftest-contract-test` 的登记表约束。
+
+#### 5.5 守卫新增的 [5] 节（原 [5] 路由可达性顺延为 [6]）
+
+- **表 ≡ `routes.expected.json`**：路径集合全等、逐条 `method` 逐字一致、前缀集合全等，
+  外加两条**内部一致性**：对外的 `method` 必须落在实现接受的 `methods` 里；
+  `miss` 必须与清单的 `probe` 对得上（`isolated → 404`、`GET:405 → 405`）。
+  —— 这就是「源码字符串匹配」的替代品：字符串匹配只能证明「源码里有一行长得像路由」，
+  证明不了它真会被派发到（表是 `handle()` 派发用的那一张）。
+- **assets 三向对账**：清单 24 条都在盘上 + 主页引用的每个 `/page/*` 都在清单里 +
+  `page/` 与 `vendor/` **顶层**文件集合与清单全等。**size 字段刻意不比** —— 改一行页面代码就红的
+  断言是第二个指纹陷阱（「红三次就没人看」，见 §3.1 的判据说明）。
+- 非空验证已做（§3.3 的要求）：清单里凭空加一条路由 → 两行红；清单里删一个 vendor 资产 → 两行红。
+
+#### 5.6 已知遗留（不在本步范围，交给后续）
+
+- **`/vendor/svg/*.svg` 不在 24 条资产白名单里**，但 `page/shared.js` 会在运行时拼 `/vendor/svg/…`
+  （品牌图标，实测被引用）。prefix 路由在真宿主上不生效 ⇒ hosted 面板的品牌图标会 404。
+  这是**插件侧的白名单决策**（`routes.expected.json` 归插件侧只读），本次只如实报告、没有动清单。
+- `mcp-server.mjs:12` 与 `test/selftest.mjs:31` 的注释里还写着「LIB 模式」，指的是现在的 `MODE==='lib'`，
+  语义没变、只是名字旧了（`selftest.mjs` 那条已顺手改）。
+
 ---
 
 ## 1. 目标 / 非目标
@@ -249,6 +343,9 @@ Step 0 落地时有三件事是这份清单教出来的，写进断言里（都�
 ---
 
 ## 5. Step 2 —— 副作用收口
+
+> **本节已落地，行号与几处判断以 §0.5 更正 5 为准**（那条是落地时写的会签面与订正）。
+> 下面这张表保留原样，方便对照「原本打算改哪四处」。
 
 实测只有 4 处（比评审 §3 那张表估的小，以这里为准）：
 

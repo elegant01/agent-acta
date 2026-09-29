@@ -12,6 +12,14 @@
 //               「端口上是另一版」那句提示就在半数改动上瞎掉
 // 另外两处本文件不能自己解决的，都在下方就近注释里：ENSURE_FLAG（CLI flag 泄漏，§5 点名，Step 2 清）
 // 与 setClientSpawner（/api/client 要唤起悬浮卡片，而那段必须留在入口）。
+//
+// **Step 2（2026-09-29）**：布尔 LIB 已扩成三态 MODE，副作用全部收进 start() / stop()：
+//   · 'cli'    —— 今天默认分支那一整套（listen / 写 pid / 空闲自停 / 真 process.exit）
+//   · 'lib'    —— MCP 的只读库模式，**行为与 Step 1 逐字一致**（不扫描落盘、不 listen、不挂定时器）
+//   · 'hosted' —— 宿主内插件：写路径全开（扫描 / 落索引 / SSE / 归档轮 / 搜索轮），但
+//                listen:false、不写 pid、不挂 checkIdle、stop() 只停循环不退进程
+// 三态在模块加载时按「argv[1] 是不是入口」定成 cli/lib（与原来一模一样），hosted 由宿主调
+// start({ mode:'hosted' }) 切过去。状态保持模块级单例，不做闭包化（§5 第 3 条已定理由）。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -81,12 +89,18 @@ import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWi
          hasGeminiSessions, hasCursorTranscripts, hasKimiSessions, hasTraeRendererLogs } from '../parsers/discovery.mjs';
 
 
-// ---------------- 只读库模式（R31：给同目录的 mcp-server.mjs import 用） ----------------
-// 本文件被 **import** 而不是作为入口脚本跑时，它只是一份「日志内存 + 查询函数」的库：
-// 绝不能有服务侧副作用 —— 常驻服务正在同一个 DATA_DIR 上写 `index/` 与 `config.json`，
-// 第二个进程跟着写就是互相覆盖丢条目（谁后落盘谁赢，前一份白扫）。
+// ---------------- 载体模式 MODE：cli / lib / hosted ----------------
+// 'lib'（R31：给同目录的 mcp-server.mjs import 用）：本文件被 **import** 而不是作为入口脚本跑时，
+// 它只是一份「日志内存 + 查询函数」的库：绝不能有服务侧副作用 —— 常驻服务正在同一个 DATA_DIR 上写
+// `index/` 与 `config.json`，第二个进程跟着写就是互相覆盖丢条目（谁后落盘谁赢，前一份白扫）。
 // 判据用「是不是入口脚本」而不是加一个环境变量开关：常驻那条路（直接跑 / npm bin）argv[1] 就是入口文件，
 // 天然不受影响；而漏设标志的失败方向是「静默双写」，正是要防的那类事故，不能留给人记住。
+//
+// 'hosted'（I11 Step 2）：宿主内插件要的既不是「只读」也不是「独占端口」，而是第三种组合 ——
+// 写路径全开、但不 listen / 不写 pid / 不空闲自停 / 不退出宿主进程。布尔 LIB 装不下它（claude-step §0.5
+// 更正 1），所以在这里定成三态。**加载时的判据一个字没改**，只是结果从 true/false 变成 'lib'/'cli'；
+// 'hosted' 只能由 start({ mode:'hosted' }) 切过去 —— 那意味着「import 本文件」依旧是零副作用的，
+// 宿主必须显式开口。MODE 是 let 而不是 const，正是为了这一处切换。
 //
 // 包根：页面 / vendor / widget / package.json 都相对它定位。**必须显式取上一级** —— 2026-09-29 本文件
 // 搬进 core/ 之后，path.dirname(import.meta.url) 得到的是 core/，于是 PAGE_FILE / PAGE_DIR /
@@ -94,13 +108,17 @@ import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWi
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sameModule = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 // 入口是**包根下**的 agent-acta-server.mjs。判据不能再拿 import.meta.url 去比：那比的是 core/service.mjs，
-// 于是正常跑 CLI 时 argv[1] ≠ 它 ⇒ LIB 恒为真 ⇒ 服务静默变成只读、一个字都不落盘。
+// 于是正常跑 CLI 时 argv[1] ≠ 它 ⇒ 判成 'lib' ⇒ 服务静默变成只读、一个字都不落盘。
 const CLI_ENTRY = path.resolve(path.join(ROOT, 'agent-acta-server.mjs'));
-const LIB = !sameModule(path.resolve(process.argv[1] || ''), CLI_ENTRY);
-if (LIB) {
+let MODE = sameModule(path.resolve(process.argv[1] || ''), CLI_ENTRY) ? 'cli' : 'lib';
+if (MODE === 'lib') {
   // 只读库模式下日志一律改道 stderr：importer 的 stdout 是**协议通道**（MCP over stdio），
   // 混进一行「[index] loaded 1234 states」就是一条解析不了的坏消息。扫描/解析里的 console.log 不少，
   // 与其要求每处都记得判断模式，不如在这里一次性收口（console.error 本来就是 stderr）。
+  //
+  // 改道**不回滚**：hosted 模式下 import 的那一刻 MODE 还是 'lib'（argv[1] 是宿主入口），所以宿主里
+  // 也走 stderr。这是有意的 —— 宿主进程的 stdout 归宿主，插件往里写诊断行同样是污染；日志在 stderr 里
+  // 一行不少。cli 模式（argv[1] 就是入口）照旧走 stdout，终端体验与搬家前一致。
   console.log = (...a) => console.error(...a);
 }
 
@@ -443,7 +461,7 @@ function setAlertRules(rules) {
 function saveConfig() {
   // 只读库模式：一个字节都不写（R31 的 MCP 进程与常驻服务共用 DATA_DIR，双写就是互相覆盖）。
   // 内存里的 agentConfs 照改不误 —— 本进程要用它；只是不落盘，下次启动重新发现，代价几毫秒。
-  if (LIB) return;
+  if (MODE === 'lib') return;
   // 保险丝：本次一条配置都没读到，而老配置还躺在旧位置 —— 说明数据目录没搬完（或搬岔了）。
   // 这时落盘 = 把默认预置写成用户的配置：手工加的 agent、traeKey、ctxWindows 全被顶掉，
   // 用户刻意删掉的 agent 还会复活（loadConfig 开头那条红线）。宁可这一次不落盘。
@@ -621,7 +639,7 @@ function loadConfig() {
       const old = path.join(DATA_DIR, LEGACY_CONFIG_NAME);
       j = JSON.parse(fs.readFileSync(old, 'utf8'));
       // 改名是**写**：只读库模式只读不改名（不改名的后果只是下次还走这条回退，几毫秒）
-      if (!LIB) try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
+      if (MODE !== 'lib') try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
     } catch {}
   }
   // 保险丝（见 saveConfig 开头）：读到配置就一切照常；一条都没读到、而老配置还在旧位置 → 禁止落盘。
@@ -1387,12 +1405,12 @@ function loadIndex() {
     const legacy = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'agent-log-index.json'), 'utf8'));
     if (legacy.v === 2) { restore(legacy.files); kindDirty.add('jsonl'); kindDirty.add('claude'); kindDirty.add('buddyjsonl'); kindDirty.add('codearts'); }
     // 改名是写盘：只读库模式照样**读**这份旧索引（不读就少一半数据），但不替常驻服务改名
-    if (!LIB) {
+    if (MODE !== 'lib') {
       fs.renameSync(path.join(DATA_DIR, 'agent-log-index.json'), path.join(DATA_DIR, 'agent-log-index.json.bak'));
       console.log('[index] migrated legacy single-file index');
     }
   } catch {}
-  if (LIB && kindDirty.size) kindDirty.clear();   // 只读进程不去补这次迁移，别把脏标记留着让人以为有东西要写
+  if (MODE === 'lib' && kindDirty.size) kindDirty.clear();   // 只读进程不去补这次迁移，别把脏标记留着让人以为有东西要写
 
   try {
     for (const fn of fs.readdirSync(INDEX_DIR)) {
@@ -1406,9 +1424,9 @@ function loadIndex() {
   if (n) console.log('[index] loaded', n, 'states');
 }
 let saveTimer = null;
-function scheduleSave() { if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; saveIndex(); }, 5000); }
+function scheduleSave() { if (!saveTimer) saveTimer = after(5000, () => { saveTimer = null; saveIndex(); }); }
 function saveIndex() {
-  if (LIB) return;   // 只读库模式：索引分片只有常驻服务那一份写者（见 setSaveHook 与 saveConfig 同一条理由）
+  if (MODE === 'lib') return;   // 只读库模式：索引分片只有常驻服务那一份写者（见 setSaveHook 与 saveConfig 同一条理由）
   if (!kindDirty.size) return;
   try {
     // POSIX 权限（R34）：索引分片里带着条目的元信息与文件路径，是内部状态、没有共享的用法，
@@ -1428,9 +1446,11 @@ function saveIndex() {
   } catch (e) { console.error('[index] save failed', e.message); }
 }
 
-// 解析器统一走 shared 的 markKind（shared 里 no-op），这里把「该落盘了」接回主文件的调度：
+// 解析器统一走 shared 的 markKind（shared 里 no-op），这里把「该落盘了」接回本文件的调度：
 // 只读库模式挂空函数：markKind 照常往 kindDirty 里记（内存口径不变），但没人去落盘。
-setSaveHook(LIB ? () => {} : scheduleSave);
+// **装配点在下面 assemble()**（Step 2 把 setSaveHook / initArchive / initSearch 三处合成一个入口）：
+// 它按 MODE 定 readOnly 与写钩子，且 start() 切 mode 之后还要再装一遍。这里只剩一句说明，
+// 免得有人以为「解析器一 import 就接上了落盘」—— 装配发生在模块加载的末尾，早于任何扫描。
 // trace 解析器需要读 agentConfs 拿 sessions 目录（resolveCwd）
 setAgentConfs(agentConfs);
 
@@ -2152,16 +2172,44 @@ const hasTime = e => (e.time || 0) > 0 && !e.timeUnknown;
 // ---------------- 归档（调度与 CLI 入口，核心在 archive.mjs） ----------------
 // 装配：entries / srcs 是扫描链的共享 Map，dayKey 与 entryContent 都在本文件（详情要回读源文件），
 // 由这里注入 —— archive.mjs 不反向 import 主文件，避免循环依赖。
-initArchive({ dataDir: DATA_DIR, entries, srcs, entryContent, dayKey, parserRev: PARSER_REV });
 
 // ---------------- 全文搜索（调度与 CLI 入口，核心在 search.mjs） ----------------
 // 装配同归档：files 是扫描链的共享 Map（索引靠它判「源变没变」，**不自己 statSync** ——
 // cursor / gemini 的源标识是伪路径，stat 必然抛，见 search.mjs 里 srcState 那段）；
-// readOnly = LIB 是写闸：MCP 进程是第二个读者，绝不能跟常驻服务抢索引分片的写者身份。
 // maxChars：每条轮次索引的正文上限（默认 8000）。只做环境变量覆盖，不进 config.json ——
 // 它不是用户意图，是「这台机器内存吃不吃得消」的运维旋钮，调它的人本来就在改启动参数。
 const SEARCH_MAX_CHARS = Number(process.env.AGENT_LOG_SEARCH_MAX_CHARS || 0) > 0 ? Number(process.env.AGENT_LOG_SEARCH_MAX_CHARS) : 8000;
-initSearch({ dataDir: DATA_DIR, entries, srcs, files, entryContent, parserRev: PARSER_REV, maxChars: SEARCH_MAX_CHARS, readOnly: LIB });
+
+// ---------------- 装配（Step 2 收口：三处注入合成一个入口，按 MODE 定写闸） ----------------
+// 三处注入式装配（archive / search / 解析器的落盘钩子）原先散在模块级，且读的是加载时就定死的 LIB。
+// hosted 模式要在加载**之后**才切过来，那时 readOnly 与写钩子必须跟着翻 —— 所以合成一个函数，
+// start() 切完 MODE 再调一遍。两个 init 都是 `DEPS = d` 的一句赋值，重复调用是无副作用的。
+//
+// 写闸的判据（三态各一行，**不要合并简化**）：
+//   lib    （MCP）    —— readOnly:true、落盘钩子空：第二个读者绝不跟常驻服务抢索引分片的写者身份
+//   cli/hosted        —— readOnly:false、钩子接回 scheduleSave：写路径全开
+function assemble() {
+  initArchive({ dataDir: DATA_DIR, entries, srcs, entryContent, dayKey, parserRev: PARSER_REV });
+  initSearch({ dataDir: DATA_DIR, entries, srcs, files, entryContent, parserRev: PARSER_REV, maxChars: SEARCH_MAX_CHARS, readOnly: MODE === 'lib' });
+  setSaveHook(MODE === 'lib' ? () => {} : scheduleSave);
+}
+// 模块加载时装一遍。**lib 模式就到这儿为止**（它不经过 start()），而这一遍的结果与 Step 1 前逐字一致：
+// 同一组 DEPS、同样 readOnly:true、同样空钩子。cli 模式这一遍也照旧，start() 里那遍是幂等的重装。
+assemble();
+
+// ---------------- 常驻定时器登记表（Step 2 副作用收口） ----------------
+// 服务里所有「挂上就再也不停」的定时器都登记在这里，stop() 一口气全撤。
+// 为什么不止登记 §5 点名的那两个（saveIndex / checkIdle）：hosted 的 stop() 语义是**只停循环、不退进程**
+// （退出权在宿主手里），漏掉扫描自续期 / 归档轮 / 搜索轮里的任何一个，宿主那边「已经停掉的服务」
+// 就还在后台扫盘写索引 —— 正是这次收口要消灭的那类副作用。登记面 = 全部常驻定时器。
+// 语义与裸 setInterval/setTimeout 完全一致（同一个定时器池、同样的回调），多出来的只是「记一笔好撤销」。
+const timers = new Set();
+// 一次性定时器**自撤登记**：回调一进来先把自己从表里摘掉。不这么做的话，scanTimer 那种 3 秒自续期的
+// 一次性定时器会在表里留下一串跑完的句柄 —— 那不是收口，是换个地方漏（一天攒两万条）。
+function after(ms, fn) { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; }
+function every(fn, ms) { const t = setInterval(fn, ms); timers.add(t); return t; }
+function cancel(t) { if (!t) return; try { clearTimeout(t); clearInterval(t); } catch {} timers.delete(t); }
+function clearTimers() { for (const t of [...timers]) cancel(t); timers.clear(); if (saveTimer) saveTimer = null; }
 
 // 服务内的后台增量建索引。节奏与归档**刻意不同**：归档冻的是「已结束且早于今天」的历史，
 // 判据「今天跑过没」就够；索引跟的是**正在长的活文件**（会话每几秒追加一行），
@@ -2226,13 +2274,13 @@ async function autoSearchTick(force, maxFiles) {
 
 function scheduleAutoSearch() {
   const delay = SEARCH_AUTO_DELAY_ENV || SEARCH_AUTO_DELAY_MS;
-  setTimeout(() => {
+  after(delay, () => {
     // 首轮**不限量**（maxFiles: 0）。理由：一台刚装的机器有几百个源，按稳态那档 200/轮要跑半小时，
     // 而这段时间里用户搜什么都是「还没索引到」。40ms 让出一次事件循环保证页面不卡，
     // 所以「一次跑完那 100 多秒」是可接受的取舍（与归档首轮跑几分钟同一个量级、同一种理由）。
     autoSearchTick(false, 0);
-    setInterval(() => autoSearchTick(false, SEARCH_AUTO_FILES), SEARCH_AUTO_CHECK_MS);
-  }, delay);
+    every(() => autoSearchTick(false, SEARCH_AUTO_FILES), SEARCH_AUTO_CHECK_MS);
+  });
 }
 
 // 服务内的每日自动归档。为什么不是「每天定时那一下就完」：
@@ -2271,7 +2319,7 @@ async function autoArchiveTick(force) {
 function scheduleAutoArchive() {
   if (!archiveCfg.enabled) return;   // 关掉自动归档只影响这里；--archive 手动跑不受影响
   const delay = ARCHIVE_AUTO_DELAY_ENV || ARCHIVE_AUTO_DELAY_MS;
-  setTimeout(() => { autoArchiveTick(false); setInterval(() => autoArchiveTick(false), ARCHIVE_AUTO_CHECK_MS); }, delay);
+  after(delay, () => { autoArchiveTick(false); every(() => autoArchiveTick(false), ARCHIVE_AUTO_CHECK_MS); });
 }
 
 // R10：合并单值键与多值键 —— agents= / projects=（逗号分隔合集）优先；没传多值键时回落单值 agent= / project=（语义不变）。
@@ -3318,12 +3366,20 @@ function uninstallCursorHook() {
   return w.ok ? { ok: true, injected: false, removed, ...cursorHookStatus() } : w;
 }
 
-// 落盘索引 → 断开 SSE → 删 pid 文件 → 退出。SSE 是长连接，只 server.close() 进程退不掉。
+// 落盘索引 → 断开 SSE → 删 pid 文件 → 停掉全部定时器 → 按退出策略决定退不退进程。
+// SSE 是长连接，只 server.close() 进程退不掉。
+//
+// **Step 2 的拆点**：原先这里直接 process.exit(0)，而 /api/shutdown 就挂在它上面 ——
+// 插件把这个服务挂进宿主 DSH 之后，「点一下页面上的停止」等于**把宿主进程关掉**（评审 §3.1 点名的根因）。
+// 所以退出权改成注入的：cli 传真 process.exit（今天的行为），hosted 传空函数（只停循环，命留给宿主）。
+// 模块级默认取**空函数**而不是 process.exit：这是失败方向的选择 —— 默认不动手，就绝不会出现
+// 「宿主忘了传策略 ⇒ 插件把宿主关了」；cli 那条路在 start() 里显式传进来，不受这个默认影响。
+let exitPolicy = () => {};
 let shuttingDown = false;
-function shutdown(why) {
+export function stop(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log('[agent-acta] shutting down: ' + why);
+  console.log('[agent-acta] shutting down: ' + reason);
   // 抓取中的脚本不等它了：留着它只会继续扫内存、把（含明文密钥的）结果文件写到一个没人读的路径上
   if (traeCaptureChild) { try { traeCaptureChild.kill(); } catch {} traeCaptureChild = null; }
   if (traeCaptureTimer) { clearInterval(traeCaptureTimer); traeCaptureTimer = null; }
@@ -3332,29 +3388,34 @@ function shutdown(why) {
   for (const res of [...sseClients]) { try { res.end(); } catch {} sseClients.delete(res); }
   // 只删自己那份 pid 文件：第二个实例撞 EADDRINUSE 退出时也会走到这里，别把在跑的那个的文件删了
   try { if (Number(fs.readFileSync(PID_FILE, 'utf8').trim()) === process.pid) fs.unlinkSync(PID_FILE); } catch {}
-  try { server.close(); } catch {}
-  process.exit(0);
+  // 定时器全撤：不等这一步的话，hosted 下 stop() 之后归档轮 / 搜索轮 / 扫描自续期还在后台扫盘写索引。
+  clearTimers();
+  if (server.listening) { try { server.close(); } catch {} }
+  exitPolicy(0);
 }
 // 空闲自停：页面全关（无 SSE 连接）且这段时间没有任何新条目 → 自己退。
 // 计时器在 listen 时就挂上（不是等首扫）：被 hook `--ensure` 拉起、之后一直没人打开页面的服务，
 // 根本没人发过第一个 HTTP 请求，startScanning 从未执行 —— 挂在它里面就等于永远不自停。
+// hosted 模式不挂它（插件里那个服务不是「没人看就自己走」的进程，命归宿主）—— 见 start() 里的 guard。
 function checkIdle() {
   const limit = IDLE_ENV || idleExitMs;
   if (!limit || sseClients.size) return;
   const idle = Date.now() - lastActivity;
-  if (idle >= limit) shutdown('空闲 ' + Math.round(idle / 1000) + 's（无页面连接、无新日志）');
+  if (idle >= limit) stop('空闲 ' + Math.round(idle / 1000) + 's（无页面连接、无新日志）');
 }
 
-// ⚠ claude-step.md §5 点名的**唯一真正的泄漏**：服务代码直接读 CLI flag。
-// Step 1 只把它连表达式一起搬进 core（同一个 process.argv，同一个结果，行为零变化），改名成 ENSURE_FLAG
-// 是为了让这处耦合**可 grep** —— 入口那份才是正规的 ENSURE（CLI 分支用它），这份是服务侧偷看的。
-// Step 2 按 §5 换成 start({ keepAlive }) 把它删掉。**别在这里顺手加别的 CLI flag**，那会让泄漏扩散。
-const ENSURE_FLAG = process.argv.slice(2).includes('--ensure') || process.argv.slice(2).includes('--open');
-// 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client
-// （--ensure 模式与只读库模式都不挂任何常驻定时器，否则事件循环不空、进程退不掉）
-if (!ENSURE_FLAG && !LIB) setInterval(() => {
-  for (const res of [...sseClients]) { try { res.write(': ping\n\n'); } catch { sseClients.delete(res); } }
-}, 25000);
+// SSE 心跳：防代理/负载均衡掐空闲连接；写失败即清理断开的 client。
+// **Step 2 收口**：原来是 `if (!ENSURE_FLAG && !LIB) setInterval(...)` —— 服务代码直接读 CLI flag，
+// 这是 §5 点名的唯一真正的泄漏。现在它只由 start({ keepAlive }) 决定，服务侧一个 CLI 旗标都不认了：
+//   谁要长连接（前台常驻 / 插件宿主）谁传 keepAlive:true 从 start() 里挂上；
+//   --ensure 那个进程根本不调 start()（它只负责拉起别人），所以「不挂定时器」这件事不用再判。
+// 挂上之后由 stop() 的 clearTimers() 统一撤掉，不再是一挂到进程结束。
+let heartTimer = null;
+function startHeartbeat() {
+  heartTimer = every(() => {
+    for (const res of [...sseClients]) { try { res.write(': ping\n\n'); } catch { sseClients.delete(res); } }
+  }, 25000);
+}
 
 // ---------------- http ----------------
 function sortedEntries() {
@@ -3387,39 +3448,95 @@ function badOrigin(req) {
 let clientSpawner = null;
 export function setClientSpawner(fn) { clientSpawner = fn; }
 
-const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x');
-  if (u.pathname === '/api/ping') {
+// ---------------- 路由表（Step 2 抽表） ----------------
+// 抽表不是为了好看，是三件事同时要它：
+//   ① 守卫拿它跟 test/routes.expected.json 对账（表 ≡ 预期），「插件悄悄少挂一条」当场红；
+//   ② 插件壳按它逐条 register（hosted 模式下 prefix 路由在真宿主上不生效，只能按表逐条来）；
+//   ③ 抽完以后路由清单只有**一份**（原来是 if 链里数一遍、清单里再数一遍，两边必然漂）。
+// 表是**权威**的：handle() 就按它派发，不是「声明一份、实现另一份」。
+//
+// 每条五个字段：
+//   path     u.pathname 的精确值（前缀路由在下面 ROUTE_PREFIXES，不在这张表里）
+//   method   对外口径 —— 守卫按它挑探法、插件壳按它决定注册范围。与 routes.expected.json 的
+//            method 字段逐字一致（守卫会断言这一点）。它**不是**方法闸：多条路由接受不止一种方法
+//   methods  实现口径的方法闸。null = 不断方法（照单全收，与原来那批「GET 即达」的路由写法一致）
+//   miss     方法不符时答什么：'404' = 这条压根没命中、继续往下找（原来写作 `pathname && req.method === 'POST'`）；
+//            '405' = 命中了但不认这个方法（原来写作「进分支后再判 method」）
+//   fn       处理函数（签名 (req, res, u)），函数体是从原来那条 if 分支里**逐字搬**过来的
+//
+// ⚠ 顺序不重要（路径两两不重复），但保持与抽表前 if 链**同一个顺序** —— 这样 review 时能一行行对着看。
+const ROUTES = [
+  { path: '/api/ping', method: 'GET', methods: null, miss: '404', fn: routePing },
+  { path: '/api/shutdown', method: 'POST', methods: ['POST'], miss: '405', fn: routeShutdown },
+  { path: '/api/client', method: 'POST', methods: ['POST'], miss: '405', fn: routeClient },
+  { path: '/api/archive/index', method: 'GET', methods: null, miss: '404', fn: routeArchiveIndex },
+  { path: '/api/archive/skip', method: 'POST', methods: ['POST'], miss: '404', fn: routeArchiveSkip },
+  { path: '/api/archive/entries', method: 'GET', methods: null, miss: '404', fn: routeArchiveEntries },
+  { path: '/api/archive/entry', method: 'GET', methods: null, miss: '404', fn: routeArchiveEntry },
+  { path: '/api/diagnose', method: 'GET', methods: null, miss: '404', fn: routeDiagnose },
+  { path: '/api/usage', method: 'GET', methods: null, miss: '404', fn: routeUsage },
+  { path: '/api/search/status', method: 'GET', methods: null, miss: '404', fn: routeSearchStatus },
+  { path: '/api/search', method: 'GET', methods: null, miss: '404', fn: routeSearch },
+  { path: '/api/selftest', method: 'GET', methods: null, miss: '404', fn: routeSelftest },
+  { path: '/api/agents', method: 'GET', methods: null, miss: '404', fn: routeAgents },
+  { path: '/api/agents/toggle', method: 'POST', methods: ['POST'], miss: '404', fn: routeAgentsToggle },
+  { path: '/api/trae/capture-key', method: 'GET/POST', methods: null, miss: '404', fn: routeTraeCaptureKey },
+  { path: '/api/trae/clear-key', method: 'POST', methods: ['POST'], miss: '404', fn: routeTraeClearKey },
+  { path: '/api/cursor-hook', method: 'GET', methods: null, miss: '404', fn: routeCursorHook },
+  { path: '/api/settings', method: 'GET', methods: null, miss: '404', fn: routeSettings },
+  { path: '/api/alert', method: 'GET', methods: null, miss: '404', fn: routeAlert },
+  { path: '/api/ctxwindows', method: 'GET', methods: null, miss: '404', fn: routeCtxWindows },
+  { path: '/api/version', method: 'GET', methods: null, miss: '404', fn: routeVersion },
+  { path: '/', method: 'GET', methods: null, miss: '404', fn: routePage },
+  { path: '/widget', method: 'GET', methods: null, miss: '404', fn: routeWidget },
+  { path: '/api/snapshot', method: 'GET', methods: null, miss: '404', fn: routeSnapshot },
+  { path: '/api/daily', method: 'GET', methods: null, miss: '404', fn: routeDaily },
+  { path: '/api/models', method: 'GET', methods: null, miss: '404', fn: routeModels },
+  { path: '/api/work', method: 'GET', methods: null, miss: '404', fn: routeWork },
+  { path: '/api/analyze', method: 'GET', methods: null, miss: '404', fn: routeAnalyze },
+  { path: '/api/session', method: 'GET', methods: null, miss: '404', fn: routeSession },
+  { path: '/api/sessions', method: 'GET', methods: null, miss: '404', fn: routeSessions },
+  { path: '/api/entry', method: 'GET', methods: null, miss: '404', fn: routeEntry },
+  { path: '/api/repro', method: 'GET', methods: null, miss: '404', fn: routeRepro },
+  { path: '/api/events', method: 'GET', methods: null, miss: '404', fn: routeEvents },
+];
+// 前缀路由（2 条）。它们排在精确路由**之后**匹配，与抽表前 if 链的先后无关 ——
+// /vendor/ 与 /page/ 跟上面任何一条精确路径都不可能同时命中，两种排法等价。
+const ROUTE_PREFIXES = [
+  { path: '/vendor/', fn: routeVendor },
+  { path: '/page/', fn: routePageFile },
+];
+
+function routePing(req, res, u) {
     res.end('ok');
     // ping 的响应已写入 socket，这里再启动首扫 —— 阻塞期间 hook 不会再等
     if (!scanStarted) setTimeout(startScanning, 300);
     return;
-  }
-  if (u.pathname === '/api/shutdown') {
+}
+function routeShutdown(req, res, u) {
     // --stop 的优雅通道：先把响应写回 socket，再落盘索引退出（免得把还没落盘的增量偏移丢掉）。
-    if (req.method !== 'POST') { res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}'); return; }
+    // Step 2：退出的是「进程」还是「循环」由 start() 注入的 exitPolicy 定 —— 宿主里这条不该关掉 DSH。
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end('{"ok":true}');
-    setTimeout(() => shutdown('收到 /api/shutdown'), 50);
+    setTimeout(() => stop('收到 /api/shutdown'), 50);
     return;
-  }
-  if (u.pathname === '/api/client') {
+}
+function routeClient(req, res, u) {
     // 从网页面板唤出桌面悬浮卡片（等价 agentacta --client）：面板页没有壳进程的入口，
     // 卡片被 ✕ 关掉后就只能回命令行 —— 这里给页面一个按钮用的口子。
     // runClient 幂等：服务已在跑直接过；壳单实例，重复只是聚焦/重建卡片（见 widget/main.js 的 second-instance）。
-    if (req.method !== 'POST') { res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}'); return; }
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end('{"ok":true}');
     if (clientSpawner) clientSpawner().catch(err => console.error('[client] 唤起悬浮卡片失败：' + (err && err.message)));
     else console.error('[client] 本进程没装悬浮卡片唤起器（只读库模式？）：请在命令行跑 agentacta --client');
     return;
-  }
-  // 归档三接口（页面「历史归档」视图专用）：**独立只读数据源**，与实时条目完全不混 ——
-  // 归档条目只在这里出现，不进 /api/snapshot、不进按天聚合、不进会话视图（见 archive.mjs 的设计约束 1）。
-  // 不吃 whenReady：归档在磁盘上，与「首扫完了没」无关，页面一打开就能查。
-  if (u.pathname === '/api/archive/index') {
+}
+// 归档三接口（页面「历史归档」视图专用）：**独立只读数据源**，与实时条目完全不混 ——
+// 归档条目只在这里出现，不进 /api/snapshot、不进按天聚合、不进会话视图（见 archive.mjs 的设计约束 1）。
+// 不吃 whenReady：归档在磁盘上，与「首扫完了没」无关，页面一打开就能查。
+function routeArchiveIndex(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     // skip 由服务端补进来（归档模块只管冻，不知道 config）：页面拿它解释「这个 agent 怎么没在树里」
     // configAgents = 已启用的 agent 名单：开关要能管到**还没有任何归档**的 agent（树里根本没有它），
@@ -3432,10 +3549,11 @@ const server = http.createServer((req, res) => {
       }));
     } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     return;
-  }
-  // per-agent 归档开关的写口（页面「历史归档」左下的开关列表）。写入即落盘 config.archive.skip，
-  // 与 `agentacta --archive` / 服务内自动轮共用同一份 archiveCfg —— 不用重启就立刻生效。
-  if (u.pathname === '/api/archive/skip' && req.method === 'POST') {
+}
+// per-agent 归档开关的写口（页面「历史归档」左下的开关列表）。写入即落盘 config.archive.skip，
+// 与 `agentacta --archive` / 服务内自动轮共用同一份 archiveCfg —— 不用重启就立刻生效。
+// 方法闸（只认 POST）在表里：原来是 `pathname === … && req.method === 'POST'`，GET 落到兜底 404。
+function routeArchiveSkip(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     readBody(req, body => {
@@ -3446,8 +3564,8 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(out));
     });
     return;
-  }
-  if (u.pathname === '/api/archive/entries') {
+}
+function routeArchiveEntries(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
       res.end(JSON.stringify({ ok: true, ...archiveEntries({
@@ -3456,8 +3574,8 @@ const server = http.createServer((req, res) => {
       }) }));
     } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     return;
-  }
-  if (u.pathname === '/api/archive/entry') {
+}
+function routeArchiveEntry(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try {
       const rec = archiveEntry(u.searchParams.get('agent') || '', u.searchParams.get('day') || '',
@@ -3466,8 +3584,8 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ ok: true, entry: rec }));
     } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     return;
-  }
-  if (u.pathname === '/api/diagnose') {
+}
+function routeDiagnose(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3475,10 +3593,10 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  // 磁盘占用：走磁盘、可能几秒，所以只读 + 缓存 + 预算（见 usageReport 上方注释）。
-  // 与 /api/diagnose 一样挂在 whenReady 上：agentConfs 要等首轮配置加载完才有内容。
-  if (u.pathname === '/api/usage') {
+}
+// 磁盘占用：走磁盘、可能几秒，所以只读 + 缓存 + 预算（见 usageReport 上方注释）。
+// 与 /api/diagnose 一样挂在 whenReady 上：agentConfs 要等首轮配置加载完才有内容。
+function routeUsage(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3486,15 +3604,15 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  // 全文搜索（R33 / 候选池 I10）。挂 whenReady：索引要等首扫把 entries / srcs 填起来才算数。
-  // 两处与别家接口**刻意不同**，都写进返回让页面能如实解释：
-  //   ① 时间范围默认**不套**：不传 from/to 就没有时间条件。这是全文搜索存在的理由 ——
-  //      「上周那次报错」本来就在页面默认的最近两天之外，套上默认区间等于把功能抹掉。
-  //      页面那个「限定当前时间范围」开关才传这两个参数。
-  //   ② 回带索引覆盖度（已索引 A/B、是否在重建、几条读不出正文）：索引是后台一点点建的，
-  //      不报覆盖度的话「没搜到」会被读成「没有这条日志」。
-  if (u.pathname === '/api/search/status') {
+}
+// 全文搜索（R33 / 候选池 I10）。挂 whenReady：索引要等首扫把 entries / srcs 填起来才算数。
+// 两处与别家接口**刻意不同**，都写进返回让页面能如实解释：
+//   ① 时间范围默认**不套**：不传 from/to 就没有时间条件。这是全文搜索存在的理由 ——
+//      「上周那次报错」本来就在页面默认的最近两天之外，套上默认区间等于把功能抹掉。
+//      页面那个「限定当前时间范围」开关才传这两个参数。
+//   ② 回带索引覆盖度（已索引 A/B、是否在重建、几条读不出正文）：索引是后台一点点建的，
+//      不报覆盖度的话「没搜到」会被读成「没有这条日志」。
+function routeSearchStatus(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3502,8 +3620,8 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  if (u.pathname === '/api/search') {
+}
+function routeSearch(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3538,15 +3656,17 @@ const server = http.createServer((req, res) => {
       } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  if (u.pathname === '/api/selftest') {
-    // 不挂 whenReady：它只读一个文件，跟内存索引没关系，首扫期间也该能看上次自检结果。
+}
+// 不挂 whenReady：它只读一个文件，跟内存索引没关系，首扫期间也该能看上次自检结果。
+function routeSelftest(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     try { res.end(JSON.stringify(selftestReport())); }
     catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     return;
-  }
-  if (u.pathname === '/api/agents') {
+}
+// 表里这条的 methods 是 null（不断方法）：GET/POST/DELETE 三种语义都在函数体里，
+// 兜底 405 也在体里（原先就是「进分支之后」才判的，搬进表反而会改掉 405 响应头的形状）。
+function routeAgents(req, res, u) {
     if (req.method === 'GET') {
       whenReady(() => {
         if (res.writableEnded) return;
@@ -3580,7 +3700,8 @@ const server = http.createServer((req, res) => {
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
   }
-  if (u.pathname === '/api/agents/toggle' && req.method === 'POST') {
+// 方法闸在表里（只认 POST；GET 落兜底 404 —— 原来是 `pathname && method` 同判，不是 405）
+function routeAgentsToggle(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     readBody(req, body => {
@@ -3594,10 +3715,11 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(out));
     });
     return;
-  }
-  // Trae 密钥抓取（页面「解密」按钮）：POST 起抓取、GET 查状态。状态里**永远没有密钥** ——
-  // 抓到的钥匙由服务端直接写进配置（saveConfig + SSE 通知 + 重扫），页面不需要也不应该看到它。
-  if (u.pathname === '/api/trae/capture-key') {
+}
+// Trae 密钥抓取（页面「解密」按钮）：POST 起抓取、GET 查状态。状态里**永远没有密钥** ——
+// 抓到的钥匙由服务端直接写进配置（saveConfig + SSE 通知 + 重扫），页面不需要也不应该看到它。
+// 注意 GET 只回状态（traeCaptureState），**安全的只读探法**；危险的是它的 POST（UAC 提权抓密钥）。
+function routeTraeCaptureKey(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, state: traeCaptureState() })); return; }
     if (req.method === 'POST') {
@@ -3610,17 +3732,18 @@ const server = http.createServer((req, res) => {
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
   }
-  // 清除已配置的密钥（页面菜单里的「清除密钥」）：删的是**配置**，下一轮扫描自动回退 renderer.log
-  if (u.pathname === '/api/trae/clear-key' && req.method === 'POST') {
+// 清除已配置的密钥（页面菜单里的「清除密钥」）：删的是**配置**，下一轮扫描自动回退 renderer.log。
+// 方法闸在表里（只认 POST；GET 落兜底 404）。
+function routeTraeClearKey(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (badOrigin(req)) { res.statusCode = 403; res.end('{"ok":false,"error":"forbidden origin"}'); return; }
     if (traeCapture.phase === 'running') { res.statusCode = 400; res.end(JSON.stringify({ ok: false, error: '抓取正在进行中，等它结束再清除' })); return; }
     res.end(JSON.stringify({ ok: true, cleared: clearTraeKeys() }));
     return;
-  }
-  // Cursor 逐轮 token 采集 hook（页面 cursor 行的图标按钮）：GET 查状态、POST 注入/卸载。
-  // 只改 ~/.cursor/hooks.json 里我们自己那一条 stop 钩子，用户其它的钩子一个字节都不动（见 installCursorHook）。
-  if (u.pathname === '/api/cursor-hook') {
+}
+// Cursor 逐轮 token 采集 hook（页面 cursor 行的图标按钮）：GET 查状态、POST 注入/卸载。
+// 只改 ~/.cursor/hooks.json 里我们自己那一条 stop 钩子，用户其它的钩子一个字节都不动（见 installCursorHook）。
+function routeCursorHook(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, ...cursorHookStatus() })); return; }
     if (req.method === 'POST') {
@@ -3638,8 +3761,8 @@ const server = http.createServer((req, res) => {
     }
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
-  }
-  if (u.pathname === '/api/settings') {
+}
+function routeSettings(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, scanMs, choices: SCAN_CHOICES, idleExitMs, idleChoices: IDLE_CHOICES })); return; }
     if (req.method === 'POST') {
@@ -3657,9 +3780,9 @@ const server = http.createServer((req, res) => {
     }
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
-  }
-  // 异常巡检（R9）：GET 取当前规则 + 命中摘要 + 命中条目（含 agent/规则），POST 保存规则并重算。
-  if (u.pathname === '/api/alert') {
+}
+// 异常巡检（R9）：GET 取当前规则 + 命中摘要 + 命中条目（含 agent/规则），POST 保存规则并重算。
+function routeAlert(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') {
       if (alertDirty) recomputeAlerts();
@@ -3687,8 +3810,8 @@ const server = http.createServer((req, res) => {
     }
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
-  }
-  if (u.pathname === '/api/ctxwindows') {
+}
+function routeCtxWindows(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.method === 'GET') { res.end(JSON.stringify({ ok: true, windows: ctxWindowRows(), unknown: ctxUnknownModels() })); return; }
     if (req.method === 'POST') {
@@ -3704,13 +3827,13 @@ const server = http.createServer((req, res) => {
     }
     res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}');
     return;
-  }
-  if (u.pathname === '/api/version') {
+}
+function routeVersion(req, res, u) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: true, version: VERSION, build: BUILD, pageBuild: pageBuild(), platform: process.platform, pid: process.pid }));
     return;
-  }
-  if (u.pathname === '/') {
+}
+function routePage(req, res, u) {
     try {
       // 把本进程的指纹注入页面：页面据此比对「我这张页面」和「正在伺候我的服务」是不是同一版。
       // 页面必须跟着服务端走 —— 浏览器留缓存会让新页面配旧接口（或反过来），症状就是上面 BUILD 注释里那三件事。
@@ -3725,8 +3848,8 @@ const server = http.createServer((req, res) => {
       res.end(html);
     } catch { res.statusCode = 500; res.end('page file missing: ' + PAGE_FILE); }
     return;
-  }
-  if (u.pathname === '/widget') {
+}
+function routeWidget(req, res, u) {
     try {
       // 桌面小卡片：与 '/' 同一套指纹注入与 no-store（理由见 '/' 路由注释）。
       // 卡片常驻桌面、几天不刷新是常态，指纹比对（hello.build ≠ 页面 meta → 自动 reload）对它更重要。
@@ -3737,8 +3860,8 @@ const server = http.createServer((req, res) => {
       res.end(html);
     } catch { res.statusCode = 500; res.end('widget file missing: ' + WIDGET_FILE); }
     return;
-  }
-  if (u.pathname.startsWith('/vendor/')) {
+}
+function routeVendor(req, res, u) {
     // 子目录要跟着走（svg/ 下的品牌图标就是 /vendor/svg/x.svg）。原来用 path.basename 挡穿越，
     // 顺手把所有子目录都拍平了 —— 图标一进目录就全 404，而且 404 是静默的（<img> 挂掉只出现空白）。
     // 改成相对路径 + resolve 后比对前缀：`..` 会被 resolve 吃掉，落在 VENDOR_DIR 外就 404。
@@ -3753,8 +3876,8 @@ const server = http.createServer((req, res) => {
       res.end(buf);
     } catch { res.statusCode = 404; res.end('not found'); }
     return;
-  }
-  if (u.pathname.startsWith('/page/')) {
+}
+function routePageFile(req, res, u) {
     // R25 批 0：主页面拆出的静态文件。防穿越与 /vendor/ 同款（相对路径 + resolve 前缀比对）。
     // MIME 连 charset 一起给：组件模板与注释里有大量中文，漏了 charset 在 Edge 上有乱码风险。
     // Cache-Control 用 no-store（**不是** vendor 的 86400）：这些文件开发期高频变更，
@@ -3770,8 +3893,8 @@ const server = http.createServer((req, res) => {
       res.end(buf);
     } catch { res.statusCode = 404; res.end('not found'); }
     return;
-  }
-  if (u.pathname === '/api/snapshot') {
+}
+function routeSnapshot(req, res, u) {
     const limit = Math.min(Number(u.searchParams.get('limit')) || SNAPSHOT_LIMIT, 10000);
     // scan=1：手动刷新按钮用。暂停定时扫描时也照样先扫一轮，让「刷新」真的刷新到新日志
     const forceScan = u.searchParams.get('scan') === '1';
@@ -3800,10 +3923,10 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ seq: bseq, total: entries.size, scanMs, idleExitMs, agents, projects, range: rangeFilter || 'all', rangeLabel: rb ? rb.label : '全部时间', rangeTotal: list.length, entries: list.slice(0, limit), shown: Math.min(limit, list.length) }));
     });
     return;
-  }
-  // 按天聚合（C2）：时间范围的**同一个筛选集**上按自然日分桶，给页面「用量统计」用。
-  // 注意它与快照的关键区别：这里不切「条/页」窗口 —— 聚合口径不能随显示档位变。
-  if (u.pathname === '/api/daily') {
+}
+// 按天聚合（C2）：时间范围的**同一个筛选集**上按自然日分桶，给页面「用量统计」用。
+// 注意它与快照的关键区别：这里不切「条/页」窗口 —— 聚合口径不能随显示档位变。
+function routeDaily(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3811,9 +3934,9 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  // 按模型聚合（C2 续）：参数与 /api/daily 完全一致，同样不吃 limit
-  if (u.pathname === '/api/models') {
+}
+// 按模型聚合（C2 续）：参数与 /api/daily 完全一致，同样不吃 limit
+function routeModels(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3821,10 +3944,10 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  // I15 工作指纹聚合：参数与 /api/daily 一致（agent/project/range/from/to + 可选的 work 筛选本身），
-  // 不吃「条/页」窗口。返回 branch / permMode / cliVer 三个维度的分桶 + covered（哪些 agent 有数据）。
-  if (u.pathname === '/api/work') {
+}
+// I15 工作指纹聚合：参数与 /api/daily 一致（agent/project/range/from/to + 可选的 work 筛选本身），
+// 不吃「条/页」窗口。返回 branch / permMode / cliVer 三个维度的分桶 + covered（哪些 agent 有数据）。
+function routeWork(req, res, u) {
     whenReady(() => {
       if (res.writableEnded) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3832,8 +3955,8 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  if (u.pathname === '/api/analyze') {
+}
+function routeAnalyze(req, res, u) {
     const agent = multiParam(u, 'agent', 'agents');
     const project = multiParam(u, 'project', 'projects');
     const range = u.searchParams.get('range') || '';
@@ -3845,8 +3968,8 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(analyzeAgg(agent, project, range, from, to, topN, workParam(u))));
     });
     return;
-  }
-  if (u.pathname === '/api/session') {
+}
+function routeSession(req, res, u) {
     const key = u.searchParams.get('key') || '';
     // agent / project 是**可选**参数（不传 = 老行为，只按 session 匹配）。传了才能精确命中
     // 重名的 session —— /api/sessions 就是这么调的，否则同一 agent 下不同项目的同名会话会对不上账。
@@ -3859,10 +3982,10 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(s || { ok: false, error: '未找到该会话（可能已被淘汰出索引或 session 为空）' }));
     });
     return;
-  }
-  // 会话列表（R6）：参数与 /api/daily 一致（agent/project/range/from/to），另加 limit。
-  // 同样不吃「条/页」窗口 —— 会话级汇总必须覆盖全量索引，否则会和逐轮累加对不上账。
-  if (u.pathname === '/api/sessions') {
+}
+// 会话列表（R6）：参数与 /api/daily 一致（agent/project/range/from/to），另加 limit。
+// 同样不吃「条/页」窗口 —— 会话级汇总必须覆盖全量索引，否则会和逐轮累加对不上账。
+function routeSessions(req, res, u) {
     const agent = multiParam(u, 'agent', 'agents');
     const project = multiParam(u, 'project', 'projects');
     const range = u.searchParams.get('range') || '';
@@ -3875,8 +3998,8 @@ const server = http.createServer((req, res) => {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
-  }
-  if (u.pathname === '/api/entry') {
+}
+function routeEntry(req, res, u) {
     const id = u.searchParams.get('id') || '', full = u.searchParams.get('full') === '1';
     whenReady(() => {
       if (res.writableEnded) return;
@@ -3886,12 +4009,13 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
-  // I8 单轮「复现包」数据源：把一个条目连同「原始日志片段 + 解析结果 + build 指纹」一起递出。
-  // 页面拿它在浏览器端打成 zip（零依赖、不引 zip 库）。筛选条件由页面 POST 过来（服务端没有筛选态），
-  // 原样嵌进 meta.filters，让复现包自证「当时是按什么条件看的」。
-  // 返回结构：{ ok, meta:{version,build,pageBuild,parserRev,generatedAt,entry,src,filters},
-  //            parsed: entryContent(full=1), raw: {kind,file,extractable,lines|null,note} }
-  if (u.pathname === '/api/repro') {
+// I8 单轮「复现包」数据源：把一个条目连同「原始日志片段 + 解析结果 + build 指纹」一起递出。
+// 页面拿它在浏览器端打成 zip（零依赖、不引 zip 库）。筛选条件由页面 POST 过来（服务端没有筛选态），
+// 原样嵌进 meta.filters，让复现包自证「当时是按什么条件看的」。
+// 返回结构：{ ok, meta:{version,build,pageBuild,parserRev,generatedAt,entry,src,filters},
+//            parsed: entryContent(full=1), raw: {kind,file,extractable,lines|null,note} }
+// OPTIONS（CORS 预检）那条留在函数体里 —— 它是这条路由自己的分支，不是方法闸。
+function routeRepro(req, res, u) {
     if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
     const id = u.searchParams.get('id') || '';
     whenReady(() => {
@@ -3918,7 +4042,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
-  if (u.pathname === '/api/events') {
+function routeEvents(req, res, u) {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -3936,9 +4060,35 @@ const server = http.createServer((req, res) => {
       sseWrite(res, { type: 'hello', seq: bseq, total: entries.size, scanMs, idleExitMs, build: BUILD, pageBuild: pageBuild(), agents: agentsList(), scanning: scan, alert: alertSummary(), alertIds: [...alertHits.keys()] });
     });
     return;
+}
+
+// ---------------- handle：请求入口（具名 + 导出） ----------------
+// Step 2 把原来那个匿名 `http.createServer((req, res) => …)` 回调提成具名函数并导出。
+// 宿主内插件**不要 server 对象** —— 宿主的 webServer 才是监听者，插件只需要一个 (req,res) 处理器；
+// 这正是 hosted 模式的门。CLI 那条路仍然自己 createServer(handle) 来 listen。
+//
+// 派发语义与抽表前的 if 链**逐字等价**：
+//   · 精确路由按表扫；方法闸分两种（见 ROUTES 的 miss 字段）：
+//       miss='405' → 命中但方法不对：405 + 与原来同一条 JSON 正文；
+//       miss='404' → 这条压根不算命中（原来是 `pathname && method` 同判），**继续往下找**。
+//   · 前缀路由在精确路由之后（两者路径不可能同时命中，与 if 链里的先后无关）。
+//   · 都没命中 → 裸文本 404 `not found`。**这行文案是地基**：路由自己答的 404 是 JSON，
+//     守卫靠「裸文本」把兜底与路由分支区分开（见 test/cli-behavior-guard.mjs 的 isFallback404）。
+export function handle(req, res) {
+  const u = new URL(req.url, 'http://x');
+  for (const r of ROUTES) {
+    if (u.pathname !== r.path) continue;
+    if (r.methods && !r.methods.includes(req.method)) {
+      if (r.miss === '405') { res.statusCode = 405; res.end('{"ok":false,"error":"method not allowed"}'); return; }
+      break;   // 没命中这条，落到下面继续找（最终多半是兜底 404）
+    }
+    return r.fn(req, res, u);
   }
+  for (const p of ROUTE_PREFIXES) if (u.pathname.startsWith(p.path)) return p.fn(req, res, u);
   res.statusCode = 404; res.end('not found');
-});
+}
+
+const server = http.createServer(handle);
 
 // 首扫就绪闸门：trace 格式没有增量偏移(off)，冷启动必须全量重读，一次能阻塞事件循环 8~10s。
 // 要是把它同步放在 listen 回调(或紧邻的 setImmediate)里，端口虽然已 bind 却无法应答，
@@ -3953,10 +4103,10 @@ const readyWaiters = [];
 // scanMs === 0 表示暂停（不排下一次），手动刷新走 runScan() 仍可扫。
 let scanTimer = null;
 function scheduleNextScan() {
-  if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+  cancel(scanTimer); scanTimer = null;
   if (!scanMs) return;
   // 定时轮：首扫分片期间撞上了就跳过（忙），下一轮照常排 —— 排队补一轮等于刚扫完立刻再全扫一遍
-  scanTimer = setTimeout(() => { scanTimer = null; runScan(false); scheduleNextScan(); }, scanMs);
+  scanTimer = after(scanMs, () => { scanTimer = null; runScan(false); scheduleNextScan(); });
 }
 function runScan(queueIfBusy) {
   // scanAll 内部已在末尾 broadcast()，这里不要再推一次（会把脏集合读空）
@@ -3976,9 +4126,11 @@ function startScanning() {
   scanAllChunked().catch(e => console.error('[scan]', e.message));
   markReady();
   scheduleNextScan();
-  setInterval(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
-  scheduleAutoArchive();         // 每日自动归档（默认开；见 scheduleAutoArchive）
-  scheduleAutoSearch();          // 后台增量建全文索引（R33；见 scheduleAutoSearch）
+  // 下面三条都由登记表看着（Step 2 副作用收口）：原先裸 setInterval/setTimeout，挂上就再也撤不掉；
+  // 现在 stop() 一句 clearTimers() 全停 —— hosted 模式要的正是「停得下来」。
+  every(saveIndex, 60000); // 周期落盘（无改动时直接跳过）
+  scheduleAutoArchive();   // 每日自动归档（默认开；见 scheduleAutoArchive）
+  scheduleAutoSearch();    // 后台增量建全文索引（R33；见 scheduleAutoSearch）
 }
 function markReady() {
   scanReady = true;
@@ -3987,16 +4139,108 @@ function markReady() {
 function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); startScanning(); } }
 
 
+// ---------------- 生命周期：start(opts) / stop(reason) ----------------
+// 载体（CLI 入口 / 插件宿主）装配服务的地方。**状态仍是模块级单例**，不做闭包化（§5 第 3 条）：
+// 闭包化会把「搬家」变成「重写」，而插件与 CLI 天然不同进程，单例足够。
+//
+// opts（四个字段就是与插件侧的会签面，改形状要同步 claude-step.md §0.5）：
+//   mode       'cli' | 'lib' | 'hosted'（默认 'cli'）—— 见文件头 MODE 那一段
+//   listen     要不要自己 listen（默认：只有 cli 才 listen）。hosted 的流量由宿主 webServer 转进 handle()
+//   keepAlive  要不要挂 SSE 心跳（默认 true）。原先由 CLI 旗标 ENSURE 反推，现在由调用方直说
+//   exitPolicy stop(reason) 里怎么收场：cli 传 c => process.exit(c)，hosted 传空函数（只停循环）
+// 返回 { mode, listen, keepAlive } 供宿主自检；listen 那条路会等到真的 listening 才 resolve。
+const MODES = ['cli', 'lib', 'hosted'];
+export async function start(opts = {}) {
+  const mode = opts.mode || 'cli';
+  if (!MODES.includes(mode)) throw new Error('[agent-acta] start({mode}) 只认 ' + MODES.join(' / ') + '，收到：' + mode);
+  MODE = mode;
+  const listen = opts.listen === undefined ? mode === 'cli' : !!opts.listen;
+  const keepAlive = opts.keepAlive === undefined ? true : !!opts.keepAlive;
+  exitPolicy = typeof opts.exitPolicy === 'function' ? opts.exitPolicy
+    : (mode === 'cli' ? (code => process.exit(code)) : (() => {}));
+  // 写闸按新 MODE 重装：readOnly 与落盘钩子在模块加载时就按 'lib' 定死了（hosted 那一刻 argv[1] 是宿主入口），
+  // 不重装的话插件会得到一个「能扫不能存」的服务 —— 而且不报错。
+  assemble();
+
+  // ① 数据目录：建目录 → 读配置 → 模型名映射（原 runCli 默认分支的头几行，逐字照搬）。
+  //    注意**搬家不在这一步**：migrateDataDir 要探端口、且是「老 CLI 的数据往哪儿搬」的入口语义，
+  //    宿主里的插件不该替用户搬（配置搬错不可逆，见 migrateDataDir 上方那段）。CLI 入口自己先 await 它。
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  loadConfig();
+  loadModelDisplayMap(QODER_RUNS_DIR);
+
+  if (keepAlive) startHeartbeat();
+
+  if (!listen) {
+    // hosted：没有自己的端口，就没有 /api/ping 来触发首扫 —— 这里直接踢第一轮。
+    // 归档轮 / 搜索轮 / 周期落盘都挂在 startScanning 里，不主动踢等于「写路径开着但什么都不发生」。
+    startScanning();
+    return { mode, listen, keepAlive };
+  }
+
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
+    checkPageAssets();
+    // pid 文件与空闲自停只属于「自己攥着端口」的那个载体。hosted 不 listen ⇒ 这个回调压根不跑
+    // ⇒ 写 pid / 挂 checkIdle 两个副作用一起不发生。这里再判一次 listen 是兜底：万一有人给
+    // hosted 传了 listen:true，PID_FILE 记的也是宿主进程的 pid，「没人看就退出宿主」更不是插件该干的事。
+    if (listen) {
+      // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在入口那边已退出，不会走到这
+      try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}
+      every(checkIdle, 30000); // 空闲自停检查（阈值最短 30min，30s 精度够；没开启时直接返回）
+    }
+  });
+  // 等真正 listening 再 resolve：调用方 await 完就知道「端口通了」。
+  // 同时听 'error' 是为了**绝不挂死** —— EADDRINUSE 时入口那个 handler 会 process.exit，
+  // 但万一换了别的载体没装 handler，这里也得把 promise 放掉。
+  await new Promise(res => {
+    const done = () => { server.off('listening', done); server.off('error', done); res(); };
+    server.once('listening', done);
+    server.once('error', done);
+  });
+  return { mode, listen, keepAlive };
+}
+
+// R12 / R25 批 0 的启动自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入
+// 机制的旧版/拷贝，浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
+// 原先是写在入口 listen 回调里的一段匿名代码，搬进 start() 时提成具名函数（hosted 模式也要能单独调）。
+function checkPageAssets() {
+  try {
+    const pageSrc = fs.readFileSync(PAGE_FILE, 'utf8');
+    if (!pageSrc.includes('__AGENT_LOG_SHARED__'))
+      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
+        '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
+    // R25 批 0 自检：页面文件指纹占位符 + 页面引用的每个 /page/ 文件都得在（少一个就是白屏/样式全丢）。
+    if (!pageSrc.includes('__AGENT_LOG_PAGE_BUILD__'))
+      console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_PAGE_BUILD__ 占位符：' + PAGE_FILE + '\n' +
+        '  页面文件指纹将无法注入，红条不再能发现「旧页面配新页面文件」。页面文件被换成旧版了？');
+    for (const m of pageSrc.matchAll(/(?:src|href)="\/page\/([^"]+)"/g))
+      if (!fs.existsSync(path.join(PAGE_DIR, m[1])))
+        console.error('[agent-acta] ⚠ 页面引用的 /page/ 文件不存在：' + m[1] + '（应为 ' + path.join(PAGE_DIR, m[1]) + '）');
+  } catch (e) {
+    console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
+  }
+}
+
+
 // ---------------- 服务侧对外的名字（给 CLI 入口用） ----------------
 // 用一条显式 export 列表，而不是给每个声明加 export：这份清单就是「入口到底依赖了服务侧的什么」的答案，
 // 一眼能看完，搬家时也不会漏掉一个（漏了的症状是某个分支运行到才 ReferenceError）。
+//
+// **Step 2 的会签面**（claude-step.md §0.5，插件侧按这四个名字写 plugin.mjs）：
+//   handle(req, res)         请求入口 —— 宿主内只要它，不要 server 对象
+//   ROUTES / ROUTE_PREFIXES  路由表（表 ≡ test/routes.expected.json，守卫盯着）
+//   start(opts)              装配并起服务 { mode, keepAlive, listen, exitPolicy }
+//   stop(reason)             停服务（退出权由 start 注入的 exitPolicy 决定）
+// 另有 MODE / MODES 供宿主自查现在跑在哪个载体。改这四个名字或字段就同步改 §0.5，别悄悄换。
 export {
   BUILD, CONFIG_FILE, DATA_DIR, HOME, INDEX_DIR, LEGACY_CONFIG_NAME,
-  LEGACY_DATA_DIRS, LIB, PAGE_DIR, PAGE_FILE, PID_FILE, PORT,
-  QODER_RUNS_DIR, ROOT, SEARCH_MAX_CHARS, VERSION, agentConfs, agentsList,
+  LEGACY_DATA_DIRS, MODE, MODES, PAGE_DIR, PAGE_FILE, PID_FILE, PORT,
+  QODER_RUNS_DIR, ROOT, ROUTE_PREFIXES, ROUTES, SEARCH_MAX_CHARS, VERSION, agentConfs, agentsList,
   analyzeAgg, archiveCfg, checkIdle, confAvailable, counts, dailyAgg,
   diagnose, entryContent, filterEntries, hasRealConfig, legacyWithConfig, loadConfig,
   loadIndex, modelAgg, pageBuild, projKey, projNorm, rangeDayStart,
   saveConfig, saveIndex, scanAll, scanAllSync, scanBranch, scanMs,
-  scheduleSave, server, sessionAgg, sessionsAgg, shutdown, workAgg
+  scheduleSave, server, sessionAgg, sessionsAgg, workAgg
+  // handle / start / stop 是本文件里 `export function` 直接给的，别再列一遍（重复导出行会直接报语法错）
 };

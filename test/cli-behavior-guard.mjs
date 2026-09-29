@@ -7,14 +7,20 @@
 // 「端口上是另一版」不再报警（§2 三条）。这三条里有两条在搬家前**没有任何测试覆盖**，
 // 所以本文件是「先立网、再动刀」的那张网。
 //
-// 守的是四类不变式，都不是逐字节输出比对：
+// 守的是六类不变式，都不是逐字节输出比对：
 //   ① **CLI 契约**：--help / --version / -v / --where / --status / --doctor / --archive --list
 //      的退出码 + 关键标记（--help 要列全 KNOWN_FLAGS、--version 要对得上 package.json、--where
 //      要打出**真实存在且就是本文件**的路径 —— 后一条是 SELF_PATH 的专用断言）。
 //   ② **零副作用**：纯查询命令跑完，数据目录不能新出现 / 不能被改动（源码 :3468 那句
 //      「纯查询，不能有任何副作用」是写死的承诺；一次搬家最容易破坏的恰恰是它）。
 //   ③ **参数校验**：未知旗标 → 2；--list 不配 --archive → 2。
-//   ④ **路由可达性**：真起服务，按 test/routes.expected.json 逐类打一遍。
+//   ④ **路由表一致性**（Step 2 新增）：core/service.mjs **导出的路由表** ≡ routes.expected.json，
+//      并叠加 assets 清单 ≡ page/ + vendor/ 盘上文件的**三向对账**。
+//      为什么不是「源码字符串匹配」：那种写法只能证明「源码里有一行长得像路由」，证明不了它真会被
+//      派发到。表是 handle() 派发用的那一张，对账才有意义（插件壳 register 的也是它这一份）。
+//      资产的 size 字段**刻意不比** —— 改一行页面代码就红的那种断言是第二个指纹陷阱。
+//   ⑤ **路由可达性**：真起服务，按 routes.expected.json 逐类打一遍。
+//   ⑥ （[6] 与 [5] 的分工）[5] 管「表里有什么」，[6] 管「表里的东西真的能被访问到」。
 //
 // 为什么不是逐字节输出比对：那会把守卫变成第二个指纹陷阱 —— 任何文案微调都假红，红三次之后
 // 大家就开始无视它（pack-smoke.mjs 里反复出现的「检查被削弱」就是这个形状）。
@@ -39,7 +45,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const TDIR = path.dirname(fileURLToPath(import.meta.url));
-const SERVER = path.join(TDIR, '..', 'agent-acta-server.mjs');
+const PKG = path.join(TDIR, '..');            // 包根（page/ vendor/ 那些静态资源相对它定位）
+const SERVER = path.join(PKG, 'agent-acta-server.mjs');
+const PAGE_HTML = path.join(PKG, 'agent-acta-page.html');
 const MANIFEST = path.join(TDIR, 'routes.expected.json');
 const PORT = 14622;   // 全 test/ 唯一（selftest runner 串行跑，端口撞了会互相踩）
 
@@ -227,8 +235,87 @@ try {
     fs.existsSync(OLD_IDX) && sha(OLD_IDX) === before.old && !fs.existsSync(OLD_IDX + '.bak'));
   ok('没留下任何 .bak', !fs.readdirSync(dDoctor).concat(fs.readdirSync(path.join(dDoctor, 'index'))).some(n => n.endsWith('.bak')));
 
-  // ================= [5] 路由可达性 =================
-  console.log('\n[5] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
+
+  // ================= [5] 路由表 ≡ 清单；资产清单 ≡ 盘上文件 =================
+  // Step 2 把 handler 里的 if 链抽成了 core/service.mjs 的 ROUTES / ROUTE_PREFIXES。
+  // 从那以后这里**不再从源码里匹配字符串**（那只能证明「源码里有一行长得像路由」，证明不了
+  // 它真的会被派发到），而是拿**导出的表**跟固化清单逐条对账 —— 表就是 handle() 派发给谁的那一张。
+  // 抽表前这里没有这一节：路由只在 [6] 里被「打一遍」，而「打了 33 条」证明不了「表里就这 33 条」，
+  // 插件壳 register 用的却是清单 —— 两边各数一遍正是「插件悄悄少挂一条」的成因。
+  console.log('\n[5] 路由表一致性：core/service.mjs 导出的表 ≡ routes.expected.json；assets 清单 ≡ 盘上文件');
+  const tableRun = spawnSync(process.execPath, [path.join(TDIR, 'lib', 'routes-of.mjs')],
+    { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  let table = null;
+  try { table = JSON.parse(String(tableRun.stdout || '').trim().split('\n').pop()); } catch {}
+  ok('取得到服务端导出的路由表（test/lib/routes-of.mjs）', !!table, table ? '' : (out(tableRun).slice(-300) || '（子进程没有输出）'));
+  if (table) {
+    const sort = a => [...a].sort();
+    const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    const mExact = sort(manifest.routes.map(r => r.path));
+    const tExact = sort(table.exact.map(r => r.path));
+    const missing = mExact.filter(p => !tExact.includes(p));
+    const extra = tExact.filter(p => !mExact.includes(p));
+    ok('精确路由条数一致（' + mExact.length + ' 条）', tExact.length === mExact.length, '表里 ' + tExact.length + ' / 清单 ' + mExact.length);
+    ok('精确路由的路径集合全等（缺=' + (missing.join(' ') || '无') + '，多=' + (extra.join(' ') || '无') + '）',
+      missing.length === 0 && extra.length === 0 && eq(tExact, mExact));
+    // method 逐条对齐：它是**对外口径**（守卫按它挑探法、插件壳按它决定注册范围）
+    const mMethod = new Map(manifest.routes.map(r => [r.path, r.method]));
+    const badMethod = table.exact.filter(r => mMethod.get(r.path) !== r.method)
+      .map(r => r.path + '(表 ' + r.method + ' / 清单 ' + mMethod.get(r.path) + ')');
+    ok('每条路由的 method 与清单逐字一致', badMethod.length === 0, badMethod.join(' '));
+    // 表**自己**不能自相矛盾：对外口径说 GET，实现却只认 POST 的话，守卫会照着清单去打、然后红在别处
+    const selfContra = table.exact.filter(r => r.methods && !r.method.split('/').every(m => r.methods.includes(m)))
+      .map(r => r.path + '(对外 ' + r.method + ' / 实现 ' + r.methods.join(',') + ')');
+    ok('表内部一致：对外的 method 都落在实现接受的方法里', selfContra.length === 0, selfContra.join(' '));
+    const badMiss = table.exact.filter(r => !['404', '405'].includes(r.miss)).map(r => r.path);
+    ok('miss 只有 404 / 405 两种取值', badMiss.length === 0, badMiss.join(' '));
+    // miss 与清单的 probe 必须对得上：probe='isolated' 的那些（GET 落兜底）实现里不能答 405，反之亦然。
+    // 这条是「清单说了怎么探、实现就得怎么答」的对账，探法写错会静默变成一次假绿。
+    const wantMiss = { isolated: '404', 'GET:405': '405' };
+    const missBad = table.exact.filter(r => wantMiss[manifest.routes.find(m => m.path === r.path)?.probe]
+      && wantMiss[manifest.routes.find(m => m.path === r.path).probe] !== r.miss)
+      .map(r => r.path);
+    ok('miss 与清单 probe 对得上（isolated→404 / GET:405→405）', missBad.length === 0, missBad.join(' '));
+    const noFn = table.exact.filter(r => r.fn !== 'function').map(r => r.path);
+    ok('每条精确路由都挂着处理函数', noFn.length === 0, noFn.join(' '));
+    ok('前缀路由集合全等（' + manifest.prefix.length + ' 条）',
+      eq(sort(table.prefix.map(p => p.path)), sort(manifest.prefix.map(p => p.path)))
+      && table.prefix.every(p => p.fn === 'function'), table.prefix.map(p => p.path).join(' '));
+    // 宿主内的门：插件要的是 (req,res) 处理器，不是 server 对象
+    ok('handle 是导出的函数（hosted 模式的门）', table.handle === 'function', table.handle);
+    ok('宿主模式名已就位（MODES=' + table.modes.join('/') + '）',
+      Array.isArray(table.modes) && table.modes.join() === 'cli,lib,hosted');
+  }
+
+  // 资产清单（routes.expected.json 的 assets 段）：prefix 路由在真宿主上不生效，24 个静态文件只能靠
+  // 「一条 exact 资产路由 + ?p=」白名单一个个递。所以这份清单**三向**对账：
+  //   ① 清单里每条都真在盘上（少了 = hosted 面板白屏/样式全丢）
+  //   ② 主页引用的每个 /page/* 都在清单里（漏登记的组件在 hosted 里 404）
+  //   ③ page/ 与 vendor/ **顶层**文件集合与清单全等（加了文件不来登记就红 —— 那正是「悄悄少挂」）
+  // 只比**文件名**不比 size：size 一变（改一行页面代码）就红，那是第二个指纹陷阱，红三次就没人看了。
+  const assets = manifest.assets || { page: [], vendor: [] };
+  const assetPaths = [...assets.page, ...assets.vendor].map(a => a.p);
+  const gone = assetPaths.filter(p => !fs.existsSync(path.join(PKG, p)));
+  ok('assets 清单的 ' + assetPaths.length + ' 个文件都在盘上', gone.length === 0, gone.join(' ') || (assets.count ? '清单自报 ' + assets.count.total : ''));
+  const listPage = fs.readdirSync(path.join(PKG, 'page')).filter(n => /\.(js|css)$/.test(n)).sort();
+  const listVendor = fs.readdirSync(path.join(PKG, 'vendor'))
+    .filter(n => fs.statSync(path.join(PKG, 'vendor', n)).isFile()).sort();
+  const assetPage = assets.page.map(a => a.p.replace(/^page\//, '')).sort();
+  const assetVendor = assets.vendor.map(a => a.p.replace(/^vendor\//, '')).sort();
+  const diff = (a, b) => '缺=' + (b.filter(x => !a.includes(x)).join(',') || '无') + ' 多=' + (a.filter(x => !b.includes(x)).join(',') || '无');
+  ok('page/ 顶层文件集合 ≡ assets.page（' + listPage.length + ' 个）', listPage.join() === assetPage.join(), diff(listPage, assetPage));
+  ok('vendor/ 顶层文件集合 ≡ assets.vendor（' + listVendor.length + ' 个）', listVendor.join() === assetVendor.join(), diff(listVendor, assetVendor));
+  // ② 用**主页正文**里真实的 /page/ 引用去比，而不是拿目录列表比 —— 目录里可能有没人引用的孤儿文件，
+  //    而这里要守的是「面板真的会去拉的每一个文件都得在白名单里」。
+  const pageRefs = [...new Set([...fs.readFileSync(PAGE_HTML, 'utf8').matchAll(/(?:src|href)="\/page\/([^"]+)"/g)].map(m => m[1]))].sort();
+  const notListed = pageRefs.filter(n => !assetPage.includes(n));
+  ok('主页引用的 ' + pageRefs.length + ' 个 /page/* 全在清单里', notListed.length === 0, notListed.join(' '));
+  ok('清单自报的条数与实际一致（page ' + assets.count.page + ' + vendor ' + assets.count.vendor + ' = ' + assets.count.total + '）',
+    assets.count.total === assetPaths.length && assets.count.page === assetPage.length && assets.count.vendor === assetVendor.length);
+
+  // ================= [6] 路由可达性 =================
+  console.log('\n[6] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
   // 端口被占就先说清楚再退：这时下面每条断言都会红成一片，读的人会去查根本不存在的路由问题。
   // 「守卫红了三次就没人理它」正是这么开始的 —— 拒绝跑 > 跑出一堆假红。
   let busy = false;
@@ -238,7 +325,6 @@ try {
     console.log('     先 `agentacta --stop`，或确认没有别的隔离实例还在退出中，然后再跑一次。');
     process.exit(1);
   }
-  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
   const logFp = fs.openSync(path.join(work, 'server.log'), 'w');
   child = spawn(process.execPath, [SERVER], { env: envFor(pLive), detached: true, stdio: ['ignore', logFp, logFp], windowsHide: true });
   child.unref();
@@ -247,7 +333,7 @@ try {
   ok('隔离实例起来了（下面的断言才有意义）', up);
   await sleep(1200);   // 数据类接口挂在 whenReady 上：首扫没完就断言会把「还没就绪」当成路由问题
 
-  // 5.0 地基：404 兜底的**形状**必须仍然可辨认。这条要是哪天变红，说明兜底改了写法 ——
+  // 6.0 地基：404 兜底的**形状**必须仍然可辨认。这条要是哪天变红，说明兜底改了写法 ——
   // 那么下面所有 isFallback404 判断会静默变成「永远为假」，整个守卫变成永远绿的空转。
   const ghost = await probe('/api/__cliguard_nonexistent__');
   ok('地基：不存在的路由答的是裸文本 404「not found」', isFallback404(ghost), ghost.status + ' / ' + JSON.stringify(ghost.body.slice(0, 40)));
@@ -256,7 +342,7 @@ try {
   ok('地基：路由自己答的 404 是 JSON（与兜底分得开）', own404.status === 404 && !isFallback404(own404),
     own404.status + ' / ' + own404.body.slice(0, 40));
 
-  // 5.1 前缀路由（2 条）：manifest 只给了前缀，取样文件在下面这张表里
+  // 6.1 前缀路由（2 条）：manifest 只给了前缀，取样文件在下面这张表里
   const PREFIX_SAMPLE = { '/page/': 'shared.js', '/vendor/': 'vue.global.prod.js' };
   ok('manifest 里的前缀路由仍是那 ' + Object.keys(PREFIX_SAMPLE).length + ' 条（多一条就要来补取样文件）',
     manifest.prefix.length === Object.keys(PREFIX_SAMPLE).length
@@ -268,7 +354,7 @@ try {
     ok('前缀 ' + p.path + '（取样 ' + sample + '）答 200', r.status === 200, 'status=' + r.status);
   }
 
-  // 5.2 三条只有 POST 才命中的（isolated）：真 POST 会改状态，所以整套守卫都跑在隔离 profile 里。
+  // 6.2 三条只有 POST 才命中的（isolated）：真 POST 会改状态，所以整套守卫都跑在隔离 profile 里。
   // 请求体刻意用不存在的名字：既证明路由接上了，又少改一份配置（真机上跑才不至于动手）。
   const ISOLATED_PROBE = {
     '/api/archive/skip': { agent: '__cliguard__' },
@@ -319,7 +405,7 @@ try {
       'status=' + got.status + ' ' + got.body.slice(0, 70));
   }
 
-  // 5.3 覆盖完整性：manifest 里每条都必须**真被打过**（豁免数恒为 0）。
+  // 6.3 覆盖完整性：manifest 里每条都必须**真被打过**（豁免数恒为 0）。
   // 加一条路由却忘了加断言，就是「检查被削弱」的典型形状（不报错，只是不再拦任何东西），
   // 所以这里要红而不是静默放过。
   const allPaths = manifest.routes.map(r => r.path);
@@ -342,5 +428,5 @@ try {
 
 console.log(fail
   ? '\n✗ ' + fail + ' 项失败（老 CLI 的行为被改动了 —— 搬家不许改行为，见 claude-step.md §0）'
-  : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / ' + '路由可达性 五类不变式成立');
+  : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / 路由表一致性 / ' + '路由可达性 六类不变式成立');
 process.exit(fail ? 1 : 0);

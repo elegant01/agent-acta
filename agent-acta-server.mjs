@@ -146,7 +146,10 @@ const AGENT_FILTER = (() => {                            // --agent atomcode,cla
 const KNOWN_FLAGS = ['--open', '--ensure', '--where', '--stop', '--status', '--doctor', '--install-hooks', '--uninstall-hooks',
   '--dry', '--agent', '--client', '--version', '--help', '-v', '-h', '--archive', '--list', '--search-reindex'];
 const FLAGS_WITH_VALUE = ['--agent'];   // 吃一个值的参数：它的值不算「未知参数」，别误报
-if (!LIB) {
+// 判据从 LIB 换成 MODE === 'cli'（Step 2）：加载时只有两种可能 —— 'cli'（argv[1] 就是本文件）
+// 或 'lib'（被 mcp-server.mjs import）。'hosted' 只可能出现在调过 start({mode:'hosted'}) 的进程里，
+// 而那种进程的顶层早已跑完，判不到这里。语义与原来的 `!LIB` 逐字相同。
+if (MODE === 'cli') {
   // 只读库模式下整段跳过：这时 ARGV 是**入口脚本**（mcp-server.mjs）的参数，服务这套 CLI 校验管不着它。
   const unknown = [];
   for (let i = 0; i < ARGV.length; i++) {
@@ -167,15 +170,15 @@ if (!LIB) {
 }
 
 
-import { setClientSpawner, LIB,
+import { setClientSpawner, MODE, start, stop,
   BUILD, CONFIG_FILE, DATA_DIR, HOME, INDEX_DIR, LEGACY_CONFIG_NAME,
   LEGACY_DATA_DIRS, PAGE_DIR, PAGE_FILE, PID_FILE, PORT, QODER_RUNS_DIR,
   ROOT, SEARCH_MAX_CHARS, VERSION, agentConfs, agentsList, analyzeAgg,
-  archiveCfg, checkIdle, confAvailable, counts, dailyAgg, diagnose,
+  archiveCfg, confAvailable, counts, dailyAgg, diagnose,
   entryContent, filterEntries, hasRealConfig, legacyWithConfig, loadConfig, loadIndex,
   modelAgg, pageBuild, projKey, projNorm, rangeDayStart, saveConfig,
-  saveIndex, scanAll, scanAllSync, scanBranch, scanMs, scheduleSave,
-  server, sessionAgg, sessionsAgg, shutdown, workAgg
+  scanAll, scanAllSync, scanBranch, scanMs,
+  server, sessionAgg, sessionsAgg, workAgg
 } from './core/service.mjs';
 
 // 入口把「唤起悬浮卡片」注入服务侧。runClient → runEnsure → spawnServer 这一串**必须留在入口**：
@@ -1004,11 +1007,10 @@ async function runCli() {
   // 老数据搬家。放在这里（默认前台分支）而不是放到最上面的分支派发前，有两个理由：
   //   1) --help / --version 必须零副作用，--stop 可能正被用来停一个旧实例、更不能搬；
   //   2) 端口被别的实例占着时绝不搬（旧实例下一次落盘会把旧目录重建出来，见 migrateDataDir 的说明）。
+  //
+  // **为什么它不在 start() 里**（Step 2 的取舍）：它要探端口、且是「老 CLI 的数据往哪儿搬」的入口语义；
+  // 宿主里的插件不该替用户搬（配置搬错是整件事里唯一不可逆的损失）。所以留在入口，start() 之前 await。
   await migrateDataDir();
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  loadConfig();
-  // 从 qoder-cn 的 qodercli.log 提取模型名映射（key → display_name），供 modelName 使用。
-  loadModelDisplayMap(QODER_RUNS_DIR);
   server.on('error', async e => {
     // 幂等：已在运行则静默退出（hook / 自启每次会话都会拉起）
     if (e.code === 'EADDRINUSE') {
@@ -1023,32 +1025,19 @@ async function runCli() {
     }
     console.error('[agent-acta]', e.message); process.exit(1);
   });
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
-    // R12 自检：页面文件必须还带着共享片段占位符。占位符没了 = 页面被换成不走注入机制的旧版/拷贝，
-    // 浏览器端会白屏（页面侧另有兜底文案）—— 在这里先喊出来，别等用户报「页面打不开」。
-    try {
-      const pageSrc = fs.readFileSync(PAGE_FILE, 'utf8');
-      if (!pageSrc.includes('__AGENT_LOG_SHARED__'))
-        console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_SHARED__ 占位符：' + PAGE_FILE + '\n' +
-          '  共享片段（projNorm/projKey/rangeDayStart）将无法注入，页面会白屏。页面文件被换成旧版了？');
-      // R25 批 0 自检：页面文件指纹占位符 + 页面引用的每个 /page/ 文件都得在（少一个就是白屏/样式全丢）。
-      if (!pageSrc.includes('__AGENT_LOG_PAGE_BUILD__'))
-        console.error('[agent-acta] ⚠ 页面文件缺少 __AGENT_LOG_PAGE_BUILD__ 占位符：' + PAGE_FILE + '\n' +
-          '  页面文件指纹将无法注入，红条不再能发现「旧页面配新页面文件」。页面文件被换成旧版了？');
-      for (const m of pageSrc.matchAll(/(?:src|href)="\/page\/([^"]+)"/g))
-        if (!fs.existsSync(path.join(PAGE_DIR, m[1])))
-          console.error('[agent-acta] ⚠ 页面引用的 /page/ 文件不存在：' + m[1] + '（应为 ' + path.join(PAGE_DIR, m[1]) + '）');
-    } catch (e) {
-      console.error('[agent-acta] ⚠ 读不到页面文件 ' + PAGE_FILE + '：' + e.message);
-    }
-    // 写完 pid 文件才算「本实例持有端口」；EADDRINUSE 分支在上面已退出，不会走到这
-    try { fs.writeFileSync(PID_FILE, String(process.pid)); } catch {}
-    setInterval(checkIdle, 30000); // 空闲自停检查（阈值最短 30min，30s 精度够；没开启时直接返回）
+  // 服务本体从这儿交给 core 的 start()（Step 2）。入口只剩三件**只有 CLI 才有的**东西：
+  //   ① 搬家（上面那句，探端口 + 入口语义）；② EADDRINUSE 的 CLI 话术（上面那个 handler）；
+  //   ③ 退出权：传「真 process.exit」，因为这条路的语义就是「终端里跑着的那一个服务」。
+  // 页面自检 / 写 pid / 空闲自停都随 start({ listen:true }) 走，位置与搬家前逐字一致。
+  await start({
+    mode: 'cli',
+    listen: true,
+    keepAlive: true,                       // 前台常驻：SSE 要心跳（原来由 !ENSURE 反推，见 §5）
+    exitPolicy: code => process.exit(code), // /api/shutdown / 空闲自停 / --stop 走的都是这条
   });
 }
 
-if (!LIB) await runCli();
+if (MODE === 'cli') await runCli();
 
 // ---------------- 只读库模式的对外面（R31，给 mcp-server.mjs） ----------------
 // 刻意只给「读」：open() 之外全是纯查询，配置增删 / 改设置 / trae 密钥抓取 / 归档写入一个入口都没暴露 ——
