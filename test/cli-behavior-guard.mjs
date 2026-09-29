@@ -7,20 +7,23 @@
 // 「端口上是另一版」不再报警（§2 三条）。这三条里有两条在搬家前**没有任何测试覆盖**，
 // 所以本文件是「先立网、再动刀」的那张网。
 //
-// 守的是六类不变式，都不是逐字节输出比对：
-//   ① **CLI 契约**：--help / --version / -v / --where / --status / --doctor / --archive --list
-//      的退出码 + 关键标记（--help 要列全 KNOWN_FLAGS、--version 要对得上 package.json、--where
-//      要打出**真实存在且就是本文件**的路径 —— 后一条是 SELF_PATH 的专用断言）。
-//   ② **零副作用**：纯查询命令跑完，数据目录不能新出现 / 不能被改动（源码 :3468 那句
-//      「纯查询，不能有任何副作用」是写死的承诺；一次搬家最容易破坏的恰恰是它）。
-//   ③ **参数校验**：未知旗标 → 2；--list 不配 --archive → 2。
-//   ④ **路由表一致性**（Step 2 新增）：core/service.mjs **导出的路由表** ≡ routes.expected.json，
-//      并叠加 assets 清单 ≡ page/ + vendor/ 盘上文件的**三向对账**。
-//      为什么不是「源码字符串匹配」：那种写法只能证明「源码里有一行长得像路由」，证明不了它真会被
-//      派发到。表是 handle() 派发用的那一张，对账才有意义（插件壳 register 的也是它这一份）。
-//      资产的 size 字段**刻意不比** —— 改一行页面代码就红的那种断言是第二个指纹陷阱。
-//   ⑤ **路由可达性**：真起服务，按 routes.expected.json 逐类打一遍。
-//   ⑥ （[6] 与 [5] 的分工）[5] 管「表里有什么」，[6] 管「表里的东西真的能被访问到」。
+// 守的是七类不变式，题号与下面的节号一一对应，都不是逐字节输出比对：
+//   [1] **CLI 契约**：--help / --version / -v / --where / --status / --doctor / --archive --list
+//       的退出码 + 关键标记（--help 要列全 KNOWN_FLAGS、--version 要对得上 package.json、--where
+//       要打出**真实存在且就是本文件**的路径 —— 后一条是 SELF_PATH 的专用断言）。
+//   [2] **零副作用**：纯查询命令跑完，数据目录不能新出现 / 不能被改动（源码 :3468 那句
+//       「纯查询，不能有任何副作用」是写死的承诺；一次搬家最容易破坏的恰恰是它）。
+//   [3] **参数校验**：未知旗标 → 2；--list 不配 --archive → 2。
+//   [4] **--doctor 只读**：跑完配置 / 索引一个字节都不该变。
+//   [5] **路由表一致性**（Step 2 新增）：core/service.mjs **导出的路由表** ≡ routes.expected.json，
+//       并叠加 assets 清单 ≡ page/ + vendor/ 盘上文件的**三向对账**。
+//       为什么不是「源码字符串匹配」：那种写法只能证明「源码里有一行长得像路由」，证明不了它真会被
+//       派发到。表是 handle() 派发用的那一张，对账才有意义（插件壳 register 的也是它这一份）。
+//       资产的 size 字段**刻意不比** —— 改一行页面代码就红的那种断言是第二个指纹陷阱。
+//       [5] 管「表里有什么」，[6] 管「表里的东西真的能被访问到」，两边缺一不可。
+//   [6] **路由可达性**：真起服务，按 routes.expected.json 逐类打一遍。
+//   [7] **Origin 闸**（Step 2 补丁新增）：hosted 放行宿主的 Origin（端口不限）、cli 只认同端口。
+//       **两半边必须同时绿** —— 只测一边的话，「闸门被改松」与「闸门被改死」都看不出来。
 //
 // 为什么不是逐字节输出比对：那会把守卫变成第二个指纹陷阱 —— 任何文案微调都假红，红三次之后
 // 大家就开始无视它（pack-smoke.mjs 里反复出现的「检查被削弱」就是这个形状）。
@@ -39,6 +42,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -114,6 +118,8 @@ fs.writeFileSync(OLD_IDX, JSON.stringify({ v: 2, files: [] }));
 fs.writeFileSync(BAD_IDX, '{ 这不是 JSON');
 
 let child = null;
+// [7] 的 hosted 实例是第二个子进程（走 test/lib/hosted-serve.mjs），收尾时两个都要处理
+let hostedChild = null;
 const base = 'http://127.0.0.1:' + PORT;
 // SSE（/api/events）的响应头立刻到、正文永不结束 —— 读正文会一直等到超时，所以按 content-type 分流，
 // 是流就把 body cancel 掉。别把「读不到正文」当成接口坏了。
@@ -416,7 +422,76 @@ try {
     probed.size === allPaths.length, probed.size + ' vs ' + allPaths.length);
   const dupes = allPaths.filter((p, i) => allPaths.indexOf(p) !== i);
   ok('manifest 里没有重复路径（重复会让覆盖数虚高）', dupes.length === 0, dupes.join(' '));
+
+  // ================= [7] Origin 闸：cli 不变、hosted 收宿主自己的 Origin =================
+  // Step 2 补丁的回归。badOrigin() 原来把同源判据硬绑在 PORT(14570) 上：CLI 下是对的，
+  // 宿主里是错的 —— 面板 iframe 的 Origin 是 http://127.0.0.1:<宿主端口> 或 dsh-app://app，
+  // 端口永远对不上 ⇒ 13 处写路径全 403，而读路径不查 Origin，所以症状是
+  // 「面板能读、任何保存都失败」，排障会往 CORS / 反代 / 权限上找。
+  //
+  // **这一节必须两半边同时绿**，缺一半就等于没验：
+  //   · 只测 hosted 放行 → 看不出来「闸门被改松」（把判据改成永远放行也会绿）
+  //   · 只测 cli 拒绝   → 看不出来「闸门被改死」（把端口写死就红不了 hosted 那半边）
+  // 所以下面是同一句话的两半边：hosted 放行宿主端口的 Origin、cli 仍然只认自己的端口。
+  console.log('\n[7] Origin 闸：hosted 收宿主的 Origin（端口不限）/ cli 仍然只认同端口');
+  // POST /api/settings 是 13 处写路径里**副作用最轻**的一条（只写 scanMs/idleExitMs），
+  // 而且它就在第一行判 badOrigin —— 拿它验闸门不会顺手改坏别的东西。
+  const SETTINGS_BODY = JSON.stringify({ scanMs: 3000 });
+  // 用裸 http.request 而不是 fetch：Origin 在浏览器里是 forbidden header，这里要**确保**它真的发出去了
+  // （fetch 恰好能设，但闸门测试的判据不该建立在「某个实现恰好允许」上）。
+  const postOrigin = (port, p, origin) => new Promise(resolve => {
+    const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(SETTINGS_BODY) };
+    if (origin !== null) headers.Origin = origin;
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers, timeout: 15000 },
+      r => { let s = ''; r.on('data', d => s += d); r.on('end', () => resolve({ status: r.statusCode, body: s })); });
+    req.on('error', e => resolve({ status: null, body: e.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ status: null, body: 'timeout' }); });
+    req.end(SETTINGS_BODY);
+  });
+  const cliPort = PORT;
+  ok('cli · 同源（Origin 端口 = 本服务端口）放行', (await postOrigin(cliPort, '/api/settings', 'http://127.0.0.1:' + cliPort)).status === 200,
+    '这是反证：闸门不是「一律 403」');
+  const cliWrongPort = await postOrigin(cliPort, '/api/settings', 'http://127.0.0.1:9999');
+  ok('cli · 端口不符仍然 403（搬家前的老口径，一个字节没动）', cliWrongPort.status === 403, 'status=' + cliWrongPort.status);
+  ok('cli · 外来主机名仍然 403', (await postOrigin(cliPort, '/api/settings', 'http://evil.example')).status === 403);
+  ok('cli · 无 Origin（curl / 导航请求）放行', (await postOrigin(cliPort, '/api/settings', null)).status === 200);
+
+  // hosted：另起一个实例（走的是插件侧将来要走的同一句 start({mode:'hosted', listen:false})）
+  const HOSTED_PORT = 14623;
+  const pHosted = mkProfile('hosted');
+  const logHosted = fs.openSync(path.join(work, 'hosted.log'), 'w');
+  hostedChild = spawn(process.execPath, [path.join(TDIR, 'lib', 'hosted-serve.mjs'), String(HOSTED_PORT)],
+    { env: envFor(pHosted), detached: true, stdio: ['ignore', logHosted, logHosted], windowsHide: true });
+  hostedChild.unref();
+  let hUp = false;
+  for (let i = 0; i < 50 && !hUp; i++) {
+    try { hUp = (await fetch('http://127.0.0.1:' + HOSTED_PORT + '/api/ping', { signal: AbortSignal.timeout(1500) })).ok; } catch {}
+    if (!hUp) await sleep(400);
+  }
+  ok('hosted 隔离实例起来了（下面的断言才有意义）', hUp,
+    hUp ? '' : (String(fs.readFileSync(path.join(work, 'hosted.log'), 'utf8')).slice(-300) || '（没有日志）'));
+  if (hUp) {
+    const hostedWrongPort = await postOrigin(HOSTED_PORT, '/api/settings', 'http://127.0.0.1:9999');
+    ok('hosted · 宿主端口（9999）的 Origin 被放行 —— 这条在打补丁前是 403', hostedWrongPort.status === 200,
+      'status=' + hostedWrongPort.status + ' ' + hostedWrongPort.body.slice(0, 50));
+    ok('hosted · dsh-app:// 协议的 Origin 被放行', (await postOrigin(HOSTED_PORT, '/api/settings', 'dsh-app://app')).status === 200);
+    ok('hosted · 无 Origin 照旧放行', (await postOrigin(HOSTED_PORT, '/api/settings', null)).status === 200);
+    // 收紧的那一维仍然在：跨站页面照样拒 —— 「放行宿主」不等于「放行所有人」
+    ok('hosted · 外来主机名仍然 403（闸门没被改松）', (await postOrigin(HOSTED_PORT, '/api/settings', 'http://evil.example')).status === 403);
+    ok('hosted · 非环回的公网 IP 仍然 403', (await postOrigin(HOSTED_PORT, '/api/settings', 'http://10.0.0.5:9999')).status === 403);
+    ok('hosted · 解析不出来的 Origin 仍然 403', (await postOrigin(HOSTED_PORT, '/api/settings', 'not a url')).status === 403);
+    // 顺带把「这确实是 hosted」钉住：不 listen ⇒ 不写 pid 文件（与 [6] 起的那份对照）
+    ok('hosted 实例没写 pid 文件（确认它真是 hosted，不是又起了一个 cli）',
+      !fs.readdirSync(dataDirOf(pHosted)).some(n => /^server-\d+\.pid$/.test(n)),
+      fs.readdirSync(dataDirOf(pHosted)).join(' ') || '(空)');
+  }
 } finally {
+  if (hostedChild) {
+    try { process.kill(hostedChild.pid); } catch {}
+    try { hostedChild.kill('SIGTERM'); } catch {}
+    await sleep(300);
+    try { process.kill(hostedChild.pid); } catch {}
+  }
   if (child) {
     try { await fetch(base + '/api/shutdown', { method: 'POST', signal: AbortSignal.timeout(3000) }); } catch {}
     await sleep(600);
@@ -428,5 +503,5 @@ try {
 
 console.log(fail
   ? '\n✗ ' + fail + ' 项失败（老 CLI 的行为被改动了 —— 搬家不许改行为，见 claude-step.md §0）'
-  : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / 路由表一致性 / ' + '路由可达性 六类不变式成立');
+  : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / 路由表一致性 / 路由可达性 / Origin 闸 七类不变式成立');
 process.exit(fail ? 1 : 0);

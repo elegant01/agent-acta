@@ -3429,14 +3429,42 @@ function readBody(req, cb) {
   req.on('end', () => cb(b));
 }
 
-// 跨域写保护：无 CORS 头（浏览器跨域读被同源策略拦截）；写操作再校验 Origin 必须同源
+// 跨域写保护：无 CORS 头（浏览器跨域读被同源策略拦截）；写操作再校验 Origin 必须同源。
+//
+// **Step 2 补丁（2026-09-29）**：判据原来硬绑在 PORT 上（`ou.port === String(PORT)`）。CLI 下那是对的，
+// 在宿主里是**错的** —— 面板 iframe 的 Origin 是 `http://127.0.0.1:<宿主端口>` 或 `dsh-app://app`，
+// 端口永远不是 14570，于是 13 处写路径（`badOrigin(req)` 的全部调用点）全 403。
+// 症状极具误导性：**面板读得到、任何保存都失败** —— 读路径不查 Origin，所以「连接明明是通的」，
+// 排障会往 CORS / 反代 / 权限上找，而根因是一个写死的端口号。
+//
+// 所以判据改成**可注入**：cli 逐字不变；hosted 默认收「环回主机名（端口不限）+ dsh-app 协议」。
+// 宿主想再收紧（比如只认它自己那一个 Origin）就传 start({ originIsLocal }) 给一个判据，别在插件里绕。
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);   // [::1] 是 URL 里 IPv6 环回的 hostname 写法
+const ORIGIN_GATES = {
+  // cli：与搬家前**逐字一致** —— 环回主机名 **且** 端口就是本服务的 PORT。
+  // 两条断言钉着它，改这两行之前先看它们：本文件 [7] 的「cli 端口不符要 403」，
+  // 以及 traedb-test 的「外来主机名要 403」。
+  cli: u => (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port === String(PORT),
+  // lib：只读库不经过 HTTP，这条永远不会被调用；与 cli 保持同一个表达式，
+  // 免得有人看见第三种写法以后以为「lib 的口径不一样」。
+  lib: u => (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port === String(PORT),
+  // hosted：端口归宿主，写死任何一个端口都是错的。收「http(s) + 环回主机名（端口不限）」与 dsh-app://。
+  // 收紧的是**主机名与协议**那一维 —— 跨站页面（evil.example）照样拒：闸门没有被改松，
+  // 只是不再拿「端口等于 14570」当同源标识（那个标识在宿主里根本不存在）。
+  hosted: u => u.protocol === 'dsh-app:' ||
+    ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTS.has(u.hostname)),
+};
+// null = 用当前 MODE 的内置判据。传函数即覆盖；传别的一律回到内置。
+// start() 每次都会重置它（不传 originIsLocal 就重置成 null），免得同一进程里两次 start 之间串味。
+let originGate = null;
+export function setOriginGate(fn) { originGate = typeof fn === 'function' ? fn : null; }
 function badOrigin(req) {
   const o = req.headers.origin;
   if (!o) return false; // curl / 导航请求无 Origin
   try {
-    const ou = new URL(o);
-    return !((ou.hostname === '127.0.0.1' || ou.hostname === 'localhost') && ou.port === String(PORT));
-  } catch { return true; }
+    const gate = originGate || ORIGIN_GATES[MODE] || ORIGIN_GATES.cli;
+    return !gate(new URL(o));
+  } catch { return true; }   // Origin 解析不出来一律拒（与搬家前一致）
 }
 
 // /api/client 那条路由要唤起悬浮卡片壳，而那段（runClient → runEnsure → spawnServer）**必须留在 CLI 入口**：
@@ -4148,6 +4176,9 @@ function whenReady(fn) { if (scanReady) fn(); else { readyWaiters.push(fn); star
 //   listen     要不要自己 listen（默认：只有 cli 才 listen）。hosted 的流量由宿主 webServer 转进 handle()
 //   keepAlive  要不要挂 SSE 心跳（默认 true）。原先由 CLI 旗标 ENSURE 反推，现在由调用方直说
 //   exitPolicy stop(reason) 里怎么收场：cli 传 c => process.exit(c)，hosted 传空函数（只停循环）
+//   originIsLocal  写操作的 Origin 判据（可选，u => boolean，u 是 Origin 头解析出的 URL）。
+//                  不传 = 用按 MODE 的内置判据（cli：环回 + 端口必须是 PORT；hosted：环回主机名
+//                  端口不限 + dsh-app 协议）。宿主想只认自己那一个 Origin 就传这个，别去改插件外的东西。
 // 返回 { mode, listen, keepAlive } 供宿主自检；listen 那条路会等到真的 listening 才 resolve。
 const MODES = ['cli', 'lib', 'hosted'];
 export async function start(opts = {}) {
@@ -4158,6 +4189,9 @@ export async function start(opts = {}) {
   const keepAlive = opts.keepAlive === undefined ? true : !!opts.keepAlive;
   exitPolicy = typeof opts.exitPolicy === 'function' ? opts.exitPolicy
     : (mode === 'cli' ? (code => process.exit(code)) : (() => {}));
+  // Origin 闸：**每次 start 都重新定**（不传就回到按 MODE 的内置判据）。
+  // 这句重置是必需的：originGate 是模块级单例，不重置的话同一进程里第二次 start 会继承上一次的口径。
+  setOriginGate(opts.originIsLocal);
   // 写闸按新 MODE 重装：readOnly 与落盘钩子在模块加载时就按 'lib' 定死了（hosted 那一刻 argv[1] 是宿主入口），
   // 不重装的话插件会得到一个「能扫不能存」的服务 —— 而且不报错。
   assemble();
