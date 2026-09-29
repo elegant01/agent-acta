@@ -275,12 +275,24 @@ try {
     JSON.stringify(repro.meta && repro.meta.parserRev && repro.meta.parserRev.openclaw));
 
   // ---- F. 手动添加 ----
-  const add1 = await post('/api/agents', { name: 'ocdir', path: SESS_DIR });
-  ok('F · 手工填 sessions 目录识别成功', !!add1.ok && add1.kind === 'openclaw' && add1.sessions === STATE, JSON.stringify(add1).slice(0, 160));
-  if (add1.ok) await fetch(base + '/api/agents?name=ocdir', { method: 'DELETE' });
-  const add2 = await post('/api/agents', { name: 'ocroot', path: STATE });
-  ok('F · 手工填 stateDir 本身也识别成功', !!add2.ok && add2.kind === 'openclaw', JSON.stringify(add2).slice(0, 160));
-  if (add2.ok) await fetch(base + '/api/agents?name=ocroot', { method: 'DELETE' });
+  // ⚠️ 走进程内 sniffBase 来证「两种写法都解析到同一个 stateDir」：本 fixture 的 openclaw 是
+  // 自动发现的，两种写法解出的根都等于它的 sessions，而 addAgent 现在会拦「同一个根被两个 agent 扫」
+  // （条目 id 只由路径+轮决定，再加一条会把归属抢走、把 openclaw 那行掏空）。
+  const D0 = await import('../parsers/discovery.mjs');
+  for (const [lbl, p] of [['sessions 目录', SESS_DIR], ['stateDir 本身', STATE]]) {
+    const sn = D0.sniffBase(p);
+    ok('F · 手工填「' + lbl + '」解析到 stateDir 根', !!sn && sn.kind === 'openclaw' && sn.sessions === STATE,
+      sn ? String(sn.sessions) : 'null');
+  }
+  const addDup = await post('/api/agents', { name: 'ocdup', path: STATE });
+  ok('F · 指到已被 openclaw 占着的根：明确拒绝并点名归属', !addDup.ok && addDup.ownedBy === 'openclaw' && /不能再加一遍/.test(addDup.error || ''),
+    JSON.stringify(addDup).slice(0, 150));
+  // 真正**不同**的目录仍然能加：拿一份 stateDir 副本
+  const COPY = path.join(work, 'ocmanual');
+  fs.cpSync(STATE, COPY, { recursive: true });
+  const addOk = await post('/api/agents', { name: 'ocman', path: COPY });
+  ok('F · 指到一个没被占的同格式目录仍然能加', !!addOk.ok && addOk.kind === 'openclaw', JSON.stringify(addOk).slice(0, 150));
+  if (addOk.ok) await fetch(base + '/api/agents?name=ocman', { method: 'DELETE' });
   const add3 = await post('/api/agents', { name: 'ocbad', path: path.join(profile, 'AppData') });
   ok('F · 指到无关目录不会误接（明确失败）', !add3.ok, JSON.stringify(add3).slice(0, 120));
 

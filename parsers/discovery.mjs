@@ -10,6 +10,7 @@ import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 import { hasMavisSession } from './minimax.mjs';
 import { OPENCLAW_STATE_DIRNAMES, openclawTranscripts } from './openclaw.mjs';
 import { clineTranscripts } from './cline.mjs';
+import { buddyExtRoot } from './buddyext.mjs';
 // hasCursorTranscripts 里枚举转录走的是 cursor 解析器那一个函数（两种落法共用一套判定，见该函数注释）。
 // ⚠️ 这条 import 曾经漏掉过：函数体在外层 try{}catch{} 里，ReferenceError 被静默吞掉 →
 // hasCursorTranscripts **恒 false** → 自动发现整条 cursor 分支永不命中（症状 = 侧栏 cursor 恒 0 条，
@@ -1137,6 +1138,13 @@ export function sniffBase(base) {
   // 出现 "sessionId" 与 "messages": [），所以 `~/.cline` / `data` / `sessions` / 单个会话目录 /
   // 直接填那份 json 五种写法都认，名字猜错也不会误接邻居的数据。
   { const cl = clineTranscripts(base); if (cl) return { kind: 'cline', sessions: cl.root, traces: null }; }
+  // buddyext（CodeBuddy **扩展版**，与上面 codebuddy=CLI 是两个产品）：真源是
+  //   %LOCALAPPDATA%\CodeBuddyExtension\Data/<acct>/<Host>/(<acct>/)?history/<wsKey>/<会话 id>/index.json。
+  // 同样必须抢在 atomcode 兜底之前：手工填到 `<Host>` 那一层时底下并没有 sessions/，但填到
+  //   `<Data>` 或 `<Data>/<acct>` 时隔壁就有别的 agent 形状的目录，兜底会认成 atomcode → 0 条且静默
+  //   （与 dsh / kimi / openclaw / cline 当初同源）。判据是**结构**（acct/Host/history 三层齐不齐），
+  //   且只在 `<base>/Data` 存在、或 base 顺着祖先走到名为 data 的层时才付 readdir 代价 —— 见 buddyExtRoot。
+  { const bx = buddyExtRoot(base); if (bx) return { kind: 'buddyext', sessions: bx, traces: null }; }
   if (!isDir(base)) return null;
   // TraeCode / TraeWork 桌面版：<base>/logs/<timestamp>/window1/renderer.log
   // 必须排在所有 sessions/projects 判据之前 —— Trae CN 应用目录下没有 sessions/、projects/、
@@ -1200,6 +1208,21 @@ export function sniffBase(base) {
 }
 
 export { candidateBases, probeBases, kimiDesktopSessionsRoots, basesFor };
+
+// genie 扩展（VSCode / CodeBuddyIDE / JetBrains 与 CodeBuddy CN 应用共用）的数据目录名。
+// 它**不是**一个独立 agent：会话并到 `codebuddy` 那一个 agent 名下（两份落盘是同一产品的不同形态，
+// 用户心智里那就是一个 CodeBuddy；并源的那段理由见主文件 discoverAgents 里的注释）。
+// 所以它不进 NAME_ALIASES（否则自动发现会再注册出一行 codebuddy-ext），只给下面这个函数用 ——
+// 主文件每轮拿它算出「该挂到 codebuddy.sessionsExtra 上的根」。
+const BUDDY_EXT_DIRNAMES = ['CodeBuddyExtension'];
+export function buddyExtDataRoots() {
+  const out = [];
+  for (const base of basesFor(BUDDY_EXT_DIRNAMES)) {
+    const r = buddyExtRoot(base);
+    if (r && !out.includes(r)) out.push(r);
+  }
+  return out;
+}
 
 // re-export 让 sniffBase 能直接用 hasMavisSession（定义在 parsers/minimax.mjs）：
 // 不在头部 import 是为避开「discovery 静态 import minimax.mjs → 服务启动必须先解析 minimax.mjs」

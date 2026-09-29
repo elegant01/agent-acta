@@ -199,8 +199,18 @@ try {
   ok('E2 · 详情与卡片是同一轮（不串轮）', wrongTurn.length === 0, JSON.stringify(wrongTurn.map(e => e.preview)));
 
   // ---- G. 手动添加（R16 关闭点：原来「仅图标、手动添加也失败」）----
-  const add = await post('/api/agents', { name: 'db2', path: path.dirname(sessRoot) });
-  ok('G · 手动指定 workspace 路径识别成功', !!add.ok && add.kind === 'doubao', JSON.stringify(add).slice(0, 120));
+  // 拆两问：本 fixture 的 doubao 是自动发现的，直接填同一个根现在会被 addAgent 拦住
+  // （条目 id 只由路径+轮决定，再加一条是把归属抢走、不是多出一份数据）。
+  const D0 = await import('../parsers/discovery.mjs');
+  const sn = D0.sniffBase(path.dirname(sessRoot));
+  ok('G · 手动指定 workspace 路径能解析成 doubao', !!sn && sn.kind === 'doubao', sn ? String(sn.sessions) : 'null');
+  const addDup = await post('/api/agents', { name: 'dbdup', path: path.dirname(sessRoot) });
+  ok('G · 已被 doubao 占着的根：明确拒绝并点名归属',
+    !addDup.ok && addDup.ownedBy === 'doubao' && /不能再加一遍/.test(addDup.error || ''), JSON.stringify(addDup).slice(0, 120));
+  const DB_COPY = path.join(work, 'dbmanual', 'workspace');
+  fs.cpSync(path.dirname(sessRoot), DB_COPY, { recursive: true });
+  const add = await post('/api/agents', { name: 'db2', path: DB_COPY });
+  ok('G · 指到一个没被占的同格式目录仍然能加', !!add.ok && add.kind === 'doubao', JSON.stringify(add).slice(0, 120));
   await fetch(base + '/api/agents?name=db2', { method: 'DELETE' }); // 清理（404/报错忽略，最后统一清理临时目录）
 } finally {
   try { await fetch(base + '/api/shutdown', { method: 'POST' }); } catch {}

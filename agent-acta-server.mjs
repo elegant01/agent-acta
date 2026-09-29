@@ -83,6 +83,12 @@ import { scanDevinDb, devinDbErr, devinDbEntryContent } from './parsers/devindb.
 import { scanMavis, mavisEntryContent } from './parsers/minimax.mjs';
 import { scanOpenclaw, openclawEntryContent, openclawUserText } from './parsers/openclaw.mjs';
 import { scanCline, clineScanErr, clineEntryContent } from './parsers/cline.mjs';
+// buddyext（CodeBuddy 扩展版：VSCode / CodeBuddyIDE / JetBrains 共用的 genie 扩展，
+// %LOCALAPPDATA%\CodeBuddyExtension\Data）—— 与 parsers/buddy.mjs 那个 CodeBuddy **CLI**（~/.codebuddy）
+// 是两个产品、两份落盘，故独立成 kind=buddyext、独立成侧栏 agent=codebuddy-ext。
+import { scanBuddyExt, buddyExtScanErr, buddyExtEntryContent } from './parsers/buddyext.mjs';
+// ↑ kind=buddyext 的会话**并到 codebuddy 这一个 agent 名下**（同产品的第二份落盘，不是第二个产品），
+//   所以侧栏没有 codebuddy-ext 这一行；根从 buddyExtDataRoots() 每轮重算，挂在 codebuddy.sessionsExtra 上。
 import { scanTraecode, scanTraework, traeEntryContent } from './parsers/tracecode.mjs';
 import { scanTraeDb, traeDbErr, traeDbEntryContent } from './parsers/traedb.mjs';
 import { scanCopilot, copilotScanErr, copilotTurnStart } from './parsers/copilot.mjs';
@@ -96,6 +102,7 @@ import { claudeUserText, claudeIsToolResultOnly, claudeIsCommandText } from './p
 import { buddyUserText } from './parsers/buddy.mjs';
 import { mavisUserText } from './parsers/minimax.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
+         buddyExtDataRoots,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          opencodeDbFile, opencodeDbVerify,
          traeDbFile, traeLogKindOf, traeLogsFromDb,
@@ -281,6 +288,9 @@ let archiveCfg = { ...ARCHIVE_DEFAULT, skip: [] };
 //     （tin/tout/preview 全空），真正的逐轮 token 与内容在 projects/ 下的 jsonl 里，故改用它。
 const DEFAULT_AGENTS = {
   atomcode:  { kind: 'atomcode', sessions: path.join(HOME, '.atomcode', 'sessions') },
+  // codebuddy 一家有**两份互不相干、格式也不同**的落盘，侧栏合成一行（见 discoverAgents 里的并源注释）：
+  //   sessions      = CLI @tencent-ai/codebuddy-code 的 ~/.codebuddy/projects/**/*.jsonl（kind buddyjsonl）
+  //   sessionsExtra = genie 扩展的 %LOCALAPPDATA%\CodeBuddyExtension\Data（kind buddyext，每轮重算）
   codebuddy: { kind: 'buddyjsonl', sessions: path.join(HOME, '.codebuddy', 'projects') },
   workbuddy: { kind: 'buddyjsonl', sessions: path.join(HOME, '.workbuddy', 'projects') },
 };
@@ -574,6 +584,18 @@ function migrateKimiRename() {
   return moved;
 }
 
+// 上一版把 genie 扩展注册成了独立一行 `codebuddy-ext`，现在它的会话并到 `codebuddy` 名下
+// （同一个 CodeBuddy 拆两行，会把一个项目的历史劈成两半 —— 按 agent 筛就漏一边）。
+// 这里**只删那条 conf**：根由 discoverAgents 每轮从 buddyExtDataRoots() 重算挂回
+// codebuddy.sessionsExtra，所以不搬 sessions（搬了会和重算结果打架）。
+// 条目也不用搬：buddyext 不在 OFF_KINDS，它的条目每次启动都是重建的，重启后自然挂在新 agent 名下。
+function migrateCodebuddyMerge() {
+  if (!agentConfs.has('codebuddy-ext')) return false;
+  agentConfs.delete('codebuddy-ext');
+  console.log('[config] codebuddy-ext 已并入 codebuddy（genie 扩展成为它的第二个根）');
+  return true;
+}
+
 function migrateCopilotKind() {
   const cur = agentConfs.get('copilot');
   if (!cur) return false;
@@ -681,12 +703,13 @@ function loadConfig() {
   // R15：无论哪个版本，都把历史 kimi-code 改名为 kimi（改了就落盘）
   const migrated = migrateKimiRename();
   const migratedCopilot = migrateCopilotKindAndPath();
+  const migratedBx = migrateCodebuddyMerge();
   // dsh 同理：手工加的那条要把 kind 从 atomcode 纠正过来（见 migrateDshKind）
   // trae 系同理：tracecode/tracework 的老配置改接 SQLCipher 库（见 migrateTraeKind）
   // R18：generic-jsonl 的规则校验 + 口径版本管理（loadIndex 之前必须做完 —— 恢复 index 要拿
   // rulesRev/rulesHash 逐文件比对；这里必须在首次 loadIndex 前把 rulesHash 算好挂到 conf 上）
   const genericChanged = validateGenericConfigs();
-  if (migrateDshKind() || migrateTraeKind() || migrated || migratedCopilot || genericChanged) saveConfig();
+  if (migrateDshKind() || migrateTraeKind() || migrated || migratedCopilot || migratedBx || genericChanged) saveConfig();
 }
 
 // R18：generic-jsonl 声明式规则的集中校验与版本管理。每个 kind=generic-jsonl 的 agent：
@@ -765,6 +788,9 @@ function diagnose() {
     const row = {
       name, registered: !!conf, enabled: conf ? conf.enabled !== false : null,
       kind: conf?.kind || null, sessions: conf?.sessions || null, traces: conf?.traces || null,
+      // 额外根要在诊断页看得见，否则「一个 agent 名下有两份落盘」（kimi 的桌面版根、codebuddy 的
+      // genie 扩展根）这件事只剩 note 里一句话，排查时点进来看不到根清单。
+      sessionsExtra: conf?.sessionsExtra || null,
       source: conf?.source || null, missing: !!(conf && conf.missing), entries: cnt[name] || 0,
       ownedBy: conf ? (dirTaken(conf, name) || null) : null, candidates: cands,
       ruleErrors: conf?.rulesErrors || null,   // R18 generic-jsonl：坏规则明细（诊断页要能说出哪条 rule 坏了）
@@ -839,6 +865,11 @@ function diagnose() {
               ? 'Cline 目录认出来了，但最近一份会话文件读不动：' + clineScanErr.get(name) +
                 '（messages.json 是**整份 JSON**、会话进行中每次整体重写 —— 写到一半被读到、文件坏了、' +
                 '或新版换了字段形状都会走到这里；下一轮扫描会自动重来，不必重启）'
+            : ((row.kind === 'buddyext' || row.kind === 'buddyjsonl') && buddyExtScanErr.get(name))
+              ? 'CodeBuddy 扩展目录认出来了，但最近一份会话 index.json 读不动：' + buddyExtScanErr.get(name) +
+                '（会话 index 是**整份 JSON**、进行中每次整体重写 —— 写到一半被读到、文件坏了、' +
+                '或新版换了 requests/messages 形状都会走到这里；下一轮扫描会自动重来，不必重启。' +
+                '另：CodeBuddy 家的 CLI 在 ~/.codebuddy、IDE 壳在 %APPDATA%\\CodeBuddy CN，都不在这份数据里）'
             : (row.kind === 'traedb' )
               ? '库认出来了、也能解密，但一条会话都没解析出来（库可能是空的，或 schema 与已知版本不同）'
               : '目录认出来了、也在扫，但一条都没解析出来——多半是格式细节对不上';
@@ -850,6 +881,23 @@ function diagnose() {
         const active = traeLogKindOf(row.sessions || '');
         row.note += '（已回退 ' + active + ' 日志解析：' + traeDbErr.get(name) + '）';
       }
+      // codebuddy 名下有两份落盘（CLI 的 projects/**/*.jsonl + genie 扩展的 CodeBuddyExtension/Data），
+      // 合成一行就必须让这一行说得出「两边各有多少、另一边是不是坏了」：
+      // 不写的话扩展那半读不动时这行看着完全正常（CLI 那半还有条目撑着条数），
+      // 用户只会觉得「应用里的会话怎么少了一半」—— 与 trae 回退 renderer.log 同一类要说明的事。
+      if (row.kind === 'buddyjsonl' && (row.sessionsExtra || []).length) {
+        let bx = 0;
+        for (const [id, e] of entries) if (e.agent === name && srcs.get(id)?.kind === 'buddyext') bx++;
+        row.note += '（含 genie 扩展 ' + bx + ' 条）';
+        if (buddyExtScanErr.get(name)) row.note += '（genie 扩展那半最近一次读不动：' + buddyExtScanErr.get(name) + '，下一轮自动重来）';
+      }
+    }
+    // 「两个 agent 指向同一个根」在这种重复被拦住之前就可能已经落进配置里了。它不会多出一份数据，
+    // 只会让两边的条数随扫描先后互相抢（条目 id 不含 agent 名）—— 抢输的那行看着像坏了。
+    // 这条必须说破，否则用户只会去怀疑解析器。删掉哪一条都行，所以两个名字都给出来。
+    if (row.ownedBy && (row.state === 'ok' || row.state === 'empty')) {
+      row.note = (row.note ? row.note + ' ' : '') + '⚠ 这个根同时也由「' + row.ownedBy + '」在扫：条目归属会被后扫的一方抢走（不是两份数据），两条里删掉一条即可';
+      row.state = 'warn'; row.stateText = '重复的根';
     }
     return row;
   };
@@ -1224,6 +1272,23 @@ function discoverAgents() {
       console.log('[discover] kimi roots:', [kimi.sessions, ...extra].join('  |  '));
     }
   }
+  // codebuddy 的**第二份落盘**：genie 扩展（VSCode 插件 / JetBrains 插件 / CodeBuddy CN 应用内部共用同一个）
+  // 把会话写到 %LOCALAPPDATA%\CodeBuddyExtension\Data，既不在 ~/.codebuddy（那是 CLI），也不在
+  // %APPDATA%\CodeBuddy CN（那只是 IDE 壳的 Electron 缓存 + state.vscdb，**没有会话正文**）。
+  // 上一版把它注册成了独立一行 codebuddy-ext —— 用户反馈那在他们心智里就是同一个 CodeBuddy，
+  // 拆两行会把同一个项目的历史劈成两半（按 agent 筛就漏一边），所以合到一个 agent 名下：
+  //   主根 buddyjsonl（CLI） + 额外根 buddyext（扩展），两个 kind 各自解析、条目同一个 agent。
+  // ⚠️ 与 trae 那种「两个源覆盖同一批会话」不同，这里两份是**互不重叠的会话**（CLI 用 uuid v7、
+  //   扩展用 md5 串，会话 id 形状都不一样），所以不需要 purgeTraeOtherSide 那样的去重。
+  // 每轮重算：扩展卸载了 / 数据根被挪走，死路径自己掉出去。
+  const bxRoots = buddyExtDataRoots().filter(r => !dirTaken({ sessions: r, traces: null }, 'codebuddy'));
+  const cb = agentConfs.get('codebuddy');
+  if (cb && (cb.sessionsExtra || []).join('\n') !== bxRoots.join('\n')) {
+    purgeAgent('codebuddy');
+    cb.sessionsExtra = bxRoots;
+    saveConfig();
+    console.log('[discover] codebuddy 扩展根:', bxRoots.join('  |  ') || '（这台机器上没有）');
+  }
 }
 
 // 给「没认出来」的路径配一句**原因**。
@@ -1237,6 +1302,46 @@ function sniffWhyNot(base, conf) {
   if (!isDir(base)) return '目录不存在';
   try { const h = dirHint(base); return '目录在，但没认出已知结构' + (h ? '：' + h : ''); }
   catch { return '目录在，但没认出已知结构'; }
+}
+
+// 同一个根被两个 agent 扫，**不是「多一份数据」而是「抢一份数据」**：条目 id 只由「文件路径 + 轮」
+// 决定（不含 agent 名），所以后加入的那条扫描会把已有条目的 agent 标签整个改写成自己的名字，
+// 原先那行反而变成 0 条 —— 谁后扫谁赢，页面上一会儿一边有一会儿一边没。
+// 自动发现那条路早就有 dirTaken 拦着；手动添加这条路以前**没拦**，于是「CodeBuddy 看不到吗？
+// 那我把 %LOCALAPPDATA%\CodeBuddyExtension 手填一遍」这种完全正常的自救动作会静默把 codebuddy
+// （它的额外根正是这里）的行掏空。并源之后这种撞法变常见，所以在这里挡住。
+// ⚠️ 这里**不用** dirTaken 的「根相等」判据，而是管到**包含关系**：手填某一条会话的目录时
+//   根字符串和自动项不相等（比如 cline 的 <sessions>/<会话 id>），但那目录底下扫的还是同一批文件、
+//   算出来的还是同一批 id —— 相等判据放它过去，就照样偷。只给 addAgent 用这一份强判据：
+//   自动发现那边不动（kimi / codebuddy 自己就有多根，改成包含判据会把合法的并列根当成冲突剔掉）。
+function rootOverlap(name, conf) {
+  const norm = p => (p ? (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p)) : '');
+  const a = norm(conf.sessions);
+  if (!a) return null;
+  const inside = (x, y) => x === y || x.startsWith(y + path.sep);
+  for (const [n, c] of agentConfs) {
+    if (n === name) continue;
+    for (const rp of rootsOf(c)) {
+      const b = norm(rp);
+      if (!b) continue;
+      if (inside(a, b) || inside(b, a)) return n;
+    }
+    const t = norm(c.traces), ct = norm(conf.traces);
+    if (t && ct && (inside(ct, t) || inside(t, ct))) return n;
+  }
+  return null;
+}
+
+function dupRootError(name, conf) {
+  const owner = rootOverlap(name, conf);
+  if (!owner) return null;
+  return {
+    ok: false, ownedBy: owner, kind: conf.kind, sessions: conf.sessions,
+    error: '这个目录（或它底下的某一层）已经由 agent「' + owner + '」在扫了，不能再加一遍 —— 条目是按「文件路径 + 轮」寻址的、' +
+      '不认 agent 名，再加一条只会把那批条目的归属抢到新车名底下，「' + owner + '」那一行反而变空。' +
+      '要看这一份数据请直接找「' + owner + '」；想分开看就在页面里按项目/会话筛，' +
+      '或者指一个**真正不同**的目录（比如另一台机器/另一个盘上的另一批日志）。',
+  };
 }
 
 function addAgent(rawName, manualPath) {
@@ -1255,13 +1360,20 @@ function addAgent(rawName, manualPath) {
         tried: [p + ' —— ' + sniffWhyNot(abs, null)],
       };
     }
+    const dup = dupRootError(name, conf);
+    if (dup) return dup;
     agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'manual' });
     return { ok: true, name, ...conf, source: abs };
   }
   const tried = [];
   for (const base of candidateBases(name)) {
     const conf = sniffBase(base);
-    if (conf) { agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'manual' }); return { ok: true, name, ...conf, source: base }; }
+    if (conf) {
+      const dup = dupRootError(name, conf);
+      if (dup) return dup;
+      agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'manual' });
+      return { ok: true, name, ...conf, source: base };
+    }
     tried.push(base + ' —— ' + sniffWhyNot(base, null));
   }
   return { ok: false, error: '未找到该 agent 的日志目录。下面是逐个试过的路径与各自的原因' + (manualPath ? '' : '（也可以直接在「日志路径」里手动指一个）'), tried };
@@ -1437,6 +1549,9 @@ function scanBranch(conf) {
     case 'comate': return { kind: 'comate', list: conf.sessions };
     // cline（Cline CLI）：list = <data>/sessions 根，解析器内部枚举 <会话 id>/<会话 id>.messages.json
     case 'cline': return { kind: 'cline', list: conf.sessions };
+    // buddyext（CodeBuddy 扩展版）：list = <Data> 根，解析器内部枚举
+    // <acct>/<Host>/(<acct>/)?history/<wsKey>/<会话 id>/index.json（两种账号形状都在内部处理）
+    case 'buddyext': return { kind: 'buddyext', list: conf.sessions };
     // tracecode / tracework：sessions 存的是 logs 目录（不是 sessions 子目录），
     // 解析器内部枚举 <timestamp>/window1/renderer.log
     case 'tracecode': return { kind: 'tracecode', list: conf.sessions };
@@ -1467,6 +1582,15 @@ function purgeTraeOtherSide(agent, keepKind) {
 //   库读不出来（nokey / fail）→ 回退日志（kind 与 logs 目录都由 db 路径反推），清掉库这边的旧条目。
 // 为什么回退而不是只报错：没配密钥的人升级后看到的应与从前一样（renderer.log 那套），而不是一片空白；
 // 加密参数变了/库暂时被写坏时也是同理 —— 有骨架看总好过没有，诊断页同时写着原因（traeDbErr）。
+// codebuddy 的第二份落盘（genie 扩展，kind buddyext）—— 见 discoverAgents 里的并源注释。
+// 它**不参与按文件分片**：那是「一会话一份整份重写的 index.json」，冷扫实测 0.65s、热扫 ~10ms，
+// 切了只是白添调用（与 cline 同一个判断）。所以：
+//   · 同步扫描（定时/手动补扫）在 buddyjsonl 分支里顺带扫一次；
+//   · 首扫分片只切主根，切完再补这一趟。
+function scanBuddyExtExtras(agent, conf) {
+  for (const r of (conf.sessionsExtra || []).filter(x => x && x !== conf.sessions)) scanBuddyExt(agent, r, null);
+}
+
 function scanTraeAgent(agent, conf, onlyFile) {
   const r = scanTraeDb(agent, conf.sessions, conf.traeKey);
   if (r === 'ok' || r === 'empty') { purgeTraeOtherSide(agent, 'traedb'); return; }
@@ -1490,7 +1614,7 @@ function scanOneAgent(agent, conf, onlyFile) {
     else if (b.kind === 'doubao') scanDoubao(agent, b.list, onlyFile);
     // generic-jsonl（R18）：声明式接入的 claude 同族逐行 jsonl，rules/sniff 全在 conf 上
     else if (b.kind === 'generic-jsonl') scanGeneric(agent, conf, b.list, onlyFile);
-    else if (b.kind === 'buddyjsonl') scanBuddy(agent, b.list, onlyFile);
+    else if (b.kind === 'buddyjsonl') { scanBuddy(agent, b.list, onlyFile); if (!onlyFile) scanBuddyExtExtras(agent, conf); }
     else if (b.kind === 'codex') scanCodex(agent, b.list);
     else if (b.kind === 'gemini') scanGemini(agent, b.list);
     else if (b.kind === 'cursor') scanCursor(agent, b.list);
@@ -1524,6 +1648,10 @@ function scanOneAgent(agent, conf, onlyFile) {
     // 按 {mtime,size} 签名整份重解析（不进 OFF_KINDS）；逐次用量在每条 assistant 的 metrics 里，
     // 且 inputTokens **含**缓存（与 openclaw 相反，见 parsers/cline.mjs 头）
     else if (b.kind === 'cline') scanCline(agent, b.list, onlyFile);
+    // buddyext（CodeBuddy 扩展版）：每会话一份 index.json **整份重写**（不进 OFF_KINDS）+
+    // messages/<消息 id>.json 逐条正文；增量靠「会话 index 签名变了才重算聚合 + 逐条消息 {mtime,size}
+    // 投影缓存」两层，轮 = requests[] 的一项，token 的 inputTokens **含**缓存（见 parsers/buddyext.mjs 头）
+    else if (b.kind === 'buddyext') scanBuddyExt(agent, b.list, onlyFile);
     // tracecode / tracework：sessions 是 logs 根目录，解析器内部枚举 <timestamp>/window1/renderer.log
     else if (b.kind === 'tracecode') scanTraecode(agent, b.list, onlyFile);
     else if (b.kind === 'tracework') scanTraework(agent, b.list, onlyFile);
@@ -1626,6 +1754,8 @@ async function scanAgentChunked(agent, conf) {
     scanOneAgent(agent, conf, fp);
     await tick();
   }
+  // buddyjsonl 的第二份落盘（genie 扩展）不切片，切完主根补一趟 —— 见 scanBuddyExtExtras
+  if (b.kind === 'buddyjsonl' && (conf.sessionsExtra || []).length) { scanBuddyExtExtras(agent, conf); await tick(); }
 }
 
 // 首扫分片版：每扫完一个 agent 让出一次事件循环 —— 这是本任务的关键。
@@ -1718,6 +1848,9 @@ function entryContent(id, full) {
     if (src.kind === 'comate') return comateEntryContent(src, full);
     // cline：整份 JSON 重读一遍、按 src.turn 切那一轮（开轮判据与扫描侧同一个函数，见 parsers/cline.mjs）
     if (src.kind === 'cline') return clineEntryContent(src, full);
+    // buddyext：重读会话 index、按 src.turn 取那一轮，再只读那一轮引用的几十条消息文件
+    // （轮的选择与扫描侧共用 buddyExtTurns，见 parsers/buddyext.mjs）
+    if (src.kind === 'buddyext') return buddyExtEntryContent(src, full);
     if (src.kind === 'gemini') {
       // 扫描时已把整轮（用户文本 / 回复正文 / 工具 / 逐次调用）解析进内存：直接读，不重解析文件。
       // 扫描与详情共用同一份数据，天然不存在「快照与详情对不上」的口径问题。
@@ -1925,8 +2058,14 @@ function reproRaw(src, e) {
       ? 'Cline 的源是**一份整份 JSON**（每次落盘整体重写），不是「一个轮一行」——按行切不出轮边界；' +
         '复现请给 file 字段那整个 messages.json，本轮解析结果见 parsed.json。' +
         '⚠️ 那份文件里是完整对话正文 + system_prompt，对外贴之前先自己过一眼。'
-      : '该 agent（' + src.kind + '）的源不是单文件 JSONL 文本日志（数据库 / 多帧压缩 / 内存转录 / 多文件），' +
-      '无法切出「该轮原始片段」；完整解析结果见 parsed.json（file 字段给出原始路径）。';
+      : src.kind === 'buddyext'
+        ? 'CodeBuddy 扩展的一个轮 = 会话 index.json 里 requests[] 的**一项**，正文散在同一目录的 ' +
+          'messages/<消息 id>.json 里（一条一个文件），不是「一个轮一行」——按行切不出轮边界；' +
+          '复现请给 file 那整份 index.json 加它同目录 messages/ 下被该轮 requests[].messages 引用的那些文件' +
+          '（本轮的消息 id 见 parsed.json 的 calls/tools）。' +
+          '⚠️ 那些文件里是完整对话正文，对外贴之前先自己过一眼。'
+        : '该 agent（' + src.kind + '）的源不是单文件 JSONL 文本日志（数据库 / 多帧压缩 / 内存转录 / 多文件），' +
+        '无法切出「该轮原始片段」；完整解析结果见 parsed.json（file 字段给出原始路径）。';
     return out;
   }
   let text;
@@ -2779,7 +2918,7 @@ function sessionsAgg(agentFilter, projectFilter, range, from, to, limit, work) {
 //   tracecode/tracework 源里明写「工具返回不落地」（tracecode.mjs:335）、generic 的 rules 没有 result 规则。
 const TOOL_FAIL_TIERS = {
   signal: new Set(['claude', 'jsonl', 'dsh', 'zcode', 'traedb', 'opencode', 'kilo', 'hermes', 'devindb', 'gemini',
-    'kimi', 'buddyjsonl', 'doubao', 'minimax', 'copilot', 'trace', 'atomcode', 'openclaw', 'cline']),
+    'kimi', 'buddyjsonl', 'doubao', 'minimax', 'copilot', 'trace', 'atomcode', 'openclaw', 'cline', 'buddyext']),
   noDetail: new Set(['cursor', 'codearts']),
   noFlag: new Set(['codex', 'tracecode', 'tracework', 'generic-jsonl']),
 };

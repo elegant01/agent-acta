@@ -22,6 +22,7 @@
 | openclaw（OpenClaw） | `<stateDir>/agents/<agentId>/sessions/<sessionId>.jsonl`（`stateDir` 默认 `~/.openclaw`，老版本 `.clawdbot`，`OPENCLAW_STATE_DIR` 可整体改写） | 追加式**会话树**逐行 JSON：首行会话头（`{"type":"session","version":3,…}`）→ `message` 行（user/assistant/toolResult）→ `session_info`/`model_change`/`custom`/`compaction` 等标记行 | 轮（`message.role=user` 且正文非空开轮，下一条 user 收轮；空用户消息不开轮） | ⚠️ 轮级 = 下一轮 user 时间差（末轮 0）；转录不落逐次调用耗时，`calls[].dur` 恒 0 | ✅ assistant 行 `message.usage`（**`tin = input` 直接取 —— 源码写死 input 不含 cache**，`tcache = cacheRead+cacheWrite`）；ctx 分母 = 同 agent `agent/models.json` 里该模型的 `contextWindow`（取不到 → 0，退化为只显示占用） |
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | cline（Cline CLI 3.x） | `<data>/sessions/<会话 id>/<会话 id>.messages.json`（data 根默认 `~/.cline/data`；`CLINE_DATA_DIR` / `CLINE_SESSION_DATA_DIR` 可改写） | **整份 JSON 文档**（`{version, updated_at, agent, sessionId, messages[], system_prompt}`，会话进行中每次落盘**整体重写**，不是 JSONL） | 轮（`role=user` **且** content 里有非空 `text` 块才开轮 —— ⚠️ `tool_result` 也是 `role:user`） | ✅ 轮内末条 `ts` − 轮首 `ts`（逐次调用耗时不落盘，`calls[].dur` 恒 0；逐工具耗时能算） | ✅ assistant 消息的 `metrics`（⚠️ **`inputTokens` 含缓存** ⇒ `tin = input−cacheRead−cacheWrite`、`tcache` = 两个 cache 桶，与 openclaw 相反）；`ctx` 恒 0（模型目录只嵌在二进制里）；失败只有 `tool_result.content[]` 的**逐项** `success`/`error` |
+| buddyext（CodeBuddy 的 **genie 扩展** —— 与上一行同一个 `codebuddy` agent，挂在它的 `sessionsExtra` 上；VSCode / CodeBuddyIDE / JetBrains 与 CodeBuddy CN 应用共用） | `%LOCALAPPDATA%\CodeBuddyExtension\Data\<acct>\<Host>/(<acct>/)?history\<wsKey>\<会话 id>\`（`<Host>` ∈ VSCode / CodeBuddyIDE / JetBrains；`<acct>` = `default` 或 36 位 uuid，**uuid 时同一串再重复一层**） | **每个会话一份 `index.json`**（`{messages[], requests[]}`，会话进行中**整份重写**）+ `messages/<消息 id>.json` **一条一个文件**（`{role, message(JSON 字符串), extra(JSON 字符串), createdAt?}`）；同级还有工作区级 `index.json` 供会话名 | 轮（**轮 = `requests[]` 的一项**，产品自己记的，不靠 role 猜） | ✅ `request.startedAt` → 该轮最晚消息时间戳。消息时间戳三取：`createdAt`(ISO) → `extra.responseId` 前 14 位（**本地时间**）→ `gen-<epoch 秒>`；⚠️ **绝不用文件 mtime** —— 整份重写会把一批消息文件的 mtime 拍平到同一瞬间（实测 mtime 差 2ms 而内容差 84s） | ✅ `request.usage`（⚠️ **`inputTokens` 含缓存**，与 cline 同、与 openclaw 相反 ⇒ `tin = input−cacheTokens−cachedWriteTokens`、`total = totalTokens = Σ 各步`）；`ctxUsed = lastTokens`；逐次 token+耗时取新版每条 assistant 的 `extra.statsSnapshot`（老方言没有 ⇒ `calls[].tin` 留 null 不印假 0）；`ctx` 恒 0；失败 = `tool-result` 的 `result.status==='error'`（`cancelled` 记中断、`skipped` 两头都不记） |
 | trace（其它走 span 的 agent） | `<base>/sessions` + `<base>/traces` | span 模型 | 每次 Agent workflow | ✅ 现成 duration | ✅ modelInfo 汇总 |
 | zcode（ZCode CLI） | `~/.zcode/cli/db/db.sqlite`（WAL 模式的 SQLite 库，**不是文件树**） | `session` / `message`(data JSON) / `part`(data JSON) / `session_input` / `tool_usage` / `model_usage` / `turn_usage` 七张表 | 轮（role=user 的 message 开轮，与 `turn_usage.user_message_id` 天然对齐） | ✅ `turn_usage` / `model_usage` / `tool_usage` 的真实起止时间（含 TTFT=`first_token_at−started_at`） | ✅ `turn_usage` 轮级账（缺行回退 `model_usage` 求和）；上下文占用 = 最后一次调用的 input+cache |
 | opencode（OpenCode CLI/桌面） | `~/.local/share/opencode/opencode.db`（**明文** SQLite + WAL，不需要密钥/解密） | `session` / `message`(data JSON) / `part`(data JSON) + `event`·`event_sequence`（事件投影，不作第二数据源） | 轮（role=user 的 message 开轮；其后每条 assistant message = 一次 LLM 调用） | ✅ 消息 `time.created/completed` 差值；工具取 `state.time.{start,end}` | ✅ 每条 assistant message 的 `tokens`（input/output/reasoning/cache）逐次求和；上下文占用 = 最后一次调用的 input+cache |
@@ -703,6 +704,62 @@ cursor 行那个图标按钮（`POST /api/cursor-hook`）往 `~/.cursor/hooks.js
 codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 prompt、模型、token 与工具明细）；
 只有当该目录不存在时才回退到 `sessions/ + traces/` 的 trace 解析——后者只有「Agent workflow」外壳，token 恒为 0，读起来像没意义的一堆行。
 
+### CodeBuddy 家有**三份互不相干的落盘**，侧栏只有 `codebuddy` 一行
+
+| 那一侧是什么 | 落在哪 | kind | 在侧栏哪儿 |
+|---|---|---|---|
+| CLI `@tencent-ai/codebuddy-code` | `~/.codebuddy/projects/<slug>/<会话 id>.jsonl` | `buddyjsonl` | `codebuddy` 的**主根** |
+| genie 扩展（VSCode 插件 / JetBrains 插件 / **CodeBuddy CN 应用里的聊天**共用这一个扩展） | `%LOCALAPPDATA%\CodeBuddyExtension\Data\…` | `buddyext` | `codebuddy` 的**额外根**（`sessionsExtra`，每轮由 `buddyExtDataRoots()` 重算） |
+| CodeBuddy CN 的 IDE 壳自己 | `%APPDATA%\CodeBuddy CN` | —— | 只有 Electron 缓存（Cache / Backups / DIPS / state.vscdb），**没有会话正文**，不接 |
+
+⚠️ 「装了 CodeBuddy CN 却一条看不到」**不是**该去 `%APPDATA%\CodeBuddy CN` 找 —— 那目录里真的没有正文；
+是 `%LOCALAPPDATA%\CodeBuddyExtension` 不存在（没装扩展）或那棵 tree 里没有 `history/` 结构。
+
+为什么合成一行而不是并排两行：两边是同一个产品在不同宿主里的形态，拆两行会把**同一个项目的历史劈成两半**
+（按 agent 筛就漏一边，用户只会觉得「应用里的会话怎么少了一半」）。代价是一行里两类卡片的完整度不同
+（CLI 每轮有 `durationMs`，扩展版没有上下文窗口分母、老方言没有逐次 token），靠详情 callsNote 逐卡片说明
+—— 与 trae 一行两源（SQLCipher 库 / renderer.log）同一种取舍。
+但**不需要** trae 那套去重：trae 两个源覆盖同一批会话，这里两份是互不重叠的会话（CLI 用 uuid v7、
+扩展用 md5 串，会话 id 形状都不一样），并扫即可。
+
+## codebuddy 的 genie 扩展（kind `buddyext`）
+
+`%LOCALAPPDATA%\CodeBuddyExtension\Data` 下的摆法（`<Data>` 就是这一层）：
+
+```
+<Data>/<acct>/<Host>/(<acct>/)?history/<wsKey>/index.json                ← 工作区级：conversations[]{id, name, …} + current
+<Data>/<acct>/<Host>/(<acct>/)?history/<wsKey>/<会话 id>/index.json       ← 会话级主源：messages[]（索引）+ requests[]（轮）
+<Data>/<acct>/<Host>/(<acct>/)?history/<wsKey>/<会话 id>/messages/<消息 id>.json  ← 逐条正文，一条一个文件
+```
+
+- `<Host>` ∈ `VSCode` / `CodeBuddyIDE` / `JetBrains`（三种宿主同一个扩展，只认这三个名字）；
+- `<acct>` = `default` 或 36 位 uuid，**两种深度**：`default` 直挂 `history/`，uuid 时同一串再重复一层
+  （`<uuid>/<Host>/<uuid>/history/…`）。`historyDirs` 两种都探，不写死层数；
+- `<wsKey>` 是 md5，**反推不出工作区路径** ⇒ 项目名只能从首条用户消息 `<user_info>` 里的
+  `Workspace Folder:` 取，取不到就落 `(CodeBuddy 扩展)`；
+- 同 tree 里的 `check-point/` `file-tree/` `plan-task/` `genie-cache/` `.index_bak.json` `index.json.lock`
+  都不是会话正文，一个字节都不读；`Data/Public/auth/*.info` 是 CodeBuddy 自己的**凭据**文件，
+  靠「`<acct>` 下面必须是那三个 `<Host>` 名」这一条结构判据挡在门外（buddyext-test 的金丝雀守着）。
+
+轮、token、时间、失败四件事的口径都在 `parsers/buddyext.mjs` 文件头，这里只记最容易踩的三条：
+
+1. **轮 = `requests[]` 的一项**（产品自己记的轮，不靠 `role=user` 猜）。扫描侧与详情侧共用
+   `buddyExtTurns()` 挑同一份数组 —— 改这个筛选就是改「第 N 轮」的编号，两边必须一起变。
+2. **`usage.inputTokens` 含缓存**（与 cline 同、与 openclaw/minimax 相反）。算术自证：
+   `cachedMissTokens + cacheTokens + cachedWriteTokens === inputTokens`。
+   多步请求的 `inputTokens` 是**各步之和**（本机实测 76 条消息那一轮 = 2512800），不是末次值。
+   逐次 token 与逐次耗时只有**新版**每条 assistant 的 `extra.statsSnapshot` 里有；老方言没有 ⇒
+   `calls[].tin` 留 `null`（页面据此不印 0）、`calls[].dur` 退化成相邻消息时间戳之差。
+3. ⚠️ **轮时间绝不能用消息文件的 mtime 算**。整份重写会把一批消息文件的 mtime 拍平到同一瞬间
+   （本机 218e107b / 33ae5ab3 两份会话实测：mtime 差 ~2ms，而内容时间戳差 22s / 84s）。
+   消息时间戳三取：`createdAt`(ISO) → `extra.responseId` 前 14 位（**那是本地时间书写**，按 UTC 解就整体偏一个时区）
+   → `gen-<epoch 秒>-`。
+
+不进 `OFF_KINDS`（会话 index 整份重写，没有可续读的字节偏移），增量靠两层签名：
+会话 index 的 `{mtime,size}` 变了才重算聚合，重算时逐条消息按自己的 `{mtime,size}` 复用投影缓存
+（所以**同字节数的原地改正文也认得出来** —— 只比 size 就会漏，buddyext-test 的 D 节守着）。
+`PARSER_REV.buddyext` 仍然登记，它在这个 kind 上管的是全文搜索分片的作废。
+
 ## claude
 
 `~/.claude/projects/<slug>/<session>.jsonl`，一行一条记录，按 user 消息切轮。
@@ -895,3 +952,9 @@ I6 走的是「搜索索引那一遍本来就在逐条读详情」这条零额�
 ## 手动添加
 
 侧栏 Agent 标题右侧 `+`，填名字（留空路径自动探测）或直接指定 `sessions` / `projects` / `traces` 目录。
+
+⚠️ **指到一个已被别的 agent 在扫的目录（含它的上层或某一层子目录）会被明确拒绝**，并点名那个 agent：
+条目 id 只由「文件路径 + 轮」决定、不认 agent 名，所以同一批文件被两条 agent 扫**不会多出一份数据**，
+只会让后扫的一方把条目的归属抢过去、原先那行变成 0 条。想分开看请在页面里按项目/会话筛。
+自动发现那一侧一直有 `dirTaken` 拦着；手动添加这条更严（管到包含关系），因为「CodeBuddy 看不到吗，
+那我把它的目录手填一遍」这类自救动作恰好会撞在并源后的 `codebuddy` 额外根上。

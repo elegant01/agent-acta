@@ -199,7 +199,21 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             ⚠️ 必须 bump：子转录的 `link` 与这些字段是**新增的落盘内容**，而主转录的 m/s 都没变、
 //             `off` 又已推到文件尾 —— 不 bump 的话老索引里既没有 link 也没有 sub，页面永远显示不出
 //             父子关系（且那些子转录根本不会出现在条目里，重扫走的是 m/s 相等短路，补不回来）。
-export const PARSER_REV = { jsonl: 2, buddyjsonl: 5, claude: 14, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1 };
+// buddyext:1 —— 首次接入（2026-09-28）：CodeBuddy **扩展版**（VSCode / CodeBuddyIDE / JetBrains 共用的
+//             genie 扩展，数据在 %LOCALAPPDATA%\CodeBuddyExtension\Data），与已有的 buddyjsonl
+//             （CodeBuddy **CLI** 的 ~/.codebuddy/projects）是两个产品、两份落盘、两个 kind。
+//             会话正文 = 每会话一份 index.json（**整份重写**）+ messages/<消息 id>.json 逐条正文
+//             ⇒ 不进 OFF_KINDS（与 cline/comate/cursor/gemini 同路数），这条编号管搜索分片作废。
+//             口径上有三处一上来就钉死、以后动必须 +1：
+//             ① 轮 = requests[] 的一项（产品自己记的轮，**不靠 role=user 猜**）；扫描与详情共用
+//                buddyExtTurns() 挑同一份数组，改筛选条件就是改「第 N 轮」的编号；
+//             ② usage.inputTokens **含**缓存（与 cline 同、与 openclaw/minimax 相反，算术自证
+//                cachedMiss+cacheRead+cacheWrite == inputTokens），故 tin = input − 两个 cache 桶、
+//                ctxUsed = usage.lastTokens；
+//             ③ 逐工具只有 status==='error' 算失败，cancelled 记中断、skipped 两头都不记。
+//             另：轮时间用 startedAt + 消息内容时间戳，⚠️ 不可换成文件 mtime —— 整份重写会把一批
+//             消息文件的 mtime 拍平到同一瞬间（本机实测 mtime 差 2ms 而内容差 84s）。
+export const PARSER_REV = { jsonl: 2, buddyjsonl: 5, claude: 14, kimi: 4, codex: 3, copilot: 1, codearts: 2, tracecode: 4, tracework: 4, doubao: 8, minimax: 2, 'generic-jsonl': 1, openclaw: 1, mimocode: 1, kilo: 1, comate: 2, cline: 1, buddyext: 1 };
 
 // index 落盘由主文件负责（IO 与调度都在那边）；解析器只报「哪个 kind 脏了」。
 // 主文件启动时调 setSaveHook 把落盘登记函数注入进来 —— 避免反向 import 主文件。

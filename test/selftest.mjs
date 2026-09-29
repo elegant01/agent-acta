@@ -74,6 +74,7 @@ const SUITES = [
   { f: 'openclaw-test.mjs', g: 'parser', t: 'openclaw（追加式会话树）解析器' },
   { f: 'cline-test.mjs', g: 'parser', t: 'cline（Cline CLI 整份 JSON 会话）解析器' },
   { f: 'comate-test.mjs', g: 'parser', t: 'comate（百度 Comate 整份 JSON 会话）解析器' },
+  { f: 'buddyext-test.mjs', g: 'parser', t: 'buddyext（CodeBuddy 扩展版 Data/…/history 多文件会话）解析器' },
   { f: 'hermes-test.mjs', g: 'parser', t: 'hermes 解析器（fixture 自建库）' },
   { f: 'devin-test.mjs', g: 'parser', t: 'devin 解析器（Devin CLI 的 sessions.db，消息森林）' },
   { f: 'zcode-sqlite-test.mjs', g: 'parser', t: 'zcode SQLite 库解析' },

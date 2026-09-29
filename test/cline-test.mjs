@@ -266,14 +266,31 @@ try {
     JSON.stringify(repro.meta && repro.meta.parserRev && repro.meta.parserRev.cline));
 
   // ---- F. 手动添加：五种写法都认，无关目录明确失败 ----
+  // ⚠️ 这一节改走**进程内 sniffBase**：本 fixture 的 cline 是自动发现的，那五种写法解出来的根
+  // 全都等于 `agentConfs.get('cline').sessions`，而现在 addAgent 会拦住「同一个根被两个 agent 扫」
+  // （条目 id 只由路径+轮决定，再加一条会把归属抢走、把 cline 那行掏空）。
+  // 五种写法要证的是**路径解析**，那正是 sniffBase 干的事；端点那一侧改证新契约（拒绝并点名归属）。
   let n = 0;
-  for (const [lbl, p] of [['~/.cline', path.join(profile, '.cline')], ['data', DATA], ['sessions', SESS],
-    ['单个会话目录', DIR_A], ['直接填那份 messages.json', path.join(DIR_A, SID_A + '.messages.json')]]) {
-    const nm = 'clman' + (++n);
-    const add = await post('/api/agents', { name: nm, path: p });
-    ok('F · 手工填「' + lbl + '」识别成功', !!add.ok && add.kind === 'cline', JSON.stringify(add).slice(0, 110));
-    if (add.ok) await fetch(base + '/api/agents?name=' + encodeURIComponent(nm), { method: 'DELETE' });
+  const FORMS = [['~/.cline', path.join(profile, '.cline')], ['data', DATA], ['sessions', SESS],
+    ['单个会话目录', DIR_A], ['直接填那份 messages.json', path.join(DIR_A, SID_A + '.messages.json')]];
+  const D0 = await import('../parsers/discovery.mjs');
+  for (const [lbl, p] of FORMS) {
+    const sn = D0.sniffBase(p);
+    // 直接填那份 messages.json 时根就是**它所在的那个会话目录**（只有一份会话可扫），其余四种都归到 sessions 根
+    const want = lbl.startsWith('直接填') ? DIR_A : SESS;
+    ok('F · 手工填「' + lbl + '」这五种写法都解析到 cline 的 sessions 根',
+      !!sn && sn.kind === 'cline' && sn.sessions === want, sn ? String(sn.sessions) : 'null');
   }
+  const addDup = await post('/api/agents', { name: 'cldup' + (++n), path: SESS });
+  ok('F · 指到已被 cline 占着的根：明确拒绝并点名归属（不是静默把条目抢走）',
+    !addDup.ok && addDup.ownedBy === 'cline' && /不能再加一遍/.test(addDup.error || ''), JSON.stringify(addDup).slice(0, 120));
+  // 真正**不同**的目录仍然能加：拿一份副本，避开上面那条重复拦截
+  const COPY = path.join(work, 'clmanual', 'sessions');
+  fs.cpSync(SESS, COPY, { recursive: true });
+  const nmC = 'clman' + (++n);
+  const addOk = await post('/api/agents', { name: nmC, path: COPY });
+  ok('F · 指到一个没被占的同格式目录仍然能加', !!addOk.ok && addOk.kind === 'cline', JSON.stringify(addOk).slice(0, 110));
+  if (addOk.ok) await fetch(base + '/api/agents?name=' + encodeURIComponent(nmC), { method: 'DELETE' });
   const add3 = await post('/api/agents', { name: 'clbad', path: path.join(profile, 'AppData') });
   ok('F · 指到无关目录不会误接（明确失败）', !add3.ok, JSON.stringify(add3).slice(0, 120));
 

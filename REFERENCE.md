@@ -252,7 +252,7 @@ agentacta --install-hooks        # 一条命令写完（先 --dry 可预览）
 支持 agent 与各格式的字段口径、解析边界、踩坑记录（dsh 的 zstd 多帧、cursor 从 `state.vscdb` 取模型名、
 atomcode 要开 datalog 才有逐次明细、kimi 三份日志根、trae 的 SQLCipher 库等）完整说明见 **LOGFORMATS.md**。
 
-- **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（`~/.codebuddy/projects`）、`workbuddy`（`~/.workbuddy/projects`）
+- **内置**（开箱即读，不需要配置）：`atomcode`（`~/.atomcode/sessions`）、`codebuddy`（**两个根**：CLI 的 `~/.codebuddy/projects` + genie 扩展的 `%LOCALAPPDATA%\CodeBuddyExtension\Data`，后者挂在 `sessionsExtra` 上、每轮重算）、`workbuddy`（`~/.workbuddy/projects`）
 - **自动发现**：服务启动与每轮扫描时对 `claude / codex / cursor / trae / qoder / opencode / gemini / copilot / windsurf / codearts / kimi / dsh / zcode / doubao / hermes / devin / minimax / mimocode / kilo / openclaw / cline`
   在 `~/.<name>`、`%APPDATA%\<name>`、Application Support/<name>、`~/.config/<name>` 等位置自动嗅探，命中即注册（`source:auto`），目录消失自动摘除。mimocode 的会话不在 `~/.<name>` 那套约定里，而在 `~/.local/share/mimocode/memory`（`candidateBases('mimocode')` 单独补这条真路径命中），见下面「mimocode」一节。
   注意 **zcode 是例外形态**：它的会话不在目录里，而在 SQLite 库 `~/.zcode/cli/db/db.sqlite`（只读）——所以「ZCode 聊了几轮、这里却扫不到」在 1.8.4 起不再发生
@@ -362,6 +362,10 @@ GET  /api/selftest         上一次回归自检的结果（R32，见下面「�
                            并添三个服务端算的标注：file（结果文件绝对路径）、ageMs（at 读不出时退到文件修改时间）、
                            sameBuild / sameParserRev（结果出自哪版代码 vs 当前服务是哪版；不一致页面顶栏黄条）
 POST /api/agents           {name, path?} 添加
+                           ⚠️ 路径解析出的根若与**任一已有 agent 的根重叠**（相等 / 在其内 / 包住它），
+                           返回 400 与 `{ok:false, ownedBy:"<那个 agent>", kind, sessions, error}` ——
+                           同一批文件被两条 agent 扫不会多出一份数据，只会因条目 id 不含 agent 名而互相抢归属。
+                           详见 LOGFORMATS.md「手动添加」一节
 DELETE /api/agents?name=   移除该 agent（任何 agent 都可移除，只删配置不动本地日志；v2 配置不会把它再加回来）
 POST /api/agents/toggle    {name, enabled} 启用/禁用
 GET  /api/cursor-hook      cursor 逐轮 token 采集 hook 的状态
@@ -1294,6 +1298,15 @@ gemini 是整文件重写、没有偏移语义；cursor 是追加式但「后到
 **codebuddy 某一轮的 token 比它自己记的少**
 个别轮次里 `turn-metrics.tokenDelta` 会大于该轮所有已落盘调用的用量之和（全量抽样约 62/431 轮）——
 大概是有些调用没写进会话文件。面板报的是**可核对的逐次调用之和**，`turn-metrics` 只用来取轮级耗时。
+
+**用了 CodeBuddy CN（或 VSCode / JetBrains 里的 CodeBuddy 插件），`codebuddy` 那一行却一条都没有**
+先去看**环境诊断里 `codebuddy` 那行的「额外根」**，别去 `%APPDATA%\CodeBuddy CN` 找 —— 那个目录只有
+IDE 壳自己的 Electron 缓存（Cache / Backups / DIPS / state.vscdb），**会话正文一条都不在那儿**。
+插件形态的正文在 `%LOCALAPPDATA%\CodeBuddyExtension\Data`，服务把它挂成 `codebuddy` 的第二个根
+（不是新开一行 `codebuddy-ext`：同一个 CodeBuddy 拆两行会把同一个项目的历史劈成两半）。
+那行 note 会写成 `buddyjsonl · 885 条（含 genie 扩展 314 条）`，括号里的数字就是第二根贡献的；
+**没有这个括号**才说明这台机器上真没装扩展，或 `Data/<acct>/<Host>/history/` 那三层结构不齐。
+另：`Data/Public/auth/` 是 CodeBuddy 自己的凭据文件，解析器按结构判据挡在门外，一个字节都不读。
 
 **验 hook 时 `atomcode hooks test agent-acta | grep …` 卡住不返回**
 不是 hook 卡了，是**管道卡了**：服务子进程是 `detached` 被拉起来的，它会把 hook 进程 stdout 管道的写端一直攥着，

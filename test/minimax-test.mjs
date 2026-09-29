@@ -218,8 +218,19 @@ try {
   ok('E · 无 rev 的旧 index 被丢弃重扫（preview 不是 STALE）', entries.every(e => e.preview !== 'STALE-PREVIEW'));
 
   // ---- F. 手动添加 ----
-  const add = await post('/api/agents', { name: 'mm2', path: sessRoot });
-  ok('F · 手动指定 v2/sessions 路径识别成功', !!add.ok && add.kind === 'minimax', JSON.stringify(add).slice(0, 120));
+  // 本 fixture 的 minimax 是自动发现的，直接填那个根现在会被 addAgent 拦住（同一个根被两个 agent 扫
+  // 不是多一份数据，而是抢：条目 id 只由路径+轮决定）。所以拆成两问：
+  //   ① 路径解析对不对（进程内 sniffBase）；② 换一个**没被占**的目录还能不能加（副本）。
+  const D0 = await import('../parsers/discovery.mjs');
+  const sn = D0.sniffBase(sessRoot);
+  ok('F · 手动指定 v2/sessions 路径能解析成 minimax', !!sn && sn.kind === 'minimax', sn ? String(sn.sessions) : 'null');
+  const addDup = await post('/api/agents', { name: 'mmdup', path: sessRoot });
+  ok('F · 已被 minimax 占着的根：明确拒绝并点名归属',
+    !addDup.ok && addDup.ownedBy === 'minimax' && /不能再加一遍/.test(addDup.error || ''), JSON.stringify(addDup).slice(0, 120));
+  const MM_COPY = path.join(work, 'mmmanual', 'sessions');
+  fs.cpSync(sessRoot, MM_COPY, { recursive: true });
+  const add = await post('/api/agents', { name: 'mm2', path: MM_COPY });
+  ok('F · 指到一个没被占的同格式目录仍然能加', !!add.ok && add.kind === 'minimax', JSON.stringify(add).slice(0, 120));
   await fetch(base + '/api/agents?name=mm2', { method: 'DELETE' });
 } finally {
   try { await fetch(base + '/api/shutdown', { method: 'POST' }); } catch {}
