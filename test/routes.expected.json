@@ -49,14 +49,14 @@
 
     { "path": "/api/shutdown", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "原义 = 退出进程（内部 process.exit + 删 pid 文件）。挂进宿主等于给用户一个「点一下关掉 DSH」的按钮（DSH-PLUGIN-PLAN §4.5）。要保留必须先按 claude-step §5.1 把 shutdown() 拆成 stop(reason) + 退出策略注入" },
     { "path": "/api/client", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "spawn Electron 悬浮卡片壳，依赖「本进程独占端口」语义；宿主内要么诡异要么直接坏。I11 约束里 widget 方向本就不归插件管" },
-    { "path": "/api/trae/capture-key", "method": "GET", "probe": "GET:200", "hosted": "no", "reason": "会走 UAC 提权 + PowerShell 抓密钥（仅 win32 有意义，见 :3226 的平台闸），且**真 GET 就触发** ⇒ 既不能在守卫里打，也不该在宿主里给一个无确认的提权入口" }
+    { "path": "/api/trae/capture-key", "method": "GET/POST", "probe": "GET:200", "hosted": "no", "reason": "更正（2026-09-29，claude 侧发现、已对 :3720 复核）：GET 只回 traeCaptureState()，**是安全可打的常规断言**；真正危险的是 POST —— 它调 startTraeCapture()，走 UAC 提权 + PowerShell 抓密钥（仅 win32 有意义，见 :3226 的平台闸）。原先这里写「真 GET 就触发」是我记错了，害得守卫白白豁免了一条。hosted 仍标 no：插件里不该给一个无确认的提权入口（POST 那半）。" }
   ],
 
   "_guard_notes": [
     "probe 为 GET:200 的 27 条：守卫可以直接逐条打，断言 statusCode != 404（顺带 != 405）。",
     "probe 为 GET:405 的 2 条：**必须用 GET 打**，POST 会把服务停掉 / 起一个 Electron 壳。405 本身就是「路由在表里」的证据。",
     "probe 为 isolated 的 3 条：只有 POST 才命中（GET 落 404，别把它当「路由丢了」误报），且真 POST 改状态 ⇒ 必须在隔离 profile 里打；否则守卫每跑一次就把用户的 config 改一次。",
-    "/api/trae/capture-key 虽然 GET 即达，但 GET 会真的去抓密钥（可能弹 UAC）⇒ 守卫**不要打它**，改为断言它出现在路由表里（批 0 抽出表之后可直接比表）。这也是「清单必须来自代码而不是人肉数」的理由。",
+    "/api/trae/capture-key 的 GET 分支只读状态（traeCaptureState()），**归回 GET:200 组照常打**；危险的是它的 POST（startTraeCapture → UAC 提权抓密钥），守卫不许打。⚠ 2026-09-29 更正：我原先写「真 GET 就触发」是记错了，害得守卫豁免了一条本可以验的断言（现已减到 0 条豁免）；claude 侧发现矛盾后按红线没打、并报告出来而不是自行改清单，这个处理方式是对的。",
     "DSH 宿主侧另有一条 /api 是 prefix 且带 Host/Origin 信任闸（宿主自己的 dsh-client-connection 占的），我们注册的 exact 会先于它命中、**绕过那道闸** ⇒ 插件壳必须自带 badOrigin() 那一环（DSH-PLUGIN-PLAN §8.0 第三行）。"
   ]
 }
