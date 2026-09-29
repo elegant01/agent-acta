@@ -9,6 +9,7 @@
   },
   "files": [
     "agent-acta-server.mjs",
+    "core/",
     "mcp-server.mjs",
     "archive.mjs",
     "search.mjs",

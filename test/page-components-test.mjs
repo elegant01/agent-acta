@@ -21,11 +21,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// 服务端源码 = 入口 + core/*.mjs（I11 Step 1 起服务侧拆进了 core/）。别自己拼，见 lib/server-src.mjs。
+import { serviceSource } from './lib/server-src.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const PAGE = path.join(ROOT, 'agent-acta-page.html');
-const SERVER = path.join(ROOT, 'agent-acta-server.mjs');
 
 let bad = 0;
 const ok = (n, c, d = '') => { if (!c) bad++; console.log(`  ${c ? '✅' : '❌'} ${n}${d ? '  — ' + d : ''}`); };
@@ -134,7 +135,7 @@ function audit(u) {
 
 // ---------------- 真文件 ----------------
 const html = fs.readFileSync(PAGE, 'utf8');
-const serverSrc = fs.readFileSync(SERVER, 'utf8');
+const serverSrc = serviceSource();
 const mShared = serverSrc.match(/const SHARED_JS = `([\s\S]*?)`;\n/);
 if (!mShared) { console.error('✗ 服务端找不到 SHARED_JS；先修 shared-snippet-test 里的同类断言'); process.exit(1); }
 const sharedJs = eval('`' + mShared[1] + '`');

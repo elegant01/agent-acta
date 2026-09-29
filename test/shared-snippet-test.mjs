@@ -13,16 +13,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// 服务端源码 = 入口 + core/*.mjs（I11 Step 1 起服务侧拆进了 core/）。别在这里自己拼文件列表 ——
+// 见 lib/server-src.mjs 顶部：漏掉一半的失败方向是「断言意外变绿」。
+import { serviceSource } from './lib/server-src.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SERVER = path.join(here, '..', 'agent-acta-server.mjs');
 const PAGE = path.join(here, '..', 'agent-acta-page.html');
 const U = process.env.AGENT_LOG_URL || 'http://127.0.0.1:14570';
 
 let bad = 0;
 const ok = (n, c, d = '') => { if (!c) bad++; console.log(`  ${c ? '✅' : '❌'} ${n}${d ? '  — ' + d : ''}`); };
 
-const serverSrc = fs.readFileSync(SERVER, 'utf8');
+const serverSrc = serviceSource();
 const pageSrc = fs.readFileSync(PAGE, 'utf8');
 
 // ---------- 1. 服务端：SHARED_JS 存在、参与 eval、/ 路由真的注入 ----------

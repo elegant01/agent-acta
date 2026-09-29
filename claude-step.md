@@ -111,6 +111,41 @@ Step 0 落地时有三件事是这份清单教出来的，写进断言里（都�
    + `loadConfig`，它本来就会建数据目录。§3.1 第 2 条那份零副作用名单只有
    `--help` / `--version` / `-v` / `--where` / `--status` / `--doctor`，混进 `--archive` 会假红。
 
+### 更正 4：Step 1 落地时的五处订正（2026-09-29，claude 侧写，Step 1 提交）
+
+服务侧已搬进 `core/service.mjs`（4003 行），入口剩 1078 行。§2 那三条都按写好的处理了，
+但实测**`import.meta.url` 派生值一共有五个**，另两处 §2 没列：
+
+1. **`LIB`（原 `:140`）——比 §2 那三条更阴的一个。** 判据原本是「argv[1] 是不是**本文件**」。搬进 core 后
+   本文件成了 `core/service.mjs`，正常跑 CLI 时 argv[1] ≠ 它 ⇒ **LIB 恒为真** ⇒ 服务静默变成只读模式、
+   一个字都不落盘，而且**不报错**。改成判「argv[1] 是不是包根下的入口 `agent-acta-server.mjs`」。
+2. **`spawnServer()` 里那句 `fileURLToPath(import.meta.url)`（原 `:4338`）**：它 spawn 的是**入口文件本身**。
+   跟着搬进 core 就会去 spawn `core/service.mjs`（argv[1] 不是入口 ⇒ LIB 为真 ⇒ 什么都不发生）。
+   ⇒ `spawnServer` / `runEnsure` / `runClient` 整串**留在入口**。
+
+另外三处：
+
+3. **`/api/client` → `runClient` 是一条服务侧 → CLI 侧的**反向**依赖**，§4 那张「CLI 几乎只依赖常量 +
+   前向查询函数」的 import 表没算到它（`/api/client` 处理器要唤起悬浮卡片）。而 `runClient` 又不能搬（见上条）。
+   ⇒ core 加了一个可空钩子 **`setClientSpawner(fn)`**，入口启动时把 `runClient` 注进去。
+   **这是 Step 1 里唯一一处不是纯搬家的地方**：只加钩子、没动任何原有分支；没注入时会打一行话说清楚
+   而不是静默。Step 2 的 `start(opts)` 可以直接把它收成一个 opts 字段（如 `opts.onClientRequest`）。
+4. **`hasRealConfig` / `legacyWithConfig` 归服务侧。** `saveConfig`（原 `:519`）与 `loadConfig`（原 `:697`）
+   都要用它们（配置写盘的保险丝），而 core 不能反向 import 入口 ⇒ 这两个小函数随搬家挪进 core。
+   它们原先待在「数据目录搬迁」那一段纯属位置巧合。
+5. **`ENSURE` 泄漏要先搬对再按 §5 收。** 它原本是入口的 const，而服务代码（SSE 心跳定时器）直接读它；
+   搬进 core 后入口那份不在作用域里 ⇒ core 自带一份**同名表达式**，改名 `ENSURE_FLAG` 让它可 grep
+   （表达式一个字没改）。Step 2 按 §5 换成 `start({ keepAlive })` 后删掉。
+6. **两个测试要跟着改**：`shared-snippet-test.mjs` 与 `page-components-test.mjs` 是**读服务端源码正文**
+   做断言的（抠 `SHARED_JS`），搬家后「服务端源码」是两个以上文件。新增 `test/lib/server-src.mjs`
+   统一取正文（入口 + `core/*.mjs`），两个测试改调 `serviceSource()` —— 不让每个测试各拼一份文件列表，
+   因为漏一半的失败方向是「断言**意外变绿**」。其余 39 个测试不受影响：它们把入口当**可执行文件**跑，
+   入口仍然是 CLI 入口。
+
+**BUILD 的范围**（§2 第 3 行）落地为：`agent-acta-server.mjs` + `core/*.mjs`，按文件名排序、名字进哈希。
+**不含** `archive.mjs` / `search.mjs` / `mcp-server.mjs` —— 搬家前也只哈希入口一个，本步只补回「因搬家
+而变窄」的那部分，不顺手扩面（扩面会让每次改搜索/归档都触发一次换班提示）。
+
 ---
 
 ## 1. 目标 / 非目标
