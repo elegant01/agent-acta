@@ -27,9 +27,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // 只借服务端导出的版本 / 指纹 / PARSER_REV，用来给结果盖「是哪版代码下跑出来的」章。
-// 这里不调 LIBRO.open()，所以既不扫盘也不写盘；但 import 之后 console.log 已被服务端改道 stderr
-// （stdout 是 MCP 协议通道，见 core/service.mjs 的 MODE 段 —— 该模式原名叫 LIB，Step 2 扩成三态），
-// 所以下面一律用 out()。
+// 这里不调 LIBRO.open()，所以既不扫盘也不写盘。
+// 输出一律用 out() / say() 显式指定流，不借 console.log —— 服务端的诊断走它自己的出口
+//（core/log.mjs 的 log()；2026-09-29 起不再改全局 console），本测试该去哪条流自己说了算。
 import { LIBRO } from '../agent-acta-server.mjs';
 
 const TDIR = path.dirname(fileURLToPath(import.meta.url));

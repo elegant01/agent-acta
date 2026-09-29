@@ -1,9 +1,9 @@
 // 「服务端导出的路由表长什么样」的单一取法（Step 2 抽表之后才存在的东西）。
 //
-// 为什么要有它、为什么是**子进程**：core/service.mjs 在被 import（而不是当入口跑）时会把 console.log
-// 改道 stderr —— 那是给 MCP over stdio 留的干净通道（见那边 MODE 那一段）。守卫直接 import 它的话，
-// 守卫自己的 ✓/✗ 报告会跟着改道，父进程看到的 stdout 就只剩这一份 JSON，反而更难查。
-// 所以让子进程去 import，父进程只读它 stdout 上那一行 JSON。
+// 为什么是**子进程**：把 import 本身关在子进程里 —— 守卫进程不因为「验一下 import」而沾上
+// core/service.mjs 的模块状态（模式判定是模块级的、扫描器也是模块级单例），core 这边的诊断走哪条流、
+// 碰没碰数据目录，全都只发生在子进程里，与守卫自己的 ✓/✗ 报告无关。
+// 父进程只读它 stdout 上那一行 JSON。
 //
 // 打印的是**表本身**，不是「表里应该有什么」：守卫拿它跟 test/routes.expected.json 对账。
 //   node test/lib/routes-of.mjs      → {"mode":"lib","modes":[...],"exact":[...],"prefix":[...],"handle":"function"}

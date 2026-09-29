@@ -43,6 +43,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { files, entries, srcs, removedIds, sorted, addEntry, toText, markKind, listDirCached, isDir, isFile, sqliteMod, toolNameCounts } from './shared.mjs';
+// 诊断出口（core/log.mjs）：下面三行「回退 markdown」的提示以前是靠 core 那行全局 console 补丁
+// 才没漏进 MCP 的协议通道的 —— 补丁拆了，这里得自己走同一个出口（零 import 的叶子模块，不成环）。
+import { log } from '../core/log.mjs';
 
 // 库 + WAL 的签名：变了才整库重读，没变直接跳过。
 // ⚠️ 这不是「优化」而是必需：本机实测 mimocode.db 已达 187MB（part.data 就有 72MB、29302 行），
@@ -119,7 +122,7 @@ function scanMimocodeDb(agent, dbPath) {
     return true;
   }
   const S = sqliteMod();
-  if (!S) { console.log('[mimocode] node:sqlite 不可用，回退 markdown'); return false; }
+  if (!S) { log('[mimocode] node:sqlite 不可用，回退 markdown'); return false; }
   let db;
   try { db = new S.DatabaseSync(dbPath, { readOnly: true }); }
   catch (e) { console.error('[mimocode] 打开库失败：' + e.message + '，回退 markdown'); return false; }
@@ -127,7 +130,7 @@ function scanMimocodeDb(agent, dbPath) {
     // 库结构防御：缺核心表就当作非 mimocode 库，回退 markdown
     const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
     if (!have.has('session') || !have.has('message') || !have.has('part')) {
-      console.log('[mimocode] 库缺少 session/message/part，回退 markdown'); return false;
+      log('[mimocode] 库缺少 session/message/part，回退 markdown'); return false;
     }
     // project: id -> worktree（给条目 project 用）
     const projMap = new Map();
@@ -437,7 +440,7 @@ function parseNotes(text, st) {
 export function scanMimocode(agent, root) {
   const db = findDb(root);
   if (db && scanMimocodeDb(agent, db)) return;     // 真源优先
-  console.log('[mimocode] 走 markdown 兜底（库不存在或读不动）');
+  log('[mimocode] 走 markdown 兜底（库不存在或读不动）');
   scanMimocodeMarkdown(agent, root);
 }
 

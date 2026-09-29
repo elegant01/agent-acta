@@ -13,6 +13,9 @@
 //       要打出**真实存在且就是本文件**的路径 —— 后一条是 SELF_PATH 的专用断言）。
 //   [2] **零副作用**：纯查询命令跑完，数据目录不能新出现 / 不能被改动（源码 :3468 那句
 //       「纯查询，不能有任何副作用」是写死的承诺；一次搬家最容易破坏的恰恰是它）。
+//       2026-09-29 追加一类**不在磁盘上**的副作用：import 本包不许动全局 console
+//       （原来那行 `console.log = (...a) => console.error(...a)` 会让宿主也少掉全部 info 行），
+//       并且 lib 模式下诊断仍得乖乖走 stderr —— 拆补丁不等于把去处也拆了。
 //   [3] **参数校验**：未知旗标 → 2；--list 不配 --archive → 2。
 //   [4] **--doctor 只读**：跑完配置 / 索引一个字节都不该变。
 //   [5] **路由表一致性**（Step 2 新增）：core/service.mjs **导出的路由表** ≡ routes.expected.json，
@@ -203,7 +206,7 @@ try {
   // ================= [2] 零副作用不变量 =================
   // 源码 :3468 那句「纯查询，不能有任何副作用」是承诺。--archive 不在这一组里：它本来就要搬数据 +
   // 建目录（runArchiveCli 头三行），不是纯查询。
-  head('[2] 零副作用：纯查询命令不建数据目录、不改已有文件');
+  head('[2] 零副作用：纯查询命令不建数据目录、不改已有文件；import 不动全局 console');
   ok('上面那一批纯查询跑完，隔离 profile 里**没有**出现数据目录',
     !fs.existsSync(dataDirOf(pQuery)), dataDirOf(pQuery));
 
@@ -221,6 +224,31 @@ try {
   ok('索引片逐字节未变', sha(idxNoop) === idxSha);
   ok('没写 pid 文件', !fs.readdirSync(dNoop).some(n => /^server-\d+\.pid$/.test(n)),
     fs.readdirSync(dNoop).join(' ') || '(空)');
+
+  // 零副作用还有一类**不在磁盘上**：改全局。core/service.mjs 原来在 lib 模式下有一行
+  // `console.log = (...a) => console.error(...a)` —— 改的是**整个进程**的 console 对象。MCP 里没事
+  // （独立进程、stdout 是协议通道），但 DSH 插件被加载之后，宿主自己的 console.log 也跟着改道到
+  // stderr，宿主的日志采集器因此少掉全部 info 行。那是越界的副作用（我们的代码一个字节没改，
+  // 宿主先少了一半日志），2026-09-29 拆掉。这里立一条门防它再回来：
+  // 判据是 import **前后是不是同一个函数对象**，而不是「还能不能打印」——
+  // 被改道之后的照样能打印，只是去了另一条流，只看输出看不出来。
+  const sideRun = spawnSync(process.execPath, [path.join(TDIR, 'lib', 'import-side-effects.mjs')],
+    { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  let side = null;
+  try { side = JSON.parse(String(sideRun.stdout || '').trim().split('\n').pop()); } catch {}
+  ok('取得到 import 副作用探针的结果（test/lib/import-side-effects.mjs）', !!side,
+    side ? '' : (out(sideRun).slice(-300) || '（子进程没有输出）'));
+  if (side) {
+    ok('import 本包之后 console.log 仍是原生那个（同一函数对象 + native code + 描述符没被换）',
+      side.sameFn && side.consoleLogNative && side.descValueSame, JSON.stringify(side));
+    // 拆掉补丁**不等于**诊断没了去处：log() 这个出口得真的把 lib 模式的行送到 stderr。
+    // 这条不能只靠 mcp-test 那条「stdout 只有协议行」——它是**空的**：mcp-test 的 fixture 是新数据
+    // 目录、没有 index/ 分片，而 core 在 lib 模式下会打的那几行（[index] loaded / [discover]…）
+    // 都有前置条件，那一跑里一行都没出（把 log() 改成无条件 console.log 试过，mcp-test 照样全绿）。
+    // 所以探针主动喊一声 log()，直接量它落在哪条流上。
+    ok('lib 模式下 log() 走 stderr、不碰 stdout（协议通道那条，探针主动喊了一声）',
+      side.probe && side.probe.stderr === 1 && side.probe.stdout === 0, JSON.stringify(side.probe));
+  }
 
   // ================= [3] 参数校验 =================
   head('[3] 参数校验：认不出来的参数不能静默变成「起一个前台服务」');

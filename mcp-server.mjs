@@ -9,7 +9,8 @@
 //   1) **只读**。数据全部来自 `agent-acta-server.mjs` 导出的 LIBRO（只读库模式：不落索引、不写配置、
 //      不搬数据、不起 HTTP、不抢端口、不挂定时器），工具面里也没有任何写入口。
 //   2) **不新增网络出口**。传输只有 stdio —— 客户端 fork 本进程、我们只往 stdout 写协议消息。
-//      stdout 是协议通道，所以一行诊断都不许往那儿打（服务端那侧的 console.log 已在 LIB 模式下改道 stderr）。
+//      stdout 是协议通道，所以一行诊断都不许往那儿打（服务端那侧的诊断在只读库模式下走它自己的
+//      log() 出口 → stderr，见 core/log.mjs —— 2026-09-29 之前是靠改全局 console 实现的，现在不是了）。
 //   3) **不美化口径**。返回的字段与页面/HTTP 接口逐字同源（同一个 filterEntries / dailyAgg / analyzeAgg），
 //      截断与上限都要在返回里说清楚（truncated / dropped），宁少不假。
 //

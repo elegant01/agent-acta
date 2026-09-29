@@ -32,6 +32,9 @@ import { spawn, execSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
+// ---------------- 诊断出口（见 core/log.mjs 开头：为什么不是改全局 console） ----------------
+import { log, routeLogsToStderr } from './log.mjs';
+
 // ---------------- 归档（历史条目冻结，见 archive.mjs 开头的三条硬设计） ----------------
 import { initArchive, archiveRun, archiveIndex, archiveEntries, archiveEntry, pruneArchive, archiveRoot, fmtBytes } from '../archive.mjs';
 
@@ -111,16 +114,18 @@ const sameModule = (a, b) => process.platform === 'win32' ? a.toLowerCase() === 
 // 于是正常跑 CLI 时 argv[1] ≠ 它 ⇒ 判成 'lib' ⇒ 服务静默变成只读、一个字都不落盘。
 const CLI_ENTRY = path.resolve(path.join(ROOT, 'agent-acta-server.mjs'));
 let MODE = sameModule(path.resolve(process.argv[1] || ''), CLI_ENTRY) ? 'cli' : 'lib';
-if (MODE === 'lib') {
-  // 只读库模式下日志一律改道 stderr：importer 的 stdout 是**协议通道**（MCP over stdio），
-  // 混进一行「[index] loaded 1234 states」就是一条解析不了的坏消息。扫描/解析里的 console.log 不少，
-  // 与其要求每处都记得判断模式，不如在这里一次性收口（console.error 本来就是 stderr）。
-  //
-  // 改道**不回滚**：hosted 模式下 import 的那一刻 MODE 还是 'lib'（argv[1] 是宿主入口），所以宿主里
-  // 也走 stderr。这是有意的 —— 宿主进程的 stdout 归宿主，插件往里写诊断行同样是污染；日志在 stderr 里
-  // 一行不少。cli 模式（argv[1] 就是入口）照旧走 stdout，终端体验与搬家前一致。
-  console.log = (...a) => console.error(...a);
-}
+// 诊断行的去向在这里定一次，之后全库一律走 log()（core/log.mjs）：
+//   cli  → stdout —— 终端体验与搬家前一致（--status / --doctor 的球与文字走原来的流）
+//   其余 → stderr —— lib 的 stdout 是 importer 的**协议通道**（MCP over stdio），混进一行
+//          「[index] loaded 1234 states」就是一条解析不了的坏消息；hosted 的 stdout 归宿主，
+//          插件往里写诊断行同样是污染。两种情况的日志在 stderr 里一行不少。
+// 在 import 时判一次就够：MODE 之后只可能从 'lib' 变成 'hosted'，而这两者对去向的要求相同。
+//
+// 2026-09-29：这里原先是 `console.log = (...a) => console.error(...a)` —— 改的是**整个进程**的
+// console。MCP 里没事（独立进程），但 DSH 插件加载后**宿主自己的** console.log 也被我们改道到
+// stderr，宿主的日志采集器因此少掉全部 info 行。越界的副作用，换成模块内的 log()；原始那个函数
+// 留给宿主，一个字节都不碰。
+routeLogsToStderr(MODE !== 'cli');
 
 const HOME = os.homedir();
 const QODER_RUNS_DIR = path.join(HOME, '.qoder-cn', 'logs', 'runs'); // qodercli.log 所在，模型名映射来源
@@ -525,7 +530,7 @@ function migratePresets() {
     agentConfs.set(name, { ...c, kind: next.kind, sessions: next.sessions, traces: next.traces || null });
     moved.push(name);
   }
-  if (moved.length) console.log('[config] migrated v2 -> v3 presets:', moved.join(', '));
+  if (moved.length) log('[config] migrated v2 -> v3 presets:', moved.join(', '));
   return moved.length;
 }
 
@@ -549,7 +554,7 @@ function migrateKimiRename() {
     agentConfs.set('kimi', { ...cur, kind: 'kimi', sessions: path.join(HOME, '.kimi-code', 'sessions') });
     moved = true;
   }
-  if (moved) console.log('[config] migrated kimi-code -> kimi (kind=' + agentConfs.get('kimi')?.kind + ')');
+  if (moved) log('[config] migrated kimi-code -> kimi (kind=' + agentConfs.get('kimi')?.kind + ')');
   return moved;
 }
 
@@ -561,7 +566,7 @@ function migrateKimiRename() {
 function migrateCodebuddyMerge() {
   if (!agentConfs.has('codebuddy-ext')) return false;
   agentConfs.delete('codebuddy-ext');
-  console.log('[config] codebuddy-ext 已并入 codebuddy（genie 扩展成为它的第二个根）');
+  log('[config] codebuddy-ext 已并入 codebuddy（genie 扩展成为它的第二个根）');
   return true;
 }
 
@@ -574,7 +579,7 @@ function migrateCopilotKind() {
     const same = cur.kind === conf.kind && samePath(cur.sessions, conf.sessions) && samePath(cur.traces, conf.traces);
     if (same) return false;
     agentConfs.set('copilot', { ...cur, kind: conf.kind, sessions: conf.sessions, traces: conf.traces || null });
-    console.log('[config] migrated copilot kind/path:', cur.kind + ' -> ' + conf.kind, '(' + conf.sessions + ')');
+    log('[config] migrated copilot kind/path:', cur.kind + ' -> ' + conf.kind, '(' + conf.sessions + ')');
     return true;
   }
   return false;
@@ -602,7 +607,7 @@ function migrateDshKind() {
     const s = String(conf.sessions);
     if (!hasDshSessions(s) && !hasDshSessions(path.join(s, 'sessions'))) continue;
     agentConfs.set(name, { ...conf, kind: 'dsh' });
-    console.log('[config] migrated dsh kind:', name, conf.kind, '-> dsh');
+    log('[config] migrated dsh kind:', name, conf.kind, '-> dsh');
     moved = true;
   }
   return moved;
@@ -622,7 +627,7 @@ function migrateTraeKind() {
     const db = traeDbFile(String(conf.sessions)) || traeDbFile(path.dirname(String(conf.sessions)));
     if (!db) continue;
     agentConfs.set(name, { ...conf, kind: 'traedb', sessions: db });
-    console.log('[config] migrated trae kind:', name, conf.kind, '-> traedb', '(' + db + ')');
+    log('[config] migrated trae kind:', name, conf.kind, '-> traedb', '(' + db + ')');
     moved = true;
   }
   return moved;
@@ -639,7 +644,7 @@ function loadConfig() {
       const old = path.join(DATA_DIR, LEGACY_CONFIG_NAME);
       j = JSON.parse(fs.readFileSync(old, 'utf8'));
       // 改名是**写**：只读库模式只读不改名（不改名的后果只是下次还走这条回退，几毫秒）
-      if (MODE !== 'lib') try { fs.renameSync(old, CONFIG_FILE); console.log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
+      if (MODE !== 'lib') try { fs.renameSync(old, CONFIG_FILE); log('[config] 配置文件名 ' + LEGACY_CONFIG_NAME + ' 已改为 config.json'); } catch {}
     } catch {}
   }
   // 保险丝（见 saveConfig 开头）：读到配置就一切照常；一条都没读到、而老配置还在旧位置 → 禁止落盘。
@@ -666,7 +671,7 @@ function loadConfig() {
   } else if (j && j.v === 1) {
     // v1 无损迁移：custom -> agents，source:manual
     for (const [n, c] of Object.entries(j.custom || {})) agentConfs.set(n, { ...c, builtin: false, enabled: true, source: 'manual' });
-    console.log('[config] migrated v1 -> v2');
+    log('[config] migrated v1 -> v2');
     saveConfig();
   }
   // R15：无论哪个版本，都把历史 kimi-code 改名为 kimi（改了就落盘）
@@ -1139,7 +1144,7 @@ function discoverAgents() {
         agentConfs.delete(name);
         saveConfig();
         agentNotices.push({ removed: name });
-        console.log('[discover] removed (' + (owner ? 'dir owned by ' + owner : 'dir gone') + '):', name);
+        log('[discover] removed (' + (owner ? 'dir owned by ' + owner : 'dir gone') + '):', name);
         continue;
       }
       // source:auto 的 kind 可能因解析器升级而过时（如 codex 早期被当成 atomcode），重新嗅探自愈
@@ -1158,14 +1163,14 @@ function discoverAgents() {
             cur.kind = own.kind; cur.sessions = own.sessions; cur.traces = own.traces;
             purgeAgent(name);
             saveConfig();
-            console.log('[discover] reclaimed:', name, old, '->', own.kind, own.sessions, '(曾被 ' + poachedBy + ' 占用)');
+            log('[discover] reclaimed:', name, old, '->', own.kind, own.sessions, '(曾被 ' + poachedBy + ' 占用)');
           } else {
             // 自己的候选路径一个都认不出来，那这份 sessions 确实该归对方 —— 原样让位
             purgeAgent(name);
             agentConfs.delete(name);
             saveConfig();
             agentNotices.push({ removed: name });
-            console.log('[discover] removed (dir owned by ' + poachedBy + '):', name);
+            log('[discover] removed (dir owned by ' + poachedBy + '):', name);
           }
           continue;
         }
@@ -1183,7 +1188,7 @@ function discoverAgents() {
           cur.kind = re.kind; cur.sessions = re.sessions; cur.traces = re.traces;
           purgeAgent(name);
           saveConfig();
-          console.log('[discover] kind updated:', name, old + ' -> ' + re.kind);
+          log('[discover] kind updated:', name, old + ' -> ' + re.kind);
         } else {
           // 上面那条从**当前 sessions** 出发，sessions 本身被改坏时它只会再认一次对方。
           // 兜底：回到本 agent 自己的候选路径重新推导（跳过被别的 agent 占着的），
@@ -1194,7 +1199,7 @@ function discoverAgents() {
             cur.kind = own.kind; cur.sessions = own.sessions; cur.traces = own.traces;
             purgeAgent(name);
             saveConfig();
-            console.log('[discover] kind updated:', name, old, '->', own.kind, own.sessions);
+            log('[discover] kind updated:', name, old, '->', own.kind, own.sessions);
           }
         }
       }
@@ -1204,11 +1209,11 @@ function discoverAgents() {
       const conf = sniffBase(base);
       if (!conf) continue;
       const owner = dirTaken(conf, name);
-      if (owner) { console.log('[discover] skip', name, '(dir already served by', owner + ')'); break; }
+      if (owner) { log('[discover] skip', name, '(dir already served by', owner + ')'); break; }
       agentConfs.set(name, { ...conf, builtin: false, enabled: true, source: 'auto' });
       saveConfig();
       agentNotices.push({ added: name });
-      console.log('[discover] found:', name, '->', conf.kind, conf.sessions || conf.traces);
+      log('[discover] found:', name, '->', conf.kind, conf.sessions || conf.traces);
       break;
     }
   }
@@ -1229,7 +1234,7 @@ function discoverAgents() {
       });
       saveConfig();
       agentNotices.push({ added: 'kimi' });
-      console.log('[discover] found (desktop): kimi ->', roots.join('  |  '));
+      log('[discover] found (desktop): kimi ->', roots.join('  |  '));
     }
   } else {
     const extra = kimiRoots().filter(r => r !== kimi.sessions);
@@ -1238,7 +1243,7 @@ function discoverAgents() {
       purgeAgent('kimi');
       kimi.sessionsExtra = extra;
       saveConfig();
-      console.log('[discover] kimi roots:', [kimi.sessions, ...extra].join('  |  '));
+      log('[discover] kimi roots:', [kimi.sessions, ...extra].join('  |  '));
     }
   }
   // codebuddy 的**第二份落盘**：genie 扩展（VSCode 插件 / JetBrains 插件 / CodeBuddy CN 应用内部共用同一个）
@@ -1256,7 +1261,7 @@ function discoverAgents() {
     purgeAgent('codebuddy');
     cb.sessionsExtra = bxRoots;
     saveConfig();
-    console.log('[discover] codebuddy 扩展根:', bxRoots.join('  |  ') || '（这台机器上没有）');
+    log('[discover] codebuddy 扩展根:', bxRoots.join('  |  ') || '（这台机器上没有）');
   }
 }
 
@@ -1407,7 +1412,7 @@ function loadIndex() {
     // 改名是写盘：只读库模式照样**读**这份旧索引（不读就少一半数据），但不替常驻服务改名
     if (MODE !== 'lib') {
       fs.renameSync(path.join(DATA_DIR, 'agent-log-index.json'), path.join(DATA_DIR, 'agent-log-index.json.bak'));
-      console.log('[index] migrated legacy single-file index');
+      log('[index] migrated legacy single-file index');
     }
   } catch {}
   if (MODE === 'lib' && kindDirty.size) kindDirty.clear();   // 只读进程不去补这次迁移，别把脏标记留着让人以为有东西要写
@@ -1421,7 +1426,7 @@ function loadIndex() {
       } catch {}
     }
   } catch {}
-  if (n) console.log('[index] loaded', n, 'states');
+  if (n) log('[index] loaded', n, 'states');
 }
 let saveTimer = null;
 function scheduleSave() { if (!saveTimer) saveTimer = after(5000, () => { saveTimer = null; saveIndex(); }); }
@@ -1786,7 +1791,7 @@ function evictIfNeeded() {
     entries.delete(e.id); srcs.delete(e.id); removedIds.push(e.id); perAgent[e.agent]--;
   }
   sorted.cache = null;
-  console.log('[lru] evicted to', entries.size);
+  log('[lru] evicted to', entries.size);
 }
 
 
@@ -2239,13 +2244,13 @@ async function autoSearchTick(force, maxFiles) {
     // 载入（幂等、只做一次）在 searchRun 内部自己管，这里不用管。
     // maxFiles 缺省用稳态那一档；首轮显式传 0 = 不限量，见 scheduleAutoSearch。
     const cap = maxFiles == null ? SEARCH_AUTO_FILES : maxFiles;
-    let stat = await searchRun({ force: !!force, maxFiles: force ? 0 : cap, log: m => console.log('[search] ' + m) });
+    let stat = await searchRun({ force: !!force, maxFiles: force ? 0 : cap, log: m => log('[search] ' + m) });
     // 补跑到稳定。首扫是**分片让出**的，而建索引取的是「此刻内存里的条目」快照 —— 两者叠在一起时，
     // 一轮建完往往还有一批源是这之后才扫出来的（实测首轮 389 个源，最终是 436 个），
     // 漏掉的那部分要等下一轮（10 分钟）才补得上，而首轮恰恰是用户最可能搜的时候。
     // 稳态下第二轮的 indexed 必然是 0（没有源的签名变过），这个 for 一轮就退出，不额外花时间。
     for (let i = 0; i < 4; i++) {
-      const more = await searchRun({ force: false, maxFiles: 0, log: m => console.log('[search] ' + m) });
+      const more = await searchRun({ force: false, maxFiles: 0, log: m => log('[search] ' + m) });
       stat = {
         ...more, files: Math.max(stat.files, more.files),
         indexed: stat.indexed + more.indexed, skipped: stat.skipped + more.skipped,
@@ -2253,12 +2258,12 @@ async function autoSearchTick(force, maxFiles) {
         chars: stat.chars + more.chars, cut: stat.cut + more.cut, noState: stat.noState + more.noState,
         savedOk: more.savedOk !== false, bytes: (stat.bytes || 0) + (more.bytes || 0),
       };
-      console.log('[search] 补跑第 ' + (i + 1) + ' 轮：' + more.files + ' 个源 / 重建 ' + more.indexed +
+      log('[search] 补跑第 ' + (i + 1) + ' 轮：' + more.files + ' 个源 / 重建 ' + more.indexed +
         ' / 跳过 ' + more.skipped + ' / noState ' + more.noState + ' / 抽正文 ' + more.entries);
       if (!more.indexed) break;   // 一轮下来一个源都不用建 = 追平了
     }
     if (stat.indexed || stat.skipped || stat.unreadable || stat.pruned) {
-      console.log('[search] 全文索引：' + stat.files + ' 个源 / 重建 ' + stat.indexed + ' / 跳过 ' + stat.skipped +
+      log('[search] 全文索引：' + stat.files + ' 个源 / 重建 ' + stat.indexed + ' / 跳过 ' + stat.skipped +
         ' / noState ' + stat.noState + ' / 抽正文 ' + stat.entries + ' 条' +
         (stat.unreadable ? ' / 读不出正文 ' + stat.unreadable : '') +
         // 剪枝：源不在本机的旧记录（换平台 / 换机器 / 日志被产品删了）。这条只会在换环境后的
@@ -2305,12 +2310,12 @@ async function autoArchiveTick(force) {
   archiveRunning = true;
   archiveAutoDay = today;   // 先记账再跑：跑失败了也不该每 3h 重试一次（手动 --archive 随时能补）
   try {
-    const stat = await archiveRun({ maxPerRun: ARCHIVE_AUTO_LIMIT, skip: archiveCfg.skip, log: m => console.log('[archive] ' + m) });
+    const stat = await archiveRun({ maxPerRun: ARCHIVE_AUTO_LIMIT, skip: archiveCfg.skip, log: m => log('[archive] ' + m) });
     if (stat.failed) console.error('[archive] 有 ' + stat.failed + ' 个日期文件写失败（详见上方日志）');
     if (stat.archived || stat.updated) {
-      console.log('[archive] 自动归档：新冻 ' + stat.archived + ' 条 / 更新 ' + stat.updated +
+      log('[archive] 自动归档：新冻 ' + stat.archived + ' 条 / 更新 ' + stat.updated +
         ' 条' + (stat.capped ? '（本轮有截断，下次接着跑）' : '') + '，写入 ' + fmtBytes(stat.bytes));
-    }    if (archiveCfg.maxDays || archiveCfg.maxMB) pruneArchive({ maxDays: archiveCfg.maxDays, maxMB: archiveCfg.maxMB, log: m => console.log('[archive] ' + m) });
+    }    if (archiveCfg.maxDays || archiveCfg.maxMB) pruneArchive({ maxDays: archiveCfg.maxDays, maxMB: archiveCfg.maxMB, log: m => log('[archive] ' + m) });
     return stat;
   } catch (e) { console.error('[archive]', e.message); return null; }
   finally { archiveRunning = false; }
@@ -3173,7 +3178,7 @@ function endTraeCapture(phase, error, message) {
     traeCaptureOut = '';
   }
   traeCaptureChild = null;
-  console.log('[trae-capture]', phase, error || '', message || '');
+  log('[trae-capture]', phase, error || '', message || '');
 }
 
 // 抓到密钥：写给**所有** traedb 条目（机器级共享一把钥匙），落盘 + 通知 + 重扫。
@@ -3379,7 +3384,7 @@ let shuttingDown = false;
 export function stop(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log('[agent-acta] shutting down: ' + reason);
+  log('[agent-acta] shutting down: ' + reason);
   // 抓取中的脚本不等它了：留着它只会继续扫内存、把（含明文密钥的）结果文件写到一个没人读的路径上
   if (traeCaptureChild) { try { traeCaptureChild.kill(); } catch {} traeCaptureChild = null; }
   if (traeCaptureTimer) { clearInterval(traeCaptureTimer); traeCaptureTimer = null; }
@@ -4213,7 +4218,7 @@ export async function start(opts = {}) {
   }
 
   server.listen(PORT, '127.0.0.1', () => {
-    console.log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
+    log('[agent-acta] listening on http://127.0.0.1:' + PORT + ' (data: ' + DATA_DIR + ')');
     checkPageAssets();
     // pid 文件与空闲自停只属于「自己攥着端口」的那个载体。hosted 不 listen ⇒ 这个回调压根不跑
     // ⇒ 写 pid / 挂 checkIdle 两个副作用一起不发生。这里再判一次 listen 是兜底：万一有人给

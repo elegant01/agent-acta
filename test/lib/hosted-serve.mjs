@@ -5,12 +5,11 @@
 // `start({ mode:'hosted', listen:false, … })`，HTTP 口由本脚本自己起、请求交给 core 导出的 handle：
 // 这正是宿主 webServer 的用法（插件不拿 server 对象，只拿 handler）。
 //
-// 为什么又是**子进程**：core/service.mjs 被 import 时会把 console.log 改道 stderr
-// （MCP 协议通道那条），父进程（守卫）自己 import 它，守卫的 ✓/✗ 会跟着跑 stderr 去 ——
-// 与 test/lib/routes-of.mjs 同一套理由。
+// 为什么又是**子进程**：与 test/lib/routes-of.mjs 同一套 —— 把 import 与 start() 一起关在子进程里。
+// 宿主模式是**模块级单例**，父进程（守卫）验完还得把它放干净，不如根本不沾。
 //
 //   node test/lib/hosted-serve.mjs <port>
-// 就绪判据交给父进程探 HTTP（不要靠解析 stdout：本进程的 console.log 已被改道）。
+// 就绪判据交给父进程探 HTTP（本进程下面也打一行，但别拿它当判据 —— 起没起来以 HTTP 为准）。
 import http from 'node:http';
 import { start, handle, stop } from '../../core/service.mjs';
 
