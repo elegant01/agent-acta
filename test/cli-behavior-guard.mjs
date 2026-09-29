@@ -19,14 +19,15 @@
 // 为什么不是逐字节输出比对：那会把守卫变成第二个指纹陷阱 —— 任何文案微调都假红，红三次之后
 // 大家就开始无视它（pack-smoke.mjs 里反复出现的「检查被削弱」就是这个形状）。
 //
-// 路由怎么打，**全部按 routes.expected.json 的 probe 字段分四类**，不要自己数第二份清单：
+// 路由怎么打，**全部按 routes.expected.json 的 probe 字段分三类**，不要自己数第二份清单：
 //   GET:200   —— GET 即达，逐条断言 200（少数几条在空 profile 上有正当的非 200 答案，见 EXPECT）
 //   GET:405   —— 只有 GET 才安全：405 本身就是「路由在表里」的证据。真 POST 会把服务停掉
 //                （/api/shutdown）或起一个 Electron 壳（/api/client）。
 //   isolated  —— 只有 POST 才命中，且真 POST 会改状态 ⇒ 必须在隔离 profile 里打。
 //                注意它们 GET 会落到 404（写法是 pathname && method 同判），别当成「路由丢了」。
-//   其余      —— /api/trae/capture-key 守卫**不打它**（会提权抓密钥），只断言它还在源码里；
-//                等 Step 2 把路由抽成可导出的表之后，这一条换成「表 ≡ routes.expected.json」。
+// 2026-09-29 更正：/api/trae/capture-key 原先被豁免，理由写的是「真 GET 就触发抓密钥」—— 那是清单
+// 作者记错了，handler 里 GET 只回 traeCaptureState()。现在它归回 GET:200 组**照常打**；危险的是它的
+// POST（startTraeCapture → UAC 提权抓密钥），守卫**不碰 POST**。所以本文件豁免数为 0。
 //
 //   node test/cli-behavior-guard.mjs        （已登记进 test/selftest.mjs 的 cli 组，默认跑）
 import fs from 'node:fs';
@@ -276,8 +277,8 @@ try {
   };
   // 只有 GET 才安全的两条（POST 会停服务 / 起一个 Electron 壳）——它们**必须**用 GET 打，405 就是证据
   const byProbe = (k) => manifest.routes.filter(r => r.probe === k);
-  const EXEMPT = ['/api/trae/capture-key'];   // 不许打，见文件头
   const probed = new Set();
+  // 该组共 28 条 = 26 条 /api/* + / + /widget。豁免已清零（capture-key 归回来照常 GET 打，见文件头）。
 
   console.log('   · GET 即达：逐条断言 200');
   // 空 profile 上有正当非 200 答案的几条：答案来自路由自己的分支（不是兜底），所以登记在案而不是放行。
@@ -288,7 +289,6 @@ try {
     '/api/search': [400],           // 没给 q：'关键词为空'
   };
   for (const r of byProbe('GET:200')) {
-    if (EXEMPT.includes(r.path)) continue;
     const got = await probe(r.path);
     probed.add(r.path);
     const want = EXPECT_OTHER[r.path];
@@ -319,22 +319,15 @@ try {
       'status=' + got.status + ' ' + got.body.slice(0, 70));
   }
 
-  // 5.3 豁免的那条：守卫不许打它（GET 会去抓密钥、可能弹 UAC），改为断言它**还在源码里**。
-  // 这是 Step 0 的权宜写法 —— 批 2 把路由抽成可导出的表之后，换成「表 ≡ routes.expected.json」。
-  console.log('   · 豁免：不打，只断言它还在');
-  for (const p of EXEMPT) {
-    ok(p + ' 仍在源码里有路由判定（Step 2 抽表后改为「表 ≡ manifest」）',
-      src.includes("u.pathname === '" + p + "'"), '源码里有 u.pathname === ' + p);
-  }
-
-  // 5.4 覆盖完整性：manifest 里每条都必须落在「已打」或「已豁免」里。加一条路由却忘了加断言，
-  // 就是「检查被削弱」的典型形状（不报错，只是不再拦任何东西），所以这里要红而不是静默放过。
+  // 5.3 覆盖完整性：manifest 里每条都必须**真被打过**（豁免数恒为 0）。
+  // 加一条路由却忘了加断言，就是「检查被削弱」的典型形状（不报错，只是不再拦任何东西），
+  // 所以这里要红而不是静默放过。
   const allPaths = manifest.routes.map(r => r.path);
-  const uncovered = allPaths.filter(p => !probed.has(p) && !EXEMPT.includes(p));
-  ok('manifest 的 ' + allPaths.length + ' 条路由全部被覆盖到（打了 ' + probed.size + ' 条 / 豁免 ' + EXEMPT.length + ' 条）',
+  const uncovered = allPaths.filter(p => !probed.has(p));
+  ok('manifest 的 ' + allPaths.length + ' 条路由全部真被打过（打了 ' + probed.size + ' 条 / 豁免 0 条）',
     uncovered.length === 0, uncovered.length ? '没覆盖: ' + uncovered.join(' ') : '');
-  ok('覆盖数 + 豁免数 = manifest 条数（加路由就得来加断言）',
-    probed.size + EXEMPT.length === allPaths.length, probed.size + ' + ' + EXEMPT.length + ' vs ' + allPaths.length);
+  ok('打过数 = manifest 条数（加路由就得来加断言）',
+    probed.size === allPaths.length, probed.size + ' vs ' + allPaths.length);
   const dupes = allPaths.filter((p, i) => allPaths.indexOf(p) !== i);
   ok('manifest 里没有重复路径（重复会让覆盖数虚高）', dupes.length === 0, dupes.join(' '));
 } finally {
