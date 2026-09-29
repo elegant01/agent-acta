@@ -8,55 +8,367 @@
     "hosted": "插件壳要不要注册这条。'yes' = 注册；'gated' = 注册但必须加载体安全闸；'no' = v1 不挂（理由见 reason）",
     "reason": "仅 hosted != yes 时给"
   },
-
   "prefix": [
-    { "path": "/page/", "serves": "页面静态文件（PAGE_DIR 下 16 个组件 + shared.js），resolve 后必须仍在目录内，否则 404（防 .. 逃逸）", "hosted": "yes" },
-    { "path": "/vendor/", "serves": "第三方静态资源（VENDOR_DIR，52 个文件），同样有目录逃逸校验", "hosted": "yes" }
+    {
+      "path": "/page/",
+      "serves": "页面静态文件（PAGE_DIR 下 16 个组件 + shared.js），resolve 后必须仍在目录内，否则 404（防 .. 逃逸）",
+      "hosted": "yes"
+    },
+    {
+      "path": "/vendor/",
+      "serves": "第三方静态资源（VENDOR_DIR，52 个文件），同样有目录逃逸校验",
+      "hosted": "yes"
+    }
   ],
-
   "routes": [
-    { "path": "/", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/widget", "method": "GET", "probe": "GET:200", "hosted": "no", "reason": "悬浮卡片页面；卡片载体与插件无关（AGENTS.md/I11 约束：widget/* 不唤起）" },
-    { "path": "/api/ping", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/version", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/events", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "SSE；宿主 webServer 不拦流（官方 dsh-client-hmr 即同构用法）" },
-    { "path": "/api/snapshot", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/daily", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/models", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/work", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/analyze", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/session", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/sessions", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/entry", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/repro", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "单轮复现包 zip 导出" },
-    { "path": "/api/search", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "依赖 ~/.agent-acta/search 分片（hosted 模式要自己建索引，见 claude-step §5 副作用收口）" },
-    { "path": "/api/search/status", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/selftest", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "只读 ~/.agent-acta/selftest.json，不在宿主里跑测试" },
-    { "path": "/api/agents", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/diagnose", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "返回 home/platform/port/dataDir，hosted 下这几个值的语义都要重新解释（端口归宿主）" },
-    { "path": "/api/usage", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "磁盘占用页" },
-    { "path": "/api/alert", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/ctxwindows", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/cursor-hook", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/archive/index", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/archive/entries", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/archive/entry", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
-    { "path": "/api/settings", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "GET 读；同一路径的写在别处（见 handler 内 badOrigin 分支）" },
-
-    { "path": "/api/archive/skip", "method": "POST", "probe": "isolated", "hosted": "yes", "reason": "真 POST 会写 config.archive.skip ⇒ 守卫只能在隔离 profile 打。注意 GET 不命中这条（写法是 pathname && method 同判），会落到 404" },
-    { "path": "/api/agents/toggle", "method": "POST", "probe": "isolated", "hosted": "yes", "reason": "真 POST 会启停某个 agent（写 config）；同上 GET 会 404" },
-    { "path": "/api/trae/clear-key", "method": "POST", "probe": "isolated", "hosted": "gated", "reason": "删配置里的 Trae 密钥 —— 宿主内同源面板一次误触就丢密钥，v1 建议带确认参数或直接不挂" },
-
-    { "path": "/api/shutdown", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "原义 = 退出进程（内部 process.exit + 删 pid 文件）。挂进宿主等于给用户一个「点一下关掉 DSH」的按钮（DSH-PLUGIN-PLAN §4.5）。要保留必须先按 claude-step §5.1 把 shutdown() 拆成 stop(reason) + 退出策略注入" },
-    { "path": "/api/client", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "spawn Electron 悬浮卡片壳，依赖「本进程独占端口」语义；宿主内要么诡异要么直接坏。I11 约束里 widget 方向本就不归插件管" },
-    { "path": "/api/trae/capture-key", "method": "GET/POST", "probe": "GET:200", "hosted": "no", "reason": "更正（2026-09-29，claude 侧发现、已对 :3720 复核）：GET 只回 traeCaptureState()，**是安全可打的常规断言**；真正危险的是 POST —— 它调 startTraeCapture()，走 UAC 提权 + PowerShell 抓密钥（仅 win32 有意义，见 :3226 的平台闸）。原先这里写「真 GET 就触发」是我记错了，害得守卫白白豁免了一条。hosted 仍标 no：插件里不该给一个无确认的提权入口（POST 那半）。" }
+    {
+      "path": "/",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/widget",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "no",
+      "reason": "悬浮卡片页面；卡片载体与插件无关（AGENTS.md/I11 约束：widget/* 不唤起）"
+    },
+    {
+      "path": "/api/ping",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/version",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/events",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "SSE；宿主 webServer 不拦流（官方 dsh-client-hmr 即同构用法）"
+    },
+    {
+      "path": "/api/snapshot",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/daily",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/models",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/work",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/analyze",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/session",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/sessions",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/entry",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/repro",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "单轮复现包 zip 导出"
+    },
+    {
+      "path": "/api/search",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "依赖 ~/.agent-acta/search 分片（hosted 模式要自己建索引，见 claude-step §5 副作用收口）"
+    },
+    {
+      "path": "/api/search/status",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/selftest",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "只读 ~/.agent-acta/selftest.json，不在宿主里跑测试"
+    },
+    {
+      "path": "/api/agents",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/diagnose",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "返回 home/platform/port/dataDir，hosted 下这几个值的语义都要重新解释（端口归宿主）"
+    },
+    {
+      "path": "/api/usage",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "磁盘占用页"
+    },
+    {
+      "path": "/api/alert",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/ctxwindows",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/cursor-hook",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/archive/index",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/archive/entries",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/archive/entry",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": ""
+    },
+    {
+      "path": "/api/settings",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "GET 读；同一路径的写在别处（见 handler 内 badOrigin 分支）"
+    },
+    {
+      "path": "/api/archive/skip",
+      "method": "POST",
+      "probe": "isolated",
+      "hosted": "yes",
+      "reason": "真 POST 会写 config.archive.skip ⇒ 守卫只能在隔离 profile 打。注意 GET 不命中这条（写法是 pathname && method 同判），会落到 404"
+    },
+    {
+      "path": "/api/agents/toggle",
+      "method": "POST",
+      "probe": "isolated",
+      "hosted": "yes",
+      "reason": "真 POST 会启停某个 agent（写 config）；同上 GET 会 404"
+    },
+    {
+      "path": "/api/trae/clear-key",
+      "method": "POST",
+      "probe": "isolated",
+      "hosted": "gated",
+      "reason": "删配置里的 Trae 密钥 —— 宿主内同源面板一次误触就丢密钥，v1 建议带确认参数或直接不挂"
+    },
+    {
+      "path": "/api/shutdown",
+      "method": "POST",
+      "probe": "GET:405",
+      "hosted": "no",
+      "reason": "原义 = 退出进程（内部 process.exit + 删 pid 文件）。挂进宿主等于给用户一个「点一下关掉 DSH」的按钮（DSH-PLUGIN-PLAN §4.5）。要保留必须先按 claude-step §5.1 把 shutdown() 拆成 stop(reason) + 退出策略注入"
+    },
+    {
+      "path": "/api/client",
+      "method": "POST",
+      "probe": "GET:405",
+      "hosted": "no",
+      "reason": "spawn Electron 悬浮卡片壳，依赖「本进程独占端口」语义；宿主内要么诡异要么直接坏。I11 约束里 widget 方向本就不归插件管"
+    },
+    {
+      "path": "/api/trae/capture-key",
+      "method": "GET/POST",
+      "probe": "GET:200",
+      "hosted": "no",
+      "reason": "更正（2026-09-29，claude 侧发现、已对 :3720 复核）：GET 只回 traeCaptureState()，**是安全可打的常规断言**；真正危险的是 POST —— 它调 startTraeCapture()，走 UAC 提权 + PowerShell 抓密钥（仅 win32 有意义，见 :3226 的平台闸）。原先这里写「真 GET 就触发」是我记错了，害得守卫白白豁免了一条。hosted 仍标 no：插件里不该给一个无确认的提权入口（POST 那半）。"
+    }
   ],
-
   "_guard_notes": [
     "probe 为 GET:200 的 27 条：守卫可以直接逐条打，断言 statusCode != 404（顺带 != 405）。",
     "probe 为 GET:405 的 2 条：**必须用 GET 打**，POST 会把服务停掉 / 起一个 Electron 壳。405 本身就是「路由在表里」的证据。",
     "probe 为 isolated 的 3 条：只有 POST 才命中（GET 落 404，别把它当「路由丢了」误报），且真 POST 改状态 ⇒ 必须在隔离 profile 里打；否则守卫每跑一次就把用户的 config 改一次。",
     "/api/trae/capture-key 的 GET 分支只读状态（traeCaptureState()），**归回 GET:200 组照常打**；危险的是它的 POST（startTraeCapture → UAC 提权抓密钥），守卫不许打。⚠ 2026-09-29 更正：我原先写「真 GET 就触发」是记错了，害得守卫豁免了一条本可以验的断言（现已减到 0 条豁免）；claude 侧发现矛盾后按红线没打、并报告出来而不是自行改清单，这个处理方式是对的。",
     "DSH 宿主侧另有一条 /api 是 prefix 且带 Host/Origin 信任闸（宿主自己的 dsh-client-connection 占的），我们注册的 exact 会先于它命中、**绕过那道闸** ⇒ 插件壳必须自带 badOrigin() 那一环（DSH-PLUGIN-PLAN §8.0 第三行）。"
-  ]
+  ],
+  "assets": {
+    "_why": "prefix 路由在真宿主上不生效（DSH-PLUGIN-PLAN.md §8.6），所以 /page/* 与 /vendor/* 这 24 个文件只能走「一条 exact 资产路由 + ?p= 传文件名」。这份清单就是那条路由的白名单与对账表：加了文件却不来更新这里，守卫就该红。",
+    "_must_be_under_api": "这条资产路由必须挂在 /api/ 命名空间下：dsh-app://app 只把 /api/* 代理到宿主 webServer，非 /api 的 exact 虽然直接 curl http 口能通，但面板 iframe（同源 dsh-app://app）里加载不到 —— 探针第一次黑屏就是这个原因。相应地递 HTML 时要改掉 /page/、/vendor/ 的引用前缀。",
+    "_served_by": "/api/agent-acta/assets?p=<p>",
+    "_escape_rule": "服务端沿用 handler 里现有的写法：path.resolve(root, rel) 之后必须 startsWith(root + path.sep)，否则 404（防 .. 逃逸）。",
+    "count": {
+      "page": 18,
+      "vendor": 6,
+      "total": 24
+    },
+    "page": [
+      {
+        "p": "page/dialog-add-agent.js",
+        "size": 4506
+      },
+      {
+        "p": "page/dialog-alert.js",
+        "size": 9176
+      },
+      {
+        "p": "page/dialog-archive.js",
+        "size": 21557
+      },
+      {
+        "p": "page/dialog-compare.js",
+        "size": 14657
+      },
+      {
+        "p": "page/dialog-ctxw.js",
+        "size": 6099
+      },
+      {
+        "p": "page/dialog-diag.js",
+        "size": 4535
+      },
+      {
+        "p": "page/dialog-heatmap.js",
+        "size": 11556
+      },
+      {
+        "p": "page/dialog-selftest.js",
+        "size": 13222
+      },
+      {
+        "p": "page/dialog-sess-timeline.js",
+        "size": 6938
+      },
+      {
+        "p": "page/dialog-stats.js",
+        "size": 50105
+      },
+      {
+        "p": "page/dialog-usage.js",
+        "size": 10607
+      },
+      {
+        "p": "page/log-card.js",
+        "size": 22280
+      },
+      {
+        "p": "page/log-view.js",
+        "size": 21474
+      },
+      {
+        "p": "page/sess-view.js",
+        "size": 31407
+      },
+      {
+        "p": "page/shared.js",
+        "size": 24639
+      },
+      {
+        "p": "page/sidebar.js",
+        "size": 9828
+      },
+      {
+        "p": "page/style.css",
+        "size": 81386
+      },
+      {
+        "p": "page/topbar.js",
+        "size": 3791
+      }
+    ],
+    "vendor": [
+      {
+        "p": "vendor/element-plus-icons.js",
+        "size": 209913
+      },
+      {
+        "p": "vendor/element-plus.css",
+        "size": 339861
+      },
+      {
+        "p": "vendor/element-plus.dark.css",
+        "size": 3166
+      },
+      {
+        "p": "vendor/element-plus.full.min.js",
+        "size": 1069733
+      },
+      {
+        "p": "vendor/element-plus.zh-cn.js",
+        "size": 4734
+      },
+      {
+        "p": "vendor/vue.global.prod.js",
+        "size": 157924
+      }
+    ]
+  }
 }
