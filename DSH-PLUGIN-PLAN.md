@@ -199,6 +199,8 @@
 
 **顺带证实的路由语义（可直接写进装配层）**：
 - `prefix` kind 支持 → `/page/*`、`/vendor/*` 各注册一条前缀即可，不必给 52 个 vendor 文件逐个注册。
+  ⚠ **这条 2026-09-29 被真宿主实测推翻**：prefix 注册不报错，但请求根本不进 handler（404、0 字节）。
+  批 2 的静态资源要改走「逐条 exact」或「一条 exact 资产路由 + query 传文件名」，见 §8.6「被推翻的」。
 - `/api/*` 要**逐条注册 `exact`**，不要注册 `/api` 前缀 —— 重复的 `(kind, path)` 会 **throw**，注册失败会让插件整个加载不起来。
 - 匹配序是「exact 表 → 最长前缀 → fallback」；SPA 兜底席位网红 `registerFallback` 由 `dsh-host-frontend-static` 持有，
   → 插件路由稳定优先于 DSH 自己的前端 SPA，不存在被 SPA 吞掉的风险。
@@ -254,6 +256,204 @@ dsh plugin --profile desktop add <包名>
 ```
 - GitHub 安装 = `github:owner/repo`（市场契约要求 pin commit，见 `identity.js`）；npm 安装 = 直接包名。
 - 这确认了「本地/离线安装 vs 市场」的答案：**GitHub 与 npm 都可装**，无需自建市场 catalog。
+
+---
+
+## 8. 实施单（2026-09-29 宿主 asar 取证后）
+
+> 取证方式：按 offset 直读 `E:\DeepSeek Harness\resources\app.asar`（未落盘任何临时文件）。归档根是 `dsh/`，
+> 下文出处写作 `asar!dsh/node_modules/@deepseek-ai/<包>/<文件>:行`。四条待核点全部有出处，**没有一条是推测**。
+
+### 8.0 本节推翻的四条原写法（修正对照，原文按快照留在原位、就地标注）
+
+| 原写法 | 位置 | 现在的事实 |
+|---|---|---|
+| 「React 组件不能用裸 `.mjs` 直接喂给宿主 → 需**新增一套客户端构建链**，纯新增工程负担」 | §4.7、§5 UI 段、§6.3、REVIEW §216/§225/§366 | **不成立，免构建**。宿主的 `dsh-client-modules` 把插件 client **原样拼接**成普通 `<script>`（`asar!…/dsh-client-modules/lib/index.js:330` `buildComboScript` 只做字符串拼接；`:204` combo URL `??<id>/client.js`；`:479` 以 `kind:"script"` 注入，**不是 ESM**）。`react`/`react-dom`/`@deepseek-ai/cordis`/`dsh-client-*` 由 shell 侧 `staticModules` 浏览器模块表提供（`asar!…/dsh-web-frontend/dist/assets/index-Q6zc2uHV.js` @624231），插件用 `window.__ModuleLoader__.load({ id: 包名, factory(require){ const React = require('react'); … } })` 取用；官方模板就是手写纯 `.js` + `React.createElement`、**无 JSX**（`asar!…/dsh-agent-preset/skills/cordis-plugin-development/templates/decoration/client.js:1-22`）。⇒ §3.2 硬约束 2 里「整个插件零 React 不成立」仍成立（垫片是 React 组件），但**「要一套构建步骤」不成立**：垫片按模板手写 `.js`，`id` **必须等于包名**。 |
+| 「需先确认桌面版是否开放本地路径/离线安装入口」（§3.4） | §3.4、§6.2 | **有本地入口**：`dsh plugin` 的参数**逐字转发给 pnpm**（`asar!…/dsh/lib/bin.js:115-116`），install-spec 认四态 `path`/`tarball`/`git`/`registry`（`…/dsh-plugin-manager/lib/types/install-spec.js:57-86`），其中 `path` 态**直读该目录的 `package.json`、不走网络**（`…/lib/index.js:317-321`，⚠ `:64` **拒相对路径**）。⇒ 用法 `dsh plugin --profile desktop add link:<绝对目录>` 或 `file:<绝对路径>/x.tgz`；**开发期自测不需要发包**。落盘位置 `C:\Users\4399\.dsh\profiles\desktop\{package.json,cordis.patch.yml,node_modules}`（profile 根 = `$DSH_HOME ?? ~/.dsh`，`…/dsh-app-boot/lib/index.js:524-526`）。 |
+| 「`/api/*` 逐条 exact 注册即可，不与宿主冲突」 | §7.0 末、§3.2 | 路径**原样可达**（分派用原始 `req.url` pathname，不加前缀不改写，`…/dsh-host-webserver/lib/index.js:232`；匹配序 exact→最长前缀，`:323-332`）—— 这半边成立。但**`/api` 已被宿主以 `prefix` 占用**（`…/dsh-client-connection/lib/index.js:830-843`），且那条 prefix 带 **Host/Origin 信任闸**（`:205-218`）。我们注册的 exact 会**先于它命中 ⇒ 绕过宿主那道闸**，所以**同源/loopback 校验必须插件自己做**（现有 `badOrigin()` 正是这一步，见 §8.2 批 1）。 |
+| 「路由回收要自写 `ctx.ondispose`」 | §3.2 做法 | `webServer.register` **返回 disposer**（`…/dsh-host-webserver/lib/index.js:177-184`；重复 `(kind,path)` 抛错）。宿主惯例是 `ctx.effect(() => ctx.webServer.register(...))` 自动回收（官方 `…/dsh-client-hmr/lib/index.js:140-143`）⇒ 照此写，别自己攒 unregister。 |
+
+补一条现状：宿主内建 **Node 24.18.1** / Electron 44（`resources/runtime/versions.json`、`resources/version`），我们 `engines >=22.5` 无冲突；
+且宿主侧**没有任何 `engines` 校验**（`@deepseek-ai/*/lib/index.js` grep `engines`/`nodeVersion` 零命中），但 `peerDependencies` 会按宿主版本做 semver 校验（`…/dsh-app-boot/lib/index.js:286-311`），不合规则要走 `dsh plugin allow-version <pkg@ver> --dsh-version <ver> --accept-risk`（`…/dsh/lib/plugin-DkYIj96-.js:27,43,77`）—— **peer 清单要照实装插件的口径写**（cordis `^4` + 若干 `dsh-*` + react `^18.2.0`）。
+
+`package.json` 必需字段（按加载器读取点）：`type:"module"`、`exports["."]`、`exports["./client"]`（缺则 `…/dsh-client-modules/lib/index.js:719` **抛错**）、
+`exports["./package.json"]`、`exports["./cordis.patch.yml"]`、`dsh.bundle.patch`（由 `…/dsh-app-boot/lib/index.js:491-497` 消费，字符串或数组）、
+`dsh.client.platform` **必填**（`:65`），`inject`/`external`/`immediately` 可选（`:66-68`）。
+
+### 8.1 载体模式：加第三种 `HOSTED`，不要复用 `LIB`
+
+现在 `agent-acta-server.mjs` 只有一个开关 `LIB = !sameModule(process.argv[1], SELF_MODULE)`（`:140`），
+它是**只读库模式**（MCP 用）：`saveHook` 变空函数（`:1482`）、`initSearch` 带 `readOnly`（`:2213`）、
+`runCli()` 整体不跑（`:4896`）⇒ 连 `server.listen`（`:4871`）都不会发生。
+
+插件要的是**第三种模式**：`HOSTED` = **写路径全开**（扫描循环、`saveIndex`、SSE 广播、归档定时、搜索增量），
+但**这四样必须关**：① 自己 `listen` 端口；② pid 文件与 `EADDRINUSE` 版本仲裁；③ `checkIdle` 空闲自停（`:3476`、`:3485`）；
+④ 会退出进程的两个路由 `/api/shutdown`、`/api/client`（§4.5 的载体风险）。
+
+⇒ 直接 `import` 老文件走 `LIB` 是**错的**（会得到一个只读、不扫描落盘的服务），另写一套装配代码也是错的（§3.2 已判方案乙不成立）。
+正确做法是把模式判据从布尔 `LIB` 改成三态 `MODE ∈ {cli, lib, hosted}`，`hosted` 与 `lib` 共用「不 listen / 不跑 CLI」那一支，
+与 `cli` 共用「落盘 / 扫描 / 广播」那一支。**这一步是本条唯一动到老入口的重构**，行为保持，靠批 0 的守卫兜。
+
+### 8.2 分批（每批单独可验、批 0 是批 1 的护栏）
+
+- **批 0（护栏，先写）**：`test/legacy-cli-guard.mjs` —— 按 §6.4 的两条断言落地（老命令冒烟 + 路由表一致性），
+  并把**路由清单从 handler 里抽成可导出的常量数组**（这样「插件少挂一条 API」当场红）。现在 3511 行的 handler 里是 24 条硬编码 `if (u.pathname === …)`，
+  没有表 ⇒ 先建表，这是路由一致性能成立的前提。**本批不改任何行为。**
+- **批 1（重构）**：`handle(req,res)` 命名化（`http.createServer(handle)`）+ `MODE==='hosted'` 三态 + 导出 `LIBRO.handle` / 路由表。
+  验证：`node --check` + `agentacta --ensure` 换班 + curl 逐条打 24 路由 + 批 0 全绿。
+- **批 2（服务端壳）**：`plugin.mjs`（`export const name/inject`、`Config`、`apply(ctx)` 内 `ctx.effect(() => ctx.webServer.register(…))` 逐条挂 `/api/*` exact + `/page/*`、`/vendor/*` prefix + SSE `/api/events`），
+  并把 `badOrigin()` 变成注册层的一环（宿主闸被我们绕过，见 §8.0 第三行）。
+- **批 3（客户端垫片）**：`client.js` 手写、无 JSX，`__ModuleLoader__.load({id:<包名>, factory})` 里 `sidebar.panellist` + `main` keyed 各注一条，面板组件 = `<iframe src="/page/agent-acta-page.html">`；整段 try/catch 降级（slot API 变了不能拖垮宿主）。
+- **批 4（打包与双载体）**：`package.json` 字段按 §8.0 末清单补齐 + `cordis.patch.yml` + `files`；
+  双载体规则落一条（插件起 hosted 前探 14570/pid，老 CLI 服务在跑时的行为要定：**A 拒起并面板提示** / **B 只挂代理路由** —— 待用户定，见 §8.8）。
+  验证走 `dsh plugin --profile desktop add link:<目录>` 本地装，`npm pack` 只是发布前的预演。
+
+**验收口径**：批 0–1 完全在本机可验（老命令 + curl + 守卫）。批 2–4 要真在 DSH 里看面板 —— 本地 `link:` 安装已确认可行，
+所以**不需要先发版**，但 DSH 桌面版得由用户启动一次（我们是无头 agent，起不了它的 Electron 窗口去点侧栏；这一步要么用户配合，要么我用 `dsh` CLI 验路由层挂载、面板 DOM 留给用户）。
+
+### 8.4 官方插件开发模板取证（2026-09-29 二批，逐字抄自 asar）
+
+出处根：`app.asar!dsh/node_modules/@deepseek-ai/`。skill 在 `dsh-agent-preset/skills/cordis-plugin-development/`
+（`SKILL.md` + `references/{host-plugin,mcp-bundle,practices,ui-plugin,verification}.md` + `templates/{decoration,mcp}/`），
+**`templates/` 下只有 `decoration` 与 `mcp` 两个，没有面板模板** —— 面板注册的权威形状在运行时 slot 目录里
+（`dsh-cordis-client-runner/lib/client.js:5059-5104` 的 `sidebar.panellist` 条目、`:3879-3914` 的 `main` 条目）。
+
+**① 免构建确证**（§8.0 第一行的出处原文）：`templates/decoration/client.js` 全文就是
+`window.__ModuleLoader__.load({ id: '@local/my-decoration', factory(require){ const React = require('react'); const h = React.createElement; … } })` ——
+手写 `.js`、无 JSX、无打包；`ui-plugin.md:9`：「The browser artifact registers a lazy factory whose **id equals the package name**. React comes from the browser module table」。
+配套 `package.json` 里 **`private: true` 是官方模板自带的** ⇒ 「去 private」只是 npm 发布要管的事，本地 `link:` 装载不需要。
+
+**② 面板注册的正确形状（本文 §7.0 / §7.5 原先写错的两处按此更正）**：
+- `sidebar.panellist`（list / root 作用域）注册参数只有 **`name` / `id`（必填）/ `order` / `label`**（`label` 可以是 `() => string`，会每次投影重读，所以本地化不用重注册）+ 可选 `locale`。
+  ⚠ **没有 `icon` 参数** —— 注册的**组件本身就是那颗图标**，宿主按 `{ size, active }` 两个 props 调它（实测 214 处 `slots.register` 里 `icon:` 只出现在别的 slot 里）。
+  我们原先写的「注册一条图标组件」形状没错，但**别去传 `icon`**。
+- `main`（keyed / root 作用域）注册参数是 **`key`（必填）**，且 **`key` 必须等于上面 panellist 的 `id`**（catalog 原话：「Each list id addresses the matching main panel」）。
+  ⚠ **§7.0 里那句「`renderSlot('main', …, { entryKey: activePanelId })`」用错了字段** —— `entryKey` 是 keyed slot 的 `renderSlot` 第三参，属于别的 slot（如 `sidebar.right.tab.*`），
+  `main` 侧只有 `key`，切面板靠 `ctx.layout.selectPanel(id)`（`dsh-client-ui-layout/README.md:32`；实现 `lib/client.js:462-470`：**未注册的 id 会 throw**，选面板前先确认自己注册成功了）。
+  `conversation` 是保留 key，别占。
+- 两种写法都在跑：官方 example 用箭头 `() => ctx.slots.register({name:'main',key}, Comp)`；宿主自己（plugin-manager / conversation）用 **生成器 `function* () { yield ctx.slots.register(…) }`**。插件用箭头形式即可。
+- 可 `require` 的模块 = shell 硬编码的种子表九个：`react`、`react/jsx-runtime`、`react-dom`、`react-dom/client`、`@deepseek-ai/cordis`、
+  `dsh-client-store`、`dsh-client-ui-slots`、`dsh-client-ui-primitives`、`dsh-client-ui-dockkit`（`dsh-web-frontend/dist/assets/index-*.js` @624231）。
+  别的运行时 import 要显式进 `dsh.client.external`；**`dsh.client.inject` 只排激活顺序、不能当模块用**（`practices.md:35` 明令不要 `require` 任何宿主 UI 包，要控件就自己抄一份并改类名前缀）。
+- 重复 `load({id})` 会抛（`dsh-client-modules/lib/client.js:569-577`）⇒ 一个 id 只能注册一次，热重载由宿主 invalidate。
+- 副作用纪律（`ui-plugin.md` 同段）：factory 必须无副作用；样式/定时器/监听都要在 `apply` 里用 `ctx.effect`/`ctx.on` 并返回清理。
+
+**③ ⚠️ 顶到方案命门的一条官方表述（原文逐字）** —— `references/practices.md:33`：
+> Render plugin pages as React components in a slot. **Do not serve an HTML page from the Host and embed it in an iframe**: an iframe document does not receive the host's theme tokens, light/dark switching, or `ctx.locale`.
+
+即本方案 §3.2 硬约束 2 / §7.0 / HANDOFF §三.2 选的 **iframe 垫片壳，是官方插件开发指南明确不建议的形态**。
+诚实分级：这不是「跑不通」——同源 `fetch('/api/*')` 与 SSE 都正常（§8.0 已证宿主不改写路径），**代价是三项外观/上下文能力**：
+宿主主题 token（`--dsw-alias-*`）、明暗切换、`ctx.locale`。而 agent-acta 面板本来自带一套深色玻璃皮（悬浮卡片/面板配色已定案、不跟宿主主题），
+文案也一直是中文内建、不吃宿主 locale ⇒ 这三项**对我们恰好都不太痛**，但「不痛」是现状巧合，不是官方认可的豁免。
+⇒ 决策与缓解方案记在 §8.5，**不默认沿用 iframe**：这条要用户点头。
+
+### 8.5 iframe 形态的取舍（2026-09-29，与 §8.4③ 配套，待用户定）
+
+| 选项 | 内容 | 代价 |
+|---|---|---|
+| **甲** | 照官方说的做：面板改成宿主 slot 里的 React 组件 | **违背硬约束 2「面板本体零重写」**，`page/` 16 个组件 + Element Plus + Vue3 运行时全要重写 —— 不是本条剩下的那点工作量，是另一个项目 |
+| **乙** | iframe 原样（官方不建议，接受不跟宿主主题/locale） | 官方文档里我们是个反面例子；宿主将来若改 UI 规则可能直接拦；面板明暗不会跟 DSH 切 |
+| **丙** | iframe + **同源注入主题**：垫片在 `onload` 里从父文档 `getComputedStyle` 读 `--dsw-alias-*` 当前值，写进 iframe 的 `:root`，并订阅宿主明暗变化重注入（同源，读写都行得通） | 几十行、纯新增；仍是 iframe，但把 §8.4③ 三条代价里的**两条**（主题 token + 明暗）实质消掉，只剩 `ctx.locale` 一条不痛 |
+
+**我推荐 丙**：它保留硬约束 2（面板零重写），又把官方那条理由的主要痛处补上，成本远小于甲。
+> ⚠ **这条推荐已被 §8.6 的第五轮实测改判（同日）**：通路确实成立（104 个 token 能取能注），但**面板不消费这些变量 ⇒ 视觉零变化**，
+> 要见效得改 `style.css` 的颜色来源并补一套 light 变体 —— 那是动定案过的深色皮。v1 改推 **乙**，丙-lite/full 记待办。下面的表按原文留着作决策轨迹。
+但乙/丙都属「官方文档不建议的形态」，要不要冒这个长期风险归你定 —— 这是产品取向，不是工程判断。
+（⚠ 本表用 **甲/乙/丙**，与 §8.8 双载体那档的 **A/B** 是两个独立决定，别混读。）
+
+---
+
+### 8.6 探针三轮实测结论（2026-09-29，真宿主 DSH 0.1.7-rc.2 上跑出来的，非推断）
+
+探针：`@local/agent-acta-probe`（仓库外 `F:\centos\agentLog\.dsh-probe\`），装载过程见 §8.7。
+证据落盘 `.../node_modules/@local/agent-acta-probe/probe-evidence.json`（服务端观测 + 浏览器 beacon 累加）。
+
+**✅ 成立的**
+
+| 结论 | 实测数据 |
+|---|---|
+| `exact` 路由真可达，且**不限 `/api` 命名空间** | curl `http://127.0.0.1:19387/agent-acta-probe/index.html` → **200 + 我们的 handler 记到了** |
+| 我们注册的 exact **确实绕过宿主 `/api` 闸** | 同一口上宿主自己的 `/api/version` → **401**，我们的 `/api/agent-acta-probe` → **200**（§8.0 第三行由推断升级为实测） |
+| 面板 slot 两个注册形状都成立 | `client.js` 三条 beacon 齐：`client env` / `panellist registered` / `main panel registered`，零异常 |
+| **iframe 能和宿主同源** | 页面走 `/api/agent-acta-probe/page.html` 递出后：`sameOrigin: true`、`parent_readable: true`、`parent_title: "DeepSeek Harness"`、iframe 内 `fetch('/api/agent-acta-probe')` → **200** |
+| 宿主端口**可以程序化拿到** | `web.webServer` 上 `port = 19387`（另有 `listenedPort`/`exact`/`prefixes`/`fallback`/`gzip`/`upgrades`/`indexTaps`）⇒ 需要绝对 URL 时有正当来源，别写死 3080（**实测端口每次动态**） |
+| 明暗切换的观测点找到了 | `html` 上是 `data-ds-theme-source=system` + `style` 里的 `color-scheme: light`（**不是 class**）⇒ 注入监听该盯 `attributeFilter: ['data-ds-theme-source','style','data-platform']` |
+
+**❌ 被推翻的**
+
+- **`prefix` 注册不生效。** 注册时不报错、`routesRegistered` 里有它，但 `GET /agent-acta-probe/anything` → **404 且 0 字节、handler 完全没记录**（连我们自己的 404 正文都不是）。
+  ⇒ §8.0 第三行「`prefix` kind 支持 → `/page/*`、`/vendor/*` 各注册一条即可」**作废**，那条是从归档里读静态类型定义推断的，没考虑宿主另有静态资源接管顺序。
+  ⇒ 批 2 的形态变：**16 个 `/page/*` + 52 个 `/vendor/*` 没法一条 prefix 带过**。两条出路：
+  ① 逐条 `exact` 注册（现算 68 条，要启动时枚举文件，新文件得重启才生效）；
+  ② **一条 exact 资产路由 + query 传文件名**（如 `/api/agent-acta/assets?p=page/shared.js`），服务端按现有 `/page/`、`/vendor/` 分支里那套 `path.resolve` + 前缀校验防逃逸。
+  ② 更稳，但 HTML 里的 `script/link` 引用要改写 —— 好在递 HTML 本来就是服务端模板活（页面已有 `__AGENT_LOG_SHARED__` 注入机制），**仍属「面板本体零重写」的边界内**，不是把组件搬进 React。
+- **`/api/*` 之外的路径在 `dsh-app://` 协议下不可达**（iframe 第一次黑屏的根因）：宿主前端是 `dsh-app://app/`，相对路径里只有 `/api/*` 被代理到 webServer，别的路径当宿主静态资源处理。⇒ 面板 HTML 必须从 `/api/…` 递出（本轮已验通）。
+
+**✅ 第四、五轮补上的（09-29 同日，探针 round 4/5）**
+
+- **SSE 通，且相对 URL 就够**：`sse_rel` 与 `sse_abs`（绝对 `http://127.0.0.1:19387`）都是 `open: true` + 收到消息，服务端 `sse.delivered: 4`、`requests` 里两条 `sse-open` 都在。
+  ⇒ 第三轮那句「相对 EventSource 不发请求」是**我探针脚本的时序假象**（没 await 就收尾），不是宿主限制。面板实时推送**不需要降级成轮询**。
+- **宿主端口可程序化拿到**：`web.webServer.port === web.webServer.listenedPort === 19387`（每次启动动态，别写死 3080）。需要绝对 URL 时有正当来源。
+- **丙 的取值通路成立**（round 5）：`names: 104`，声明值 `declaredNonEmpty: 104`，宿主真实元素计算值 `fromElementNonEmpty: 104`（试了 28 个候选元素），`var()` 展开后 `stillUnresolved: 0`，注入后 `verify` 拿到 `#fff` / `#0f1115` / `#0000001a`。
+  - ⚠ 第三轮 117 个名字是**正则从 `cssText` 抠的**；第四轮我改成遍历 `r.style` 取名字 ⇒ `names: 0`，把后续三条取值全带空。**Chrome 不通过 `for (const p of style)` 吐自定义属性**，别走那条。
+  - 取值的**主源用「宿主真实元素的计算样式」**（最可靠，拿到的是最终解析值），`cssText` 正则作辅（能拿到声明原文但要自己展开 `var()`）。
+  - **克隆样式表没用**：路 D 把父文档 141 个 `<style>`/`<link>` 全克隆进 iframe 后，`dNative` 仍全空 ⇒ 必须显式「枚举 → 取值 → `setProperty`」，别指望克隆。
+  - 明暗的驱动属性：宿主 `html` 上是 `data-platform`、`data-ds-theme-source`（本机值 `system`）⇒ 镜像这两个属性 + `MutationObserver({attributeFilter:['data-ds-theme-source','style','data-platform']})`。
+
+**⚠️ 但 丙 的收益不自动成立（这条改变了 §8.5 的推荐）**
+
+面板**不消费 `--dsw-alias-*`** —— 探针页会变白是因为脚本显式写了 `background: var(--dsw-alias-bg-base)`（`bodyBgNow: rgb(255,255,255)`）。
+agent-acta 面板用的是自家深色配色（悬浮卡片/面板的深色玻璃皮是 2026-09-21 定案的），注入 104 个变量进去**视觉零变化**。
+⇒ 于是 §8.5 的 甲/乙/丙 要重切成三档，成本与收益重新对齐：
+
+| 档 | 内容 | 真实成本 | 真实收益 |
+|---|---|---|---|
+| **乙**（v1 推荐） | 面板保持自家深色皮，不做注入 | 0 | 无（也不欠）——官方那条警告里的「不跟主题」对我们本就不是目标 |
+| **丙-lite** | 做注入层 + 镜像 `data-ds-theme-source` 等属性 | 几十行，通路已实测 | **暂时为 0**（面板不引用变量就没变化），只是铺路 |
+| **丙-full** | 丙-lite + 把 `style.css` 的颜色来源改成宿主变量，并补一套 light 变体 | 不是重写组件，但要动配色体系 + 定案过的深色皮要重新过 | 面板真跟宿主明暗 |
+
+**推荐 v1 走 乙、丙-lite/full 记成待办**：没有 light 变体时铺注入层等于修了条没车跑的轨。
+（这条与 2026-09-21「悬浮卡片/水球保持深色玻璃皮、白底方案已被否」是同一件事的两端 —— 用户本来就否过白底，别在插件里绕道把它请回来。）
+
+---
+
+### 8.7 探针插件怎么装载的（一次性，不是交付物）
+
+包在**仓库外**：`F:\centos\agentLog\.dsh-probe\`（`package.json` / `index.js` / `client.js` / `cordis.patch.yml` / `install.cjs`），
+不 `import` 本仓库任何文件、不读 `~/.agent-acta` —— 它只回答宿主侧的四个未知项，验完整个体就弃。
+（⚠ 它自己会往 `~/.dsh/profiles/desktop` 写：已备份为 `package.json.bak-probe-1790652193615`，
+回滚 = `cp` 回那份 + 删 `node_modules/@local`，`install.cjs` 末行会打印这条命令。）
+
+装载做法（照 profile 里已装的 `dsh-codebuddy-cli` 抄的形）：profile `package.json` 的 `dependencies` 加 `"@local/agent-acta-probe": "file:F:/centos/agentLog/.dsh-probe"`、
+`dsh.profile.bundles` 追加同名，**包体实拷贝**进 `node_modules/@local/agent-acta-probe/`；
+**没动 profile 的 `cordis.patch.yml`** —— 已装插件在那份里没有 `insert` 条目，说明注册是由插件自带的 `dsh.bundle.patch` 完成的。
+⚠ 一个未证点：宿主启动时若自己跑一次 pnpm 解析，实拷贝可能被剪掉（`file:` 那条 spec 是为此兜底）；真出现就是探针静默不加载，别误判成「面板入口没了」。
+
+它要回答的四件事，答案都落在 `F:\centos\agentLog\.dsh-probe\probe-evidence.json`（服务端观测 + 浏览器 `POST /api/agent-acta-probe/beacon` 回传合并）：
+
+| 字段 | 验什么 | 不通的话影响哪批 |
+|---|---|---|
+| `routesRegistered` / `registerErrors` | `exact` + `prefix` 能否注册、重复 `(kind,path)` 是否真抛 | 批 2（24→33 条逐条挂） |
+| `requests[].sameOrigin` 与 `origin`/`host` | 我们那条 `/api/…` exact 是不是真绕过了宿主 `dsh-client-connection` 的 prefix 闸 | 批 2 的安全闸要不要自带 |
+| `sse_ok` / `sse.delivered` | SSE 能否穿过宿主 webServer（`/api/events` 的前例） | 批 2 的实时推送 |
+| `parent_readable` / `alias_total` / `injected_total` / `parent_html_attrs` | **丙 方案的命门**：同源 iframe 能不能枚举并复制父文档的 `--dsw-alias-*`、明暗切换挂在 html 的哪个属性上（决定 MutationObserver 的 `attributeFilter` 怎么写） | 批 3（垫片形态） |
+
+另外 `client.js` 里两条 `beacon({step:'panellist registered'})` / `({step:'main panel registered'})`
+验的是 §8.4② 那两个注册形状在真宿主上成立不成立 —— 若抛，`{step:'… FAILED', msg}` 会带原因回来，
+比读代码猜强。**这一步需要用户启动一次 DSH 桌面版并点侧栏那颗「AC探针」**，无头进程看不到面板。
+
+---
+
+### 8.8 开工前还缺的决定：双载体同跑时选 A 还是 B
+
+> 编号流水：本条原为 §8.3，因多次插入 §8.4–§8.7 顺延到 8.8。
+> 过程中它的标题行被「拿标题行当编辑锚点、替换时忘了带回去」这个手法误删过三次（正文始终未丢）——
+> 同一条纪律写给后来人：**要往某节前插内容，锚点取那一节正文的首行，别取它的标题行。**
+
+**双载体同跑时插件的行为选 A 还是 B**（§8.2 批 4）：A = 探到 14570 在跑就拒绝起 hosted、面板如实提示「CLI 服务在跑，请 `agentacta --stop`」；
+B = 不扫盘、把路由代理到 14570 那个进程。A 十几行、B 要引一条转发通路（且 `/api/events` SSE 代理是另一坨）。
+**方案里 §3.3 写死的「只挂代理路由」= B**，但 §8.0 第二行新证实的本地安装入口让 A 的代价可以接受 —— 我倾向 **A（v1）**，
+把 B 留作后续；这与 §3.3 那句写死的规则冲突，需要你点头才算改判。
 
 ---
 

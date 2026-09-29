@@ -1,0 +1,62 @@
+{
+  "_about": "agent-acta 服务的路由清单 —— 一份两用：test/cli-behavior-guard.mjs 按它逐条断言「路由在、没 404」，DSH 插件壳（批 2）按它逐条 ctx.webServer.register({kind:'exact'})。改任何一条路由都要同时动这两处，所以清单必须是唯一的。",
+  "_source": "扫自 agent-acta-server.mjs 的 handler（http.createServer 回调，2026-09-29 该函数占 :3511–:4061），33 条 exact + 2 条 prefix + 404 兜底。注意方案文档里曾写作「24 条 /api/*」，那是只数了 GET 的 /api 分支的旧数。",
+  "_fields": {
+    "path": "u.pathname 的精确值（prefix 类型是 startsWith 前缀）",
+    "method": "路由**要求**的方法；handler 里两种写法都出现过（`=== '/x' && req.method === 'POST'` 与进入分支后 `if (req.method !== 'POST') 405`），差别见 probe",
+    "probe": "守卫**怎么**证明这条路由接上了，而不触发副作用。取值：'GET:200' = GET 即达；'GET:405' = GET 返回 405，足以证明在表里且不会真执行；'isolated' = 只有 POST 才命中，且真 POST 会改状态，必须在隔离 profile（照抄 test/doctor-test.mjs 的 HOME/USERPROFILE/APPDATA/LOCALAPPDATA/HERMES_HOME 覆写手法）里打",
+    "hosted": "插件壳要不要注册这条。'yes' = 注册；'gated' = 注册但必须加载体安全闸；'no' = v1 不挂（理由见 reason）",
+    "reason": "仅 hosted != yes 时给"
+  },
+
+  "prefix": [
+    { "path": "/page/", "serves": "页面静态文件（PAGE_DIR 下 16 个组件 + shared.js），resolve 后必须仍在目录内，否则 404（防 .. 逃逸）", "hosted": "yes" },
+    { "path": "/vendor/", "serves": "第三方静态资源（VENDOR_DIR，52 个文件），同样有目录逃逸校验", "hosted": "yes" }
+  ],
+
+  "routes": [
+    { "path": "/", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/widget", "method": "GET", "probe": "GET:200", "hosted": "no", "reason": "悬浮卡片页面；卡片载体与插件无关（AGENTS.md/I11 约束：widget/* 不唤起）" },
+    { "path": "/api/ping", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/version", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/events", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "SSE；宿主 webServer 不拦流（官方 dsh-client-hmr 即同构用法）" },
+    { "path": "/api/snapshot", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/daily", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/models", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/work", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/analyze", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/session", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/sessions", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/entry", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/repro", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "单轮复现包 zip 导出" },
+    { "path": "/api/search", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "依赖 ~/.agent-acta/search 分片（hosted 模式要自己建索引，见 claude-step §5 副作用收口）" },
+    { "path": "/api/search/status", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/selftest", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "只读 ~/.agent-acta/selftest.json，不在宿主里跑测试" },
+    { "path": "/api/agents", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/diagnose", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "返回 home/platform/port/dataDir，hosted 下这几个值的语义都要重新解释（端口归宿主）" },
+    { "path": "/api/usage", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "磁盘占用页" },
+    { "path": "/api/alert", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/ctxwindows", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/cursor-hook", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/archive/index", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/archive/entries", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/archive/entry", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "" },
+    { "path": "/api/settings", "method": "GET", "probe": "GET:200", "hosted": "yes", "reason": "GET 读；同一路径的写在别处（见 handler 内 badOrigin 分支）" },
+
+    { "path": "/api/archive/skip", "method": "POST", "probe": "isolated", "hosted": "yes", "reason": "真 POST 会写 config.archive.skip ⇒ 守卫只能在隔离 profile 打。注意 GET 不命中这条（写法是 pathname && method 同判），会落到 404" },
+    { "path": "/api/agents/toggle", "method": "POST", "probe": "isolated", "hosted": "yes", "reason": "真 POST 会启停某个 agent（写 config）；同上 GET 会 404" },
+    { "path": "/api/trae/clear-key", "method": "POST", "probe": "isolated", "hosted": "gated", "reason": "删配置里的 Trae 密钥 —— 宿主内同源面板一次误触就丢密钥，v1 建议带确认参数或直接不挂" },
+
+    { "path": "/api/shutdown", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "原义 = 退出进程（内部 process.exit + 删 pid 文件）。挂进宿主等于给用户一个「点一下关掉 DSH」的按钮（DSH-PLUGIN-PLAN §4.5）。要保留必须先按 claude-step §5.1 把 shutdown() 拆成 stop(reason) + 退出策略注入" },
+    { "path": "/api/client", "method": "POST", "probe": "GET:405", "hosted": "no", "reason": "spawn Electron 悬浮卡片壳，依赖「本进程独占端口」语义；宿主内要么诡异要么直接坏。I11 约束里 widget 方向本就不归插件管" },
+    { "path": "/api/trae/capture-key", "method": "GET", "probe": "GET:200", "hosted": "no", "reason": "会走 UAC 提权 + PowerShell 抓密钥（仅 win32 有意义，见 :3226 的平台闸），且**真 GET 就触发** ⇒ 既不能在守卫里打，也不该在宿主里给一个无确认的提权入口" }
+  ],
+
+  "_guard_notes": [
+    "probe 为 GET:200 的 27 条：守卫可以直接逐条打，断言 statusCode != 404（顺带 != 405）。",
+    "probe 为 GET:405 的 2 条：**必须用 GET 打**，POST 会把服务停掉 / 起一个 Electron 壳。405 本身就是「路由在表里」的证据。",
+    "probe 为 isolated 的 3 条：只有 POST 才命中（GET 落 404，别把它当「路由丢了」误报），且真 POST 改状态 ⇒ 必须在隔离 profile 里打；否则守卫每跑一次就把用户的 config 改一次。",
+    "/api/trae/capture-key 虽然 GET 即达，但 GET 会真的去抓密钥（可能弹 UAC）⇒ 守卫**不要打它**，改为断言它出现在路由表里（批 0 抽出表之后可直接比表）。这也是「清单必须来自代码而不是人肉数」的理由。",
+    "DSH 宿主侧另有一条 /api 是 prefix 且带 Host/Origin 信任闸（宿主自己的 dsh-client-connection 占的），我们注册的 exact 会先于它命中、**绕过那道闸** ⇒ 插件壳必须自带 badOrigin() 那一环（DSH-PLUGIN-PLAN §8.0 第三行）。"
+  ]
+}

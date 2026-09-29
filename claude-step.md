@@ -25,6 +25,70 @@
 **本次要做的**：把服务侧抽成可被两个载体共用的 `core/service.mjs`，CLI 退化为薄入口。
 **判据从「字节不变」改为「行为不变」** —— 这才是能长期守住的约定。
 
+## 0.5 前提更正 + 与插件侧的并行切分（2026-09-29，DSH 侧写的）
+
+> 本文写于 2026-09-22，当时 `agent-acta-server.mjs` 是 3543 行；现在 **4922 行**，中间落地了 MCP server（R31）。
+> 下面两条是**前提级**的过期，不更正就会照着旧结论去做一件已经不需要做的事。§2 那三个 `import.meta.url` 风险与 Step 0 的守卫**全部仍然成立**。
+
+### 更正 1：§0 的「import 事故」已经被 `LIB` 门防住了
+
+§0 说「插件壳一旦 `import` 它，结果是在 DSH 进程里再起一个 14570 服务 + 拿 DSH 的 argv 跑 CLI 分发」——
+那是当时的事实。现在文件里已经有一道按「是不是入口」判的门：
+
+- `:140` `const LIB = !sameModule(path.resolve(process.argv[1] || ''), SELF_MODULE)`
+- `:4896` `if (!LIB) await runCli();` —— CLI 分发与 `server.listen`（`:4871`，在 `runCli()` 的默认分支里）整条都不跑
+- `:162` CLI 参数校验、`:1482` `setSaveHook(LIB ? () => {} : scheduleSave)`、`:2213` `initSearch({ readOnly: LIB })`
+- `:4903` `export const LIBRO`（`mcp-server.mjs` 就是靠它跑起来的，`test/mcp-test.mjs` 里还有「跑前跑后整棵树逐字节相同」的只读断言）
+
+⇒ **不要再为「防 import 副作用」去补一道 `import.meta.main` 守卫，那是重复劳动**。
+但缺口换了个位置，而且更深：`LIB` 的语义是**只读**（不落盘、不扫描、不挂定时器），而插件要的 `hosted` 模式
+**要写盘、要扫、要广播 SSE、要建搜索索引**，同时又**不能 listen、不能写 pid、不能空闲自停、不能退出宿主进程**。
+布尔 `LIB` 装不下这第三种组合 ⇒ Step 2 的 `start(opts)` 请把判据改成三态：
+
+```
+MODE ∈ { 'cli' | 'lib' | 'hosted' }     // 建议 opts：{ mode, keepAlive, listen, exitPolicy }
+```
+
+- `lib`：维持今天的现状（MCP 用它，行为一个字都不能变）
+- `hosted`：写路径全开，但 `listen:false`、不写 `PID_FILE`、不挂 `checkIdle`（`:3476` / `:3485`）、`stop(reason)` **不 `process.exit`**
+- `cli`：今天默认分支那一整套
+
+这一条与 `DSH-PLUGIN-PLAN.md` §8.1 是同一件事的两种写法，**以实现落在这份实施单里为准**（插件侧照 `start(opts)` 调用，不再另起一套）。
+
+### 更正 2：§3.1 第 5 条「路由清单 24 条」的数不对，而且清单已经生成好了
+
+实测 handler 里是 **33 条 `u.pathname === '…'` 精确判定 + 2 条 `startsWith` 前缀**（`/page/`、`/vendor/`）+ 404 兜底。
+清单我已扫出来落盘：**`test/routes.expected.json`**（每条带 `method` / `probe` / `hosted` 三个字段），
+守卫直接读它，别再人肉数第二份 —— 两边各数一遍正是「插件悄悄少挂一条 API」的成因。
+
+Step 0 落地时有三件事是这份清单教出来的，写进断言里（都已对代码核过）：
+
+1. **27 条 GET 即达**：逐条打，断言 `statusCode !== 404`（也别是 405）。
+2. **2 条要故意用 GET 打**（`/api/shutdown`、`/api/client`）：它们进入分支后才判 `method !== 'POST' → 405`，
+   所以 **405 就是「路由在表里」的证据**；真 POST 会把服务停掉 / 起一个 Electron 壳。守卫要是图省事 POST 它们，等于每跑一次测试杀一次服务。
+3. **3 条 `POST` 才命中、且真 POST 会改状态**（`/api/archive/skip`、`/api/agents/toggle`、`/api/trae/clear-key`）：
+   它们的写法是 `pathname && req.method === 'POST'` 同判 ⇒ **GET 不 405 而是落到 404**，把它当「路由丢了」误报就错了；
+   要断言只能 POST，而 POST 就动 `config.json` ⇒ 必须整套在隔离 profile 里打（照 §3.1 引的 `doctor-test.mjs` 手法）。
+4. 另有一条 `/api/trae/capture-key` **GET 即达但会真的去抓密钥（可能弹 UAC）** ⇒ 守卫不许打它，改为「断言它出现在抽出来的路由表里」。
+
+⇒ 结论：Step 2 把路由从硬编码 `if` 链抽成**可导出的表**之后，守卫的写法应该是「**表 ≡ `routes.expected.json`**」再叠加可达性抽样，
+而不是「对 33 条全打一遍」—— 后者按上面四条分类做不对、还每次都在改用户配置。
+
+### 并行切分（谁动哪些文件；两条会话同写一棵树，边界要写死）
+
+插件侧（DSH 那半）与 claude 侧可并行，前提是**文件面不重叠**，已核对如下：
+
+| 归属 | 独占文件 |
+|---|---|
+| **claude 侧（本文 Step 0/1/2）** | `agent-acta-server.mjs`、新建 `core/service.mjs`、`test/cli-behavior-guard.mjs`、`test/run-all.mjs`，以及 `package.json` 的 `files:["core/"]` |
+| **插件侧（Step 3/4）** | 新建 `plugin.mjs`、`client.js`、`cordis.patch.yml`，以及 `package.json` 的 `exports` / `dsh.*`；**`routes.expected.json` 只读不改** |
+
+- **硬约定：插件侧一行不碰 `agent-acta-server.mjs`**。hosted 模式需要的老入口改动全部以本实施单为准（§5 已经预留了那一格），
+  插件侧不重复改 —— 两条会话同时写一个 4922 行文件，就是 2026-09-23 那次「pack 打进去半写服务端」的翻版。
+- `package.json` 是唯一交集，按上面切字段；去 `private` / 改 `license` 留到发布前一步（用户自己发），两边都不碰。
+- **接口会签就一条**：`core/service.mjs` 导出 `handle(req,res)` + 路由表 + `start(opts)` / `stop(reason)`。
+  插件侧批 2 全部依赖这一组签名；先按本节的形状实现，实现完再对接，**不要等对方写完才开始写自己的半边**。
+
 ---
 
 ## 1. 目标 / 非目标
