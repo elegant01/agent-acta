@@ -89,6 +89,28 @@ Step 0 落地时有三件事是这份清单教出来的，写进断言里（都�
 - **接口会签就一条**：`core/service.mjs` 导出 `handle(req,res)` + 路由表 + `start(opts)` / `stop(reason)`。
   插件侧批 2 全部依赖这一组签名；先按本节的形状实现，实现完再对接，**不要等对方写完才开始写自己的半边**。
 
+### 更正 3：Step 0 落地时的三处事实订正（2026-09-29，claude 侧写，Step 0 提交）
+
+落地 Step 0 时发现 §3 有几处前提已经不成立，照原样做会做出**第二个清单独占**。以此处为准：
+
+1. **§3.2 的 `test/run-all.mjs` 不新建**。R32 已经落地了 `test/selftest.mjs`：串行跑 `test/*.mjs`、`GROUPS`/`SUITES`
+   登记表、超时与 pass/fail/timeout 三态、每条跳过理由、结果落 `~/.agent-acta/selftest.json`（页面「解析器自检」
+   读的就是它）。§3.2 的前提「现在没有 scripts，35 个测试得手敲」是 2026-09-22 的旧账。
+   更要紧的是 `test/selftest-contract-test.mjs` **强制 `test/` 下每个 `.mjs` 都登记进 `SUITES`** ——
+   再写一个 runner 等于两套清单必然漂移，正是 §0.5 更正 2 反对的那件事。
+   ⇒ Step 0 改为：把 `test/cli-behavior-guard.mjs` 登记进 `selftest.mjs` 的 `cli` 组（默认跑）。
+2. **§3.1 第 5 条的判据要精确到「不是兜底 404」，不是「不是 404」**。handler 最后一行兜底答的是**裸文本**
+   `not found`，而路由**自己**答的 404 是 JSON。用「statusCode != 404」会在这两条上假红：`/api/repro`
+   （缺 id）与 `/api/archive/entry`（还没归档到这个 key）—— 空 profile 上它们本来就该 404，且那是路由
+   自己的分支。守卫另立一条**地基断言**（不存在的路由必须仍是裸文本 404），兜底写法一旦改掉会当场红，
+   免得所有「不是兜底 404」判断静默退化成永远为假、整套守卫空转。
+3. **`/api/trae/capture-key` 的「真 GET 就触发」与代码不符**：handler 里 `GET` 只回 `traeCaptureState()`，
+   `POST` 才 `startTraeCapture()`。守卫仍按红线**不打它**（改为断言它还在源码里），但 `routes.expected.json`
+   那条 `reason` 该改（该文件归插件侧只读，claude 侧没动它）。
+4. 另记：`--archive` **不属于**「纯查询」——`runArchiveCli` 头三行就是 `migrateDataDir` + `mkdirSync(DATA_DIR)`
+   + `loadConfig`，它本来就会建数据目录。§3.1 第 2 条那份零副作用名单只有
+   `--help` / `--version` / `-v` / `--where` / `--status` / `--doctor`，混进 `--archive` 会假红。
+
 ---
 
 ## 1. 目标 / 非目标

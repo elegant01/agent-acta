@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+// 老 CLI 的**行为守卫**（I11 / claude-step.md §3.1）。
+//
+// 为什么要有它：I11 要把服务侧抽进 core/service.mjs，让 CLI 退化成薄入口。搬家这件事本身允许
+// （判据已从「字节不变」改成「行为不变」，见 claude-step.md §0），问题在于搬家是**静默**出错的：
+// ROOT 一变页面与 vendor 全 404、SELF_PATH 一变所有用户的 hook 指向错文件、BUILD 口径一变
+// 「端口上是另一版」不再报警（§2 三条）。这三条里有两条在搬家前**没有任何测试覆盖**，
+// 所以本文件是「先立网、再动刀」的那张网。
+//
+// 守的是四类不变式，都不是逐字节输出比对：
+//   ① **CLI 契约**：--help / --version / -v / --where / --status / --doctor / --archive --list
+//      的退出码 + 关键标记（--help 要列全 KNOWN_FLAGS、--version 要对得上 package.json、--where
+//      要打出**真实存在且就是本文件**的路径 —— 后一条是 SELF_PATH 的专用断言）。
+//   ② **零副作用**：纯查询命令跑完，数据目录不能新出现 / 不能被改动（源码 :3468 那句
+//      「纯查询，不能有任何副作用」是写死的承诺；一次搬家最容易破坏的恰恰是它）。
+//   ③ **参数校验**：未知旗标 → 2；--list 不配 --archive → 2。
+//   ④ **路由可达性**：真起服务，按 test/routes.expected.json 逐类打一遍。
+//
+// 为什么不是逐字节输出比对：那会把守卫变成第二个指纹陷阱 —— 任何文案微调都假红，红三次之后
+// 大家就开始无视它（pack-smoke.mjs 里反复出现的「检查被削弱」就是这个形状）。
+//
+// 路由怎么打，**全部按 routes.expected.json 的 probe 字段分四类**，不要自己数第二份清单：
+//   GET:200   —— GET 即达，逐条断言 200（少数几条在空 profile 上有正当的非 200 答案，见 EXPECT）
+//   GET:405   —— 只有 GET 才安全：405 本身就是「路由在表里」的证据。真 POST 会把服务停掉
+//                （/api/shutdown）或起一个 Electron 壳（/api/client）。
+//   isolated  —— 只有 POST 才命中，且真 POST 会改状态 ⇒ 必须在隔离 profile 里打。
+//                注意它们 GET 会落到 404（写法是 pathname && method 同判），别当成「路由丢了」。
+//   其余      —— /api/trae/capture-key 守卫**不打它**（会提权抓密钥），只断言它还在源码里；
+//                等 Step 2 把路由抽成可导出的表之后，这一条换成「表 ≡ routes.expected.json」。
+//
+//   node test/cli-behavior-guard.mjs        （已登记进 test/selftest.mjs 的 cli 组，默认跑）
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const TDIR = path.dirname(fileURLToPath(import.meta.url));
+const SERVER = path.join(TDIR, '..', 'agent-acta-server.mjs');
+const MANIFEST = path.join(TDIR, 'routes.expected.json');
+const PORT = 14622;   // 全 test/ 唯一（selftest runner 串行跑，端口撞了会互相踩）
+
+const src = fs.readFileSync(SERVER, 'utf8');
+const pkgVersion = JSON.parse(fs.readFileSync(path.join(TDIR, '..', 'package.json'), 'utf8')).version;
+
+// KNOWN_FLAGS 从源码里抠，不抄第二份 —— 抄的那份一定会和真的漂移（selftest-contract-test.mjs
+// 抠 GROUPS/SUITES 是同一个理由）。下面 BASELINE 是「至少要有这些」的下限，用来抓「旗标被删」。
+const grabArray = (name) => {
+  const m = src.match(new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\];'));
+  if (!m) throw new Error('从源码里抠不到 ' + name);
+  return [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]);
+};
+const KNOWN_FLAGS = grabArray('KNOWN_FLAGS');
+const FLAGS_WITH_VALUE = grabArray('FLAGS_WITH_VALUE');
+const FLAG_BASELINE = ['--open', '--ensure', '--where', '--stop', '--status', '--doctor', '--install-hooks',
+  '--uninstall-hooks', '--dry', '--agent', '--client', '--version', '--help', '-v', '-h', '--archive', '--list',
+  '--search-reindex'];
+
+const work = path.join(os.tmpdir(), 'al-cliguard-' + Date.now());
+const mkProfile = (name) => { const p = path.join(work, name); fs.mkdirSync(p, { recursive: true }); return p; };
+// 隔离手法照抄 doctor-test.mjs:45-50。HERMES_HOME 是**用户级**变量，光隔离 HOME 拦不住 ——
+// 漏了就会把真机上的 hermes 库算进这份隔离环境（archive-test 踩过一次）。
+const envFor = prof => ({
+  ...process.env, AGENT_LOG_PORT: String(PORT),
+  USERPROFILE: prof, HOME: prof,
+  APPDATA: path.join(prof, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(prof, 'AppData', 'Local'),
+  HERMES_HOME: path.join(prof, 'hermes-home'),
+});
+const dataDirOf = prof => path.join(prof, '.agent-acta');
+const run = (args, prof, extra = {}) => spawnSync(process.execPath, [SERVER, ...args],
+  { env: envFor(prof), encoding: 'utf8', timeout: 120000, windowsHide: true, ...extra });
+const out = r => String((r.stdout || '') + (r.stderr || ''));
+const has = (r, re) => re.test(out(r));
+const line = (r, re) => (out(r).split('\n').find(l => re.test(l)) || '（没有这一行）').trim();
+const sha = p => { try { return crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; } };
+
+let fail = 0;
+const ok = (n, c, extra = '') => { if (!c) fail++; console.log((c ? '  ✓ ' : '  ✗ ') + n + (extra ? '  ' + extra : '')); };
+const note = (s) => console.log('     ' + s);
+
+// 隔离 profile 一：CLI 契约与「纯查询」用（跑完必须仍然没有数据目录）
+const pQuery = mkProfile('query');
+// 隔离 profile 一·附：--archive 单独一个 —— 它不是纯查询，**本来就会**建数据目录（runArchiveCli
+// 头三行是 migrateDataDir + mkdirSync + loadConfig）。混在一起会把 [2] 那条断言变成假红。
+const pArchive = mkProfile('archive');
+// 隔离 profile 二：路由可达性用（真起服务，配置/索引都落在它里面）
+const pLive = mkProfile('live');
+// 隔离 profile 三：--doctor 只读证明用（故意埋好 loadConfig 一定会写掉的东西）
+const pDoctor = mkProfile('doctor');
+const dDoctor = dataDirOf(pDoctor);
+fs.mkdirSync(path.join(dDoctor, 'index'), { recursive: true });
+const legacyCfg = path.join(dDoctor, 'agent-log-config.json');
+const CFG_DOC = path.join(dDoctor, 'config.json');
+const IDX_DOC = path.join(dDoctor, 'index', 'codearts.json');
+const BAD_IDX = path.join(dDoctor, 'index', 'jsonl.json');
+const OLD_IDX = path.join(dDoctor, 'agent-log-index.json');
+fs.writeFileSync(CFG_DOC, JSON.stringify({ v: 1, agents: { codearts: { kind: 'codearts', sessions: work, enabled: true, source: 'manual' } } }, null, 2));
+fs.writeFileSync(legacyCfg, JSON.stringify({ v: 3, agents: {} }));
+fs.writeFileSync(IDX_DOC, JSON.stringify({ v: 2, rev: 2, files: [] }));
+fs.writeFileSync(OLD_IDX, JSON.stringify({ v: 2, files: [] }));
+// 一片坏索引：体检里唯一会判 [fail] 的配置侧材料（v1 老格式 / 老文件名都只是 warn，退出码不会变）——
+// 有了它，「有失败项时退出码 1」这条才是在验东西，而不是在验一个恒为 0 的值。
+fs.writeFileSync(BAD_IDX, '{ 这不是 JSON');
+
+let child = null;
+const base = 'http://127.0.0.1:' + PORT;
+// SSE（/api/events）的响应头立刻到、正文永不结束 —— 读正文会一直等到超时，所以按 content-type 分流，
+// 是流就把 body cancel 掉。别把「读不到正文」当成接口坏了。
+const probe = async (p, method = 'GET', body = null) => {
+  const opt = { method, signal: AbortSignal.timeout(10000) };
+  if (body != null) { opt.body = body; opt.headers = { 'Content-Type': 'application/json' }; }
+  try {
+    const r = await fetch(base + p, opt);
+    let text = '';
+    if (/text\/event-stream/i.test(r.headers.get('content-type') || '')) { try { await r.body?.cancel(); } catch {} }
+    else { try { text = await r.text(); } catch (e) { text = '(读正文失败: ' + e.message + ')'; } }
+    return { status: r.status, body: text };
+  } catch (e) { return { status: null, body: '(请求失败: ' + e.message + ')' }; }
+};
+// 404 兜底（handler 最后一行）与「路由自己答的 404」必须分得开：兜底是裸文本 `not found`，
+// 路由自己答的是 JSON。这条区别是整个守卫的地基 —— 见 [6] 里对它自己的断言。
+const isFallback404 = (r) => r.status === 404 && r.body.trim() === 'not found';
+
+try {
+  // ================= [1] CLI 契约 =================
+  console.log('\n[1] CLI 契约：退出码 + 关键标记');
+  const help = run(['--help'], pQuery);
+  ok('--help 退出码 0', help.status === 0, 'exit=' + help.status);
+  const missingFlags = KNOWN_FLAGS.filter(f => !out(help).includes(f));
+  ok('--help 列出 KNOWN_FLAGS 全部 ' + KNOWN_FLAGS.length + ' 个旗标', missingFlags.length === 0,
+    missingFlags.length ? '漏: ' + missingFlags.join(' ') : '（列表从源码抠出，不是抄的）');
+  const lost = FLAG_BASELINE.filter(f => !KNOWN_FLAGS.includes(f));
+  ok('KNOWN_FLAGS 没有少掉基线里的旗标', lost.length === 0, lost.length ? '少: ' + lost.join(' ') : '基线 ' + FLAG_BASELINE.length + ' 个');
+  ok('--help 说明了自己是谁', /agent-acta/.test(out(help)) && /用法/.test(out(help)));
+  ok('-h 与 --help 等价', run(['-h'], pQuery).status === 0
+    && out(run(['-h'], pQuery)).includes('用法'));
+
+  for (const flag of ['--version', '-v']) {
+    const r = run([flag], pQuery);
+    ok(flag + ' 退出码 0 且版本对得上 package.json', r.status === 0
+      && new RegExp('^agent-acta ' + pkgVersion.replace(/\./g, '\\.') + ' \\([0-9a-f]{12}\\)$', 'm').test(out(r)),
+      line(r, /^agent-acta /));
+  }
+
+  // --where：SELF_PATH 的专用断言（claude-step.md §2 第 2 行风险）。
+  // 它打印的路径必须**真实存在**、且**就是 agent-acta-server.mjs** —— 搬进 core/ 之后如果 SELF_PATH
+  // 跟着 import.meta.url 走了，这里会打出 core/service.mjs，所有用户的 hook 就全指错了文件。
+  const where = run(['--where'], pQuery);
+  ok('--where 退出码 0', where.status === 0, 'exit=' + where.status);
+  const wherePath = ((out(where).split('\n').find(l => /^server\s*:/.test(l)) || '').split(':').slice(1).join(':')).trim();
+  ok('--where 打出了 server 路径', !!wherePath, wherePath || '（没有 server 行）');
+  ok('--where 的路径真实存在', !!wherePath && fs.existsSync(wherePath), wherePath);
+  ok('--where 的路径就是 agent-acta-server.mjs', !!wherePath && path.basename(wherePath) === 'agent-acta-server.mjs'
+    && path.resolve(wherePath).toLowerCase() === path.resolve(SERVER).toLowerCase(), path.basename(wherePath || ''));
+  ok('--where 里两段 hook 命令用的是同一个路径',
+    (out(where).match(new RegExp(wherePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length >= 3,
+    '出现 ' + (out(where).split(wherePath).length - 1) + ' 次');
+
+  // --status：隔离 profile 的端口是空的 ⇒ 退出码 2 是确定答案（0/1 是「有服务在跑」，见源码 :3495 上方口径）
+  ok('端口 ' + PORT + ' 前置条件是空的（否则下面那条 --status 断言无意义）',
+    await (async () => { try { await fetch(base + '/api/ping', { signal: AbortSignal.timeout(600) }); return false; } catch { return true; } })());
+  const status = run(['--status'], pQuery);
+  ok('--status 没在跑时退出码 2', status.status === 2, 'exit=' + status.status);
+  ok('--status 明说「没在跑」并报端口号', has(status, /没在跑/) && out(status).includes(String(PORT)), line(status, /服务/));
+  ok('--status 输出里也带 SELF_PATH', out(status).includes(wherePath), line(status, /本地包/));
+
+  const doctor0 = run(['--doctor'], pQuery);
+  ok('--doctor 在还没跑过服务的机器上退出码 0', doctor0.status === 0, 'exit=' + doctor0.status);
+  ok('--doctor 头部带 SELF_PATH（同一个回归）', out(doctor0).includes(wherePath), line(doctor0, /本地包/));
+  ok('--doctor 末尾给一行体检结论', has(doctor0, /体检结论：/), line(doctor0, /体检结论/));
+
+  const alist = run(['--archive', '--list'], pArchive);
+  ok('--archive --list 退出码 0', alist.status === 0, 'exit=' + alist.status);
+  ok('--archive --list 空归档时说明「还没有归档」', has(alist, /\[archive\] 还没有归档/), line(alist, /\[archive\]/));
+
+  // ================= [2] 零副作用不变量 =================
+  // 源码 :3468 那句「纯查询，不能有任何副作用」是承诺。--archive 不在这一组里：它本来就要搬数据 +
+  // 建目录（runArchiveCli 头三行），不是纯查询。
+  console.log('\n[2] 零副作用：纯查询命令不建数据目录、不改已有文件');
+  ok('上面那一批纯查询跑完，隔离 profile 里**没有**出现数据目录',
+    !fs.existsSync(dataDirOf(pQuery)), dataDirOf(pQuery));
+
+  // 有数据目录时也不许动它（--help/--version/--where/--status 逐字节比对配置与索引）
+  const pNoop = mkProfile('noop');
+  const dNoop = dataDirOf(pNoop);
+  fs.mkdirSync(path.join(dNoop, 'index'), { recursive: true });
+  const cfgNoop = path.join(dNoop, 'config.json');
+  const idxNoop = path.join(dNoop, 'index', 'codearts.json');
+  fs.writeFileSync(cfgNoop, JSON.stringify({ v: 3, scanMs: 3000, idleExitMs: 0, agents: {} }, null, 2));
+  fs.writeFileSync(idxNoop, JSON.stringify({ v: 2, rev: 2, files: [] }));
+  const cfgSha = sha(cfgNoop), idxSha = sha(idxNoop);
+  for (const f of ['--help', '--version', '-v', '--where', '--status']) run([f], pNoop);
+  ok('config.json 逐字节未变', sha(cfgNoop) === cfgSha);
+  ok('索引片逐字节未变', sha(idxNoop) === idxSha);
+  ok('没写 pid 文件', !fs.readdirSync(dNoop).some(n => /^server-\d+\.pid$/.test(n)),
+    fs.readdirSync(dNoop).join(' ') || '(空)');
+
+  // ================= [3] 参数校验 =================
+  console.log('\n[3] 参数校验：认不出来的参数不能静默变成「起一个前台服务」');
+  const typo = run(['--versoin'], pQuery);
+  ok('未知旗标退出码 2', typo.status === 2, 'exit=' + typo.status);
+  ok('未知旗标点名是哪个参数', has(typo, /不认识的参数：--versoin/), line(typo, /不认识的参数/));
+  const lonly = run(['--list'], pQuery);
+  ok('--list 不配 --archive 退出码 2', lonly.status === 2, 'exit=' + lonly.status);
+  ok('并指路 --archive', has(lonly, /--list 只配合 --archive 用/), line(lonly, /--list/));
+  // 吃值的旗标（FLAGS_WITH_VALUE）的值不算未知参数 —— 漏了这条会把 `--agent x` 判成两个未知参数
+  const withVal = run(['--agent', 'atomcode', '--version'], pQuery);
+  ok('带值旗标（' + FLAGS_WITH_VALUE.join(',') + '）的值不误报', withVal.status === 0, 'exit=' + withVal.status);
+
+  // ================= [4] --doctor 只读不变量 =================
+  // doctor-test.mjs 把这条守得很细；这里留一份**紧凑版**，因为搬家（Step 1）动的正是 doctor 依赖的
+  // 那批路径常量与 SELF_PATH —— 守卫要能自己独立地喊出来，而不是等另一个脚本红。
+  console.log('\n[4] --doctor 只读：跑完配置 / 索引一个字节都不该变');
+  const before = { cfg: sha(CFG_DOC), legacy: sha(legacyCfg), idx: sha(IDX_DOC), bad: sha(BAD_IDX), old: sha(OLD_IDX) };
+  const doc = run(['--doctor'], pDoctor);
+  ok('--doctor 有失败项时退出码 1（坏索引片那条是 fail）', doc.status === 1, 'exit=' + doc.status);
+  ok('报出坏索引片（而不是静默重扫）', has(doc, /\[fail\] 索引 jsonl：/), line(doc, /\[fail\] 索引/));
+  ok('说出配置还是 v1 老格式（但只报不改）', has(doc, /还是 v1 老格式/), line(doc, /v1 老格式/));
+  ok('config.json 逐字节未变（没调 loadConfig）', sha(CFG_DOC) === before.cfg);
+  ok('老文件名的配置没被改名 / 没被动过', fs.existsSync(legacyCfg) && sha(legacyCfg) === before.legacy);
+  ok('索引片逐字节未变（没调 loadIndex）', sha(IDX_DOC) === before.idx);
+  ok('坏索引片也逐字节未变（体检不修不删）', sha(BAD_IDX) === before.bad);
+  ok('旧单文件索引没被改名成 .bak',
+    fs.existsSync(OLD_IDX) && sha(OLD_IDX) === before.old && !fs.existsSync(OLD_IDX + '.bak'));
+  ok('没留下任何 .bak', !fs.readdirSync(dDoctor).concat(fs.readdirSync(path.join(dDoctor, 'index'))).some(n => n.endsWith('.bak')));
+
+  // ================= [5] 路由可达性 =================
+  console.log('\n[5] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
+  // 端口被占就先说清楚再退：这时下面每条断言都会红成一片，读的人会去查根本不存在的路由问题。
+  // 「守卫红了三次就没人理它」正是这么开始的 —— 拒绝跑 > 跑出一堆假红。
+  let busy = false;
+  try { busy = (await fetch(base + '/api/ping', { signal: AbortSignal.timeout(800) })).ok; } catch {}
+  if (busy) {
+    console.log('  ✗ 端口 ' + PORT + ' 已被占用 —— 本守卫拒绝往下跑（会被读成一串路由问题，实际只是端口撞了）');
+    console.log('     先 `agentacta --stop`，或确认没有别的隔离实例还在退出中，然后再跑一次。');
+    process.exit(1);
+  }
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
+  const logFp = fs.openSync(path.join(work, 'server.log'), 'w');
+  child = spawn(process.execPath, [SERVER], { env: envFor(pLive), detached: true, stdio: ['ignore', logFp, logFp], windowsHide: true });
+  child.unref();
+  let up = false;
+  for (let i = 0; i < 50 && !up; i++) { try { up = (await fetch(base + '/api/ping', { signal: AbortSignal.timeout(1500) })).ok; } catch {} if (!up) await sleep(400); }
+  ok('隔离实例起来了（下面的断言才有意义）', up);
+  await sleep(1200);   // 数据类接口挂在 whenReady 上：首扫没完就断言会把「还没就绪」当成路由问题
+
+  // 5.0 地基：404 兜底的**形状**必须仍然可辨认。这条要是哪天变红，说明兜底改了写法 ——
+  // 那么下面所有 isFallback404 判断会静默变成「永远为假」，整个守卫变成永远绿的空转。
+  const ghost = await probe('/api/__cliguard_nonexistent__');
+  ok('地基：不存在的路由答的是裸文本 404「not found」', isFallback404(ghost), ghost.status + ' / ' + JSON.stringify(ghost.body.slice(0, 40)));
+  // 反向对照：路由**自己**答的 404 是 JSON，与兜底分得开 —— 否则上面那条就成了唯一判据
+  const own404 = await probe('/api/repro?id=__none__');
+  ok('地基：路由自己答的 404 是 JSON（与兜底分得开）', own404.status === 404 && !isFallback404(own404),
+    own404.status + ' / ' + own404.body.slice(0, 40));
+
+  // 5.1 前缀路由（2 条）：manifest 只给了前缀，取样文件在下面这张表里
+  const PREFIX_SAMPLE = { '/page/': 'shared.js', '/vendor/': 'vue.global.prod.js' };
+  ok('manifest 里的前缀路由仍是那 ' + Object.keys(PREFIX_SAMPLE).length + ' 条（多一条就要来补取样文件）',
+    manifest.prefix.length === Object.keys(PREFIX_SAMPLE).length
+    && manifest.prefix.every(p => PREFIX_SAMPLE[p.path]), manifest.prefix.map(p => p.path).join(' '));
+  for (const p of manifest.prefix) {
+    const sample = PREFIX_SAMPLE[p.path];
+    if (!sample) continue;
+    const r = await probe(p.path + sample);
+    ok('前缀 ' + p.path + '（取样 ' + sample + '）答 200', r.status === 200, 'status=' + r.status);
+  }
+
+  // 5.2 三条只有 POST 才命中的（isolated）：真 POST 会改状态，所以整套守卫都跑在隔离 profile 里。
+  // 请求体刻意用不存在的名字：既证明路由接上了，又少改一份配置（真机上跑才不至于动手）。
+  const ISOLATED_PROBE = {
+    '/api/archive/skip': { agent: '__cliguard__' },
+    '/api/agents/toggle': { name: '__cliguard__', enabled: true },
+    '/api/trae/clear-key': {},
+  };
+  // 只有 GET 才安全的两条（POST 会停服务 / 起一个 Electron 壳）——它们**必须**用 GET 打，405 就是证据
+  const byProbe = (k) => manifest.routes.filter(r => r.probe === k);
+  const EXEMPT = ['/api/trae/capture-key'];   // 不许打，见文件头
+  const probed = new Set();
+
+  console.log('   · GET 即达：逐条断言 200');
+  // 空 profile 上有正当非 200 答案的几条：答案来自路由自己的分支（不是兜底），所以登记在案而不是放行。
+  // 它们变了就会红 —— 那时请人来确认「这是有意改的还是坏了」，别把断言放宽。
+  const EXPECT_OTHER = {
+    '/api/repro': [404],            // 缺 id：'找不到该条目'
+    '/api/archive/entry': [404],    // 还没归档到这个 key
+    '/api/search': [400],           // 没给 q：'关键词为空'
+  };
+  for (const r of byProbe('GET:200')) {
+    if (EXEMPT.includes(r.path)) continue;
+    const got = await probe(r.path);
+    probed.add(r.path);
+    const want = EXPECT_OTHER[r.path];
+    if (want) {
+      ok(r.path + ' 答 ' + want.join('/') + '（空 profile 上的正当答案，不是兜底）',
+        want.includes(got.status) && !isFallback404(got), 'status=' + got.status + ' ' + got.body.slice(0, 60));
+    } else {
+      ok(r.path + ' 答 200', got.status === 200, 'status=' + got.status + (got.status !== 200 ? ' ' + got.body.slice(0, 80) : ''));
+    }
+  }
+
+  console.log('   · GET 才安全：必须是 405（真 POST 会停服务 / 起 Electron 壳）');
+  for (const r of byProbe('GET:405')) {
+    const got = await probe(r.path);
+    probed.add(r.path);
+    ok(r.path + ' 用 GET 打答 405（= 路由在表里，且没真执行）', got.status === 405, 'status=' + got.status);
+  }
+
+  console.log('   · 只有 POST 才命中：GET 落兜底 404、POST 到达路由自己的分支');
+  for (const r of byProbe('isolated')) {
+    const get = await probe(r.path);
+    ok(r.path + ' 用 GET 打落兜底 404（写法是 pathname && method 同判；若实现改成 405，请同步 routes.expected.json 的 probe）',
+      isFallback404(get), 'status=' + get.status + ' ' + get.body.slice(0, 40));
+    const got = await probe(r.path, 'POST', JSON.stringify(ISOLATED_PROBE[r.path] ?? {}));
+    probed.add(r.path);
+    // 非 404/非 405 就说明请求真的走进了这条路由的分支（400「没有这个 agent」也算证据）
+    ok(r.path + ' 用 POST 打到达路由自己（不是兜底）', got.status != null && got.status !== 404 && got.status !== 405,
+      'status=' + got.status + ' ' + got.body.slice(0, 70));
+  }
+
+  // 5.3 豁免的那条：守卫不许打它（GET 会去抓密钥、可能弹 UAC），改为断言它**还在源码里**。
+  // 这是 Step 0 的权宜写法 —— 批 2 把路由抽成可导出的表之后，换成「表 ≡ routes.expected.json」。
+  console.log('   · 豁免：不打，只断言它还在');
+  for (const p of EXEMPT) {
+    ok(p + ' 仍在源码里有路由判定（Step 2 抽表后改为「表 ≡ manifest」）',
+      src.includes("u.pathname === '" + p + "'"), '源码里有 u.pathname === ' + p);
+  }
+
+  // 5.4 覆盖完整性：manifest 里每条都必须落在「已打」或「已豁免」里。加一条路由却忘了加断言，
+  // 就是「检查被削弱」的典型形状（不报错，只是不再拦任何东西），所以这里要红而不是静默放过。
+  const allPaths = manifest.routes.map(r => r.path);
+  const uncovered = allPaths.filter(p => !probed.has(p) && !EXEMPT.includes(p));
+  ok('manifest 的 ' + allPaths.length + ' 条路由全部被覆盖到（打了 ' + probed.size + ' 条 / 豁免 ' + EXEMPT.length + ' 条）',
+    uncovered.length === 0, uncovered.length ? '没覆盖: ' + uncovered.join(' ') : '');
+  ok('覆盖数 + 豁免数 = manifest 条数（加路由就得来加断言）',
+    probed.size + EXEMPT.length === allPaths.length, probed.size + ' + ' + EXEMPT.length + ' vs ' + allPaths.length);
+  const dupes = allPaths.filter((p, i) => allPaths.indexOf(p) !== i);
+  ok('manifest 里没有重复路径（重复会让覆盖数虚高）', dupes.length === 0, dupes.join(' '));
+} finally {
+  if (child) {
+    try { await fetch(base + '/api/shutdown', { method: 'POST', signal: AbortSignal.timeout(3000) }); } catch {}
+    await sleep(600);
+    try { process.kill(child.pid); } catch {}
+  }
+  if (fail) console.log('  （临时目录保留：' + work + '）');
+  else { try { fs.rmSync(work, { recursive: true, force: true }); } catch {} }
+}
+
+console.log(fail
+  ? '\n✗ ' + fail + ' 项失败（老 CLI 的行为被改动了 —— 搬家不许改行为，见 claude-step.md §0）'
+  : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / ' + '路由可达性 五类不变式成立');
+process.exit(fail ? 1 : 0);
