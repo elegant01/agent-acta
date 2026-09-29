@@ -115,7 +115,11 @@ ipcMain.on('float-mode', (e, mode) => {
       // 先降最小尺寸再缩窗：setBounds 会被 minWidth/minHeight 夹住（球比卡片下限小），
       // 顺序反了球会飘在一个大一圈的透明窗里，那圈透明边照样挡下层的点击。
       win.setMinimumSize(BALL_SIZE, BALL_SIZE);
-      win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
+      // 卡片能被拖成右下角探出屏外（用户故意的「停半个在角落」）：锚右下角收球会把球
+      // 直接放进屏外，再也点不到（2026-09-28 用户撞上）。收球同样夹回工作区 —— 卡片在屏内时
+      // placeWithin 是恒等，不影响「缩回卡片那个角」的落点。
+      const p = placeWithin(b.x + b.width - BALL_SIZE, b.y + b.height - BALL_SIZE, BALL_SIZE, BALL_SIZE);
+      win.setBounds({ x: p.x, y: p.y, width: BALL_SIZE, height: BALL_SIZE });
     } else {
       const c = state.cardBounds || { width: 324, height: 404 };
       // 球能被拖到屏幕顶边/左边：锚右下角还原会让卡片顶（= 唯一拖柄所在的顶栏）探出屏外，
