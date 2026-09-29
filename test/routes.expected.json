@@ -261,14 +261,15 @@
     "DSH 宿主侧另有一条 /api 是 prefix 且带 Host/Origin 信任闸（宿主自己的 dsh-client-connection 占的），我们注册的 exact 会先于它命中、**绕过那道闸** ⇒ 插件壳必须自带 badOrigin() 那一环（DSH-PLUGIN-PLAN §8.0 第三行）。"
   ],
   "assets": {
-    "_why": "prefix 路由在真宿主上不生效（DSH-PLUGIN-PLAN.md §8.6），所以 /page/* 与 /vendor/* 这 24 个文件只能走「一条 exact 资产路由 + ?p= 传文件名」。这份清单就是那条路由的白名单与对账表：加了文件却不来更新这里，守卫就该红。",
+    "_why": "prefix 路由在真宿主上不生效（DSH-PLUGIN-PLAN.md §8.6），而 iframe 在 dsh-app://app 下也只有 /api/* 会被代理到 webServer —— 所以这 78 个静态文件必须**逐个注册成 exact**。清单按目录递归生成，加文件不来更新这里，守卫就该红。",
     "_must_be_under_api": "这条资产路由必须挂在 /api/ 命名空间下：dsh-app://app 只把 /api/* 代理到宿主 webServer，非 /api 的 exact 虽然直接 curl http 口能通，但面板 iframe（同源 dsh-app://app）里加载不到 —— 探针第一次黑屏就是这个原因。相应地递 HTML 时要改掉 /page/、/vendor/ 的引用前缀。",
-    "_served_by": "/api/agent-acta/assets?p=<p>",
-    "_escape_rule": "服务端沿用 handler 里现有的写法：path.resolve(root, rel) 之后必须 startsWith(root + path.sep)，否则 404（防 .. 逃逸）。",
+    "_served_by": "plugin.mjs 启动时按这份清单逐条 webServer.register({kind:\"exact\"})，handler 一律转给 core 的 handle(req,res)（不另写一套静态服务，防逃逸那套逻辑也就一份）",
+    "_escape_rule": "实际读盘由 core 的 routePageFile / routeVendor 做：path.resolve(root, rel) 后必须 startsWith(root + path.sep)，否则 404。",
     "count": {
       "page": 18,
-      "vendor": 6,
-      "total": 24
+      "vendor": 60,
+      "total": 78,
+      "bytesKB": 2219
     },
     "page": [
       {
@@ -366,9 +367,227 @@
         "size": 4734
       },
       {
+        "p": "vendor/svg/antgroup-color.svg",
+        "size": 2460
+      },
+      {
+        "p": "vendor/svg/bytedance-color.svg",
+        "size": 953
+      },
+      {
+        "p": "vendor/svg/chatglm-color.svg",
+        "size": 2428
+      },
+      {
+        "p": "vendor/svg/claude-color.svg",
+        "size": 1639
+      },
+      {
+        "p": "vendor/svg/claudecode-color.svg",
+        "size": 367
+      },
+      {
+        "p": "vendor/svg/cline.svg",
+        "size": 750
+      },
+      {
+        "p": "vendor/svg/codebuddy-color.svg",
+        "size": 1589
+      },
+      {
+        "p": "vendor/svg/codebuddy.svg",
+        "size": 1144
+      },
+      {
+        "p": "vendor/svg/codex-color.svg",
+        "size": 1712
+      },
+      {
+        "p": "vendor/svg/copilot.svg",
+        "size": 753
+      },
+      {
+        "p": "vendor/svg/cursor.svg",
+        "size": 490
+      },
+      {
+        "p": "vendor/svg/deepseek-color.svg",
+        "size": 2107
+      },
+      {
+        "p": "vendor/svg/deepseek-harness-whale.svg",
+        "size": 3721
+      },
+      {
+        "p": "vendor/svg/doubao-color.svg",
+        "size": 1096
+      },
+      {
+        "p": "vendor/svg/gemini-color.svg",
+        "size": 2779
+      },
+      {
+        "p": "vendor/svg/glmv-color.svg",
+        "size": 3573
+      },
+      {
+        "p": "vendor/svg/grok.svg",
+        "size": 699
+      },
+      {
+        "p": "vendor/svg/hermesagent.svg",
+        "size": 19786
+      },
+      {
+        "p": "vendor/svg/huawei-color.svg",
+        "size": 1481
+      },
+      {
+        "p": "vendor/svg/hunyuan-color.svg",
+        "size": 1058
+      },
+      {
+        "p": "vendor/svg/kilocode-avatar.svg",
+        "size": 670
+      },
+      {
+        "p": "vendor/svg/kilocode.svg",
+        "size": 653
+      },
+      {
+        "p": "vendor/svg/kimi-color.svg",
+        "size": 716
+      },
+      {
+        "p": "vendor/svg/kimi.svg",
+        "size": 786
+      },
+      {
+        "p": "vendor/svg/logo-AtomGit-dark.svg",
+        "size": 5881
+      },
+      {
+        "p": "vendor/svg/logo-AtomGit-G-red.svg",
+        "size": 1700
+      },
+      {
+        "p": "vendor/svg/logo-AtomGit-light.svg",
+        "size": 5881
+      },
+      {
+        "p": "vendor/svg/meta-color.svg",
+        "size": 6022
+      },
+      {
+        "p": "vendor/svg/mimo.svg",
+        "size": 4441
+      },
+      {
+        "p": "vendor/svg/minimax-code-logo.svg",
+        "size": 12026
+      },
+      {
+        "p": "vendor/svg/minimax-color.svg",
+        "size": 1513
+      },
+      {
+        "p": "vendor/svg/moonshot.svg",
+        "size": 3971
+      },
+      {
+        "p": "vendor/svg/nex-color.svg",
+        "size": 1139
+      },
+      {
+        "p": "vendor/svg/nex.svg",
+        "size": 1203
+      },
+      {
+        "p": "vendor/svg/nvidia-color.svg",
+        "size": 1025
+      },
+      {
+        "p": "vendor/svg/openai.svg",
+        "size": 1630
+      },
+      {
+        "p": "vendor/svg/openclaw-color.svg",
+        "size": 2096
+      },
+      {
+        "p": "vendor/svg/openclaw.svg",
+        "size": 3104
+      },
+      {
+        "p": "vendor/svg/opencode.svg",
+        "size": 235
+      },
+      {
+        "p": "vendor/svg/openrouter-color.svg",
+        "size": 300
+      },
+      {
+        "p": "vendor/svg/qoder-color.svg",
+        "size": 6139
+      },
+      {
+        "p": "vendor/svg/qwen-color.svg",
+        "size": 1987
+      },
+      {
+        "p": "vendor/svg/sensenova-color.svg",
+        "size": 1561
+      },
+      {
+        "p": "vendor/svg/stepfun.svg",
+        "size": 447
+      },
+      {
+        "p": "vendor/svg/trae-color.svg",
+        "size": 320
+      },
+      {
+        "p": "vendor/svg/traework-v2.svg",
+        "size": 8332
+      },
+      {
+        "p": "vendor/svg/wenxin-color.svg",
+        "size": 1452
+      },
+      {
+        "p": "vendor/svg/windsurf.svg",
+        "size": 820
+      },
+      {
+        "p": "vendor/svg/workbuddy-color.svg",
+        "size": 4171
+      },
+      {
+        "p": "vendor/svg/xiaomimimo.svg",
+        "size": 2544
+      },
+      {
+        "p": "vendor/svg/yuanbao-color.svg",
+        "size": 1110
+      },
+      {
+        "p": "vendor/svg/yuanbao.svg",
+        "size": 850
+      },
+      {
+        "p": "vendor/svg/zai.svg",
+        "size": 319
+      },
+      {
+        "p": "vendor/svg/zhipu-color.svg",
+        "size": 3540
+      },
+      {
         "p": "vendor/vue.global.prod.js",
         "size": 157924
       }
-    ]
+    ],
+    "_recursive_note": "⚠ 2026-09-29 更正：这里原先记成 24 个（不递归，漏掉 vendor/svg 的 54 个图标）。任何一侧再用不递归的列法，对账会两边一起错、守卫还全绿。",
+    "_key_format": "p 是相对包根的路径（page/x.js、vendor/svg/x.svg），不是 URL；URL 形式由 plugin.mjs 自己加前导斜杠。别改这个格式——守卫与插件都按它剥前缀。"
   }
 }

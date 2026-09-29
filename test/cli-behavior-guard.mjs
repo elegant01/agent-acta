@@ -90,8 +90,14 @@ const line = (r, re) => (out(r).split('\n').find(l => re.test(l)) || '（没有�
 const sha = p => { try { return crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; } };
 
 let fail = 0;
-const ok = (n, c, extra = '') => { if (!c) fail++; console.log((c ? '  ✓ ' : '  ✗ ') + n + (extra ? '  ' + extra : '')); };
+// 失败落在哪一节。收尾那句原来一律写「老 CLI 的行为被改动了」，可资产账对不上、Origin 闸松了
+// 都不代表 CLI 行为变了 —— 主语写错会把人送去查错地方。所以按节记账，收尾只说「落在哪几类」，
+// 现场交给每条断言自己的 detail（缺=/多=、status=…、哪条旗标丢了都在那行里）。
+const failedSections = new Set();
+let section = '(未分节)';
+const ok = (n, c, extra = '') => { if (!c) { fail++; failedSections.add(section); } console.log((c ? '  ✓ ' : '  ✗ ') + n + (extra ? '  ' + extra : '')); };
 const note = (s) => console.log('     ' + s);
+const head = (label) => { section = label.split('：')[0]; console.log('\n' + label); };
 
 // 隔离 profile 一：CLI 契约与「纯查询」用（跑完必须仍然没有数据目录）
 const pQuery = mkProfile('query');
@@ -140,7 +146,7 @@ const isFallback404 = (r) => r.status === 404 && r.body.trim() === 'not found';
 
 try {
   // ================= [1] CLI 契约 =================
-  console.log('\n[1] CLI 契约：退出码 + 关键标记');
+  head('[1] CLI 契约：退出码 + 关键标记');
   const help = run(['--help'], pQuery);
   ok('--help 退出码 0', help.status === 0, 'exit=' + help.status);
   const missingFlags = KNOWN_FLAGS.filter(f => !out(help).includes(f));
@@ -193,7 +199,7 @@ try {
   // ================= [2] 零副作用不变量 =================
   // 源码 :3468 那句「纯查询，不能有任何副作用」是承诺。--archive 不在这一组里：它本来就要搬数据 +
   // 建目录（runArchiveCli 头三行），不是纯查询。
-  console.log('\n[2] 零副作用：纯查询命令不建数据目录、不改已有文件');
+  head('[2] 零副作用：纯查询命令不建数据目录、不改已有文件');
   ok('上面那一批纯查询跑完，隔离 profile 里**没有**出现数据目录',
     !fs.existsSync(dataDirOf(pQuery)), dataDirOf(pQuery));
 
@@ -213,7 +219,7 @@ try {
     fs.readdirSync(dNoop).join(' ') || '(空)');
 
   // ================= [3] 参数校验 =================
-  console.log('\n[3] 参数校验：认不出来的参数不能静默变成「起一个前台服务」');
+  head('[3] 参数校验：认不出来的参数不能静默变成「起一个前台服务」');
   const typo = run(['--versoin'], pQuery);
   ok('未知旗标退出码 2', typo.status === 2, 'exit=' + typo.status);
   ok('未知旗标点名是哪个参数', has(typo, /不认识的参数：--versoin/), line(typo, /不认识的参数/));
@@ -227,7 +233,7 @@ try {
   // ================= [4] --doctor 只读不变量 =================
   // doctor-test.mjs 把这条守得很细；这里留一份**紧凑版**，因为搬家（Step 1）动的正是 doctor 依赖的
   // 那批路径常量与 SELF_PATH —— 守卫要能自己独立地喊出来，而不是等另一个脚本红。
-  console.log('\n[4] --doctor 只读：跑完配置 / 索引一个字节都不该变');
+  head('[4] --doctor 只读：跑完配置 / 索引一个字节都不该变');
   const before = { cfg: sha(CFG_DOC), legacy: sha(legacyCfg), idx: sha(IDX_DOC), bad: sha(BAD_IDX), old: sha(OLD_IDX) };
   const doc = run(['--doctor'], pDoctor);
   ok('--doctor 有失败项时退出码 1（坏索引片那条是 fail）', doc.status === 1, 'exit=' + doc.status);
@@ -249,7 +255,7 @@ try {
   // 它真的会被派发到），而是拿**导出的表**跟固化清单逐条对账 —— 表就是 handle() 派发给谁的那一张。
   // 抽表前这里没有这一节：路由只在 [6] 里被「打一遍」，而「打了 33 条」证明不了「表里就这 33 条」，
   // 插件壳 register 用的却是清单 —— 两边各数一遍正是「插件悄悄少挂一条」的成因。
-  console.log('\n[5] 路由表一致性：core/service.mjs 导出的表 ≡ routes.expected.json；assets 清单 ≡ 盘上文件');
+  head('[5] 路由表一致性：导出的表 ≡ routes.expected.json；assets 清单 ≡ 盘上文件');
   const tableRun = spawnSync(process.execPath, [path.join(TDIR, 'lib', 'routes-of.mjs')],
     { encoding: 'utf8', timeout: 60000, windowsHide: true });
   let table = null;
@@ -294,34 +300,55 @@ try {
       Array.isArray(table.modes) && table.modes.join() === 'cli,lib,hosted');
   }
 
-  // 资产清单（routes.expected.json 的 assets 段）：prefix 路由在真宿主上不生效，24 个静态文件只能靠
-  // 「一条 exact 资产路由 + ?p=」白名单一个个递。所以这份清单**三向**对账：
-  //   ① 清单里每条都真在盘上（少了 = hosted 面板白屏/样式全丢）
-  //   ② 主页引用的每个 /page/* 都在清单里（漏登记的组件在 hosted 里 404）
-  //   ③ page/ 与 vendor/ **顶层**文件集合与清单全等（加了文件不来登记就红 —— 那正是「悄悄少挂」）
+  // 资产清单（routes.expected.json 的 assets 段，78 条）：prefix 路由在真宿主上不生效，
+  // 静态文件只能**逐个注册成 exact**，所以这份清单就是那条资产路由的白名单与对账表。
+  // 三向对账：
+  //   ① 清单里每条都真在盘上（少了 = hosted 面板白屏 / 样式全丢）
+  //   ② 目录**递归**全集 ≡ 清单（加了文件不来登记就红 —— 那正是「悄悄少挂一条」）
+  //   ③ 主页引用的每个 /page/* 都在清单里（第二向，防漏挂）
   // 只比**文件名**不比 size：size 一变（改一行页面代码）就红，那是第二个指纹陷阱，红三次就没人看了。
   const assets = manifest.assets || { page: [], vendor: [] };
   const assetPaths = [...assets.page, ...assets.vendor].map(a => a.p);
   const gone = assetPaths.filter(p => !fs.existsSync(path.join(PKG, p)));
   ok('assets 清单的 ' + assetPaths.length + ' 个文件都在盘上', gone.length === 0, gone.join(' ') || (assets.count ? '清单自报 ' + assets.count.total : ''));
-  const listPage = fs.readdirSync(path.join(PKG, 'page')).filter(n => /\.(js|css)$/.test(n)).sort();
-  const listVendor = fs.readdirSync(path.join(PKG, 'vendor'))
-    .filter(n => fs.statSync(path.join(PKG, 'vendor', n)).isFile()).sort();
+  // ② 递归列（readdirSync withFileTypes 下钻目录）。**必须递归**：图标在 vendor/svg/ 下（54 个），
+  //    只看顶层的话它们既不在清单的可见部分、也不在盘上列表里 —— 两边一起错、断言还绿，
+  //    正是「检查被削弱」那个形状（不报错，只是不再拦任何东西）。2026-09-29 插件侧把清单从
+  //    24 条扩到 78 条（vendor 递归含图标）时，这一步不跟着递归就会红成「缺 svg/…」。
+  //    这也是**唯一能守住图标的那一向**：它们在 src/href 里根本不存在（page/shared.js 运行时拼
+  //    'vendor/svg/' + 名字），引用扫描看不见它们 ⇒ 图标只能靠「目录全集 ≡ 清单」这一条兜。
+  const listFiles = (root) => {          // 递归列常规文件，返回相对 root 的 posix 风格路径
+    const acc = [];
+    const walk = (d, pre) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const rel = pre ? pre + '/' + e.name : e.name;
+        if (e.isDirectory()) walk(path.join(d, e.name), rel);
+        else if (e.isFile()) acc.push(rel);
+      }
+    };
+    walk(root, '');
+    return acc.sort();
+  };
+  const listPage = listFiles(path.join(PKG, 'page'));
+  const listVendor = listFiles(path.join(PKG, 'vendor'));
+  // 清单的键是**包根相对路径**（page/x.js / vendor/svg/x.svg），不是 URL 形式 —— 剥掉目录前缀再比。
   const assetPage = assets.page.map(a => a.p.replace(/^page\//, '')).sort();
   const assetVendor = assets.vendor.map(a => a.p.replace(/^vendor\//, '')).sort();
   const diff = (a, b) => '缺=' + (b.filter(x => !a.includes(x)).join(',') || '无') + ' 多=' + (a.filter(x => !b.includes(x)).join(',') || '无');
-  ok('page/ 顶层文件集合 ≡ assets.page（' + listPage.length + ' 个）', listPage.join() === assetPage.join(), diff(listPage, assetPage));
-  ok('vendor/ 顶层文件集合 ≡ assets.vendor（' + listVendor.length + ' 个）', listVendor.join() === assetVendor.join(), diff(listVendor, assetVendor));
-  // ② 用**主页正文**里真实的 /page/ 引用去比，而不是拿目录列表比 —— 目录里可能有没人引用的孤儿文件，
-  //    而这里要守的是「面板真的会去拉的每一个文件都得在白名单里」。
+  ok('page/ 递归全集 ≡ assets.page（' + listPage.length + ' 个）', listPage.join() === assetPage.join(), diff(listPage, assetPage));
+  ok('vendor/ 递归全集 ≡ assets.vendor（' + listVendor.length + ' 个，含 svg/ 下的图标）',
+    listVendor.join() === assetVendor.join(), diff(listVendor, assetVendor));
+  // ③ 第二向：用**主页正文**里真实的 /page/ 引用去比，而不是拿目录列表比 —— 目录里可能有没人引用的
+  //    孤儿文件，而这里要守的是「面板真的会去拉的每一个文件都得在白名单里」。
+  //    它**守不住图标**（见上），所以它是补充而不是替代：漏挂组件时它比 ② 更早、更准地指出是哪一条。
   const pageRefs = [...new Set([...fs.readFileSync(PAGE_HTML, 'utf8').matchAll(/(?:src|href)="\/page\/([^"]+)"/g)].map(m => m[1]))].sort();
   const notListed = pageRefs.filter(n => !assetPage.includes(n));
-  ok('主页引用的 ' + pageRefs.length + ' 个 /page/* 全在清单里', notListed.length === 0, notListed.join(' '));
+  ok('主页引用的 ' + pageRefs.length + ' 个 /page/* 全在清单里（第二向，图标不在引用里）', notListed.length === 0, notListed.join(' '));
   ok('清单自报的条数与实际一致（page ' + assets.count.page + ' + vendor ' + assets.count.vendor + ' = ' + assets.count.total + '）',
     assets.count.total === assetPaths.length && assets.count.page === assetPage.length && assets.count.vendor === assetVendor.length);
 
   // ================= [6] 路由可达性 =================
-  console.log('\n[6] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
+  head('[6] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
   // 端口被占就先说清楚再退：这时下面每条断言都会红成一片，读的人会去查根本不存在的路由问题。
   // 「守卫红了三次就没人理它」正是这么开始的 —— 拒绝跑 > 跑出一堆假红。
   let busy = false;
@@ -433,7 +460,7 @@ try {
   //   · 只测 hosted 放行 → 看不出来「闸门被改松」（把判据改成永远放行也会绿）
   //   · 只测 cli 拒绝   → 看不出来「闸门被改死」（把端口写死就红不了 hosted 那半边）
   // 所以下面是同一句话的两半边：hosted 放行宿主端口的 Origin、cli 仍然只认自己的端口。
-  console.log('\n[7] Origin 闸：hosted 收宿主的 Origin（端口不限）/ cli 仍然只认同端口');
+  head('[7] Origin 闸：hosted 收宿主的 Origin（端口不限）/ cli 仍然只认同端口');
   // POST /api/settings 是 13 处写路径里**副作用最轻**的一条（只写 scanMs/idleExitMs），
   // 而且它就在第一行判 badOrigin —— 拿它验闸门不会顺手改坏别的东西。
   const SETTINGS_BODY = JSON.stringify({ scanMs: 3000 });
@@ -501,7 +528,14 @@ try {
   else { try { fs.rmSync(work, { recursive: true, force: true }); } catch {} }
 }
 
+// 收尾只报「失败落在哪几类」+ 指路，不替人下结论。原来那句一律写「老 CLI 的行为被改动了」——
+// 可资产账对不上、路由表漂了、Origin 闸松了，没有一条等于 CLI 行为变了；把主语写错，
+// 读的人会拿着「搬家改坏了行为」去查一个根本没动过的地方（这次 assets 扩到 78 条就是这种情形：
+// 红的是清单与盘上对不上，CLI 那边一个字节都没改）。
 console.log(fail
-  ? '\n✗ ' + fail + ' 项失败（老 CLI 的行为被改动了 —— 搬家不许改行为，见 claude-step.md §0）'
+  ? '\n✗ ' + fail + ' 项失败，落在：' + [...failedSections].join(' / ') +
+    '\n  现场在每条 ✗ 自己的 detail 里（缺=/多=、status=…、哪条旗标/路由丢了都写在那行）。' +
+    '\n  这七类各管一摊：契约与参数校验红了才叫「老 CLI 行为变了」；路由表/资产账/Origin 闸红了' +
+    '多半是清单与代码对不上，见 claude-step.md §0.5 更正 5 / 更正 6。'
   : '\n✓ CLI 行为守卫：契约 / 零副作用 / 参数校验 / --doctor 只读 / 路由表一致性 / 路由可达性 / Origin 闸 七类不变式成立');
 process.exit(fail ? 1 : 0);
