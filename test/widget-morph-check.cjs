@@ -4,6 +4,10 @@
 // morph-out 形变在**窗口还是卡片大小时**发生、窗口跳变藏在形变末尾；② 用真输入事件点球，
 // 确认窗口先放大、morph-in 在新窗口里播、#wrap 从球心长回整张卡。
 // 用法：node test/widget-morph-check.cjs
+// ⚠️ 用 CDP 合成事件测「拖球」时的坑（2026-09-28 踩过）：Input.dispatchMouseEvent 的 x/y 是
+// 视口坐标，而窗口在拖动中一直在动 —— 固定视口坐标会让 screenY 随窗口位移反馈累积，
+// 球会飞出屏幕（实测拖到 y=-2396）。正确做法：每步先读 window.screenX/Y，
+// 按「期望屏幕坐标 - 当前窗口屏幕坐标」换算当步的视口坐标再发。
 const CDP = 'http://127.0.0.1:9333';
 
 async function main() {

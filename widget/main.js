@@ -118,7 +118,11 @@ ipcMain.on('float-mode', (e, mode) => {
       win.setBounds({ x: b.x + b.width - BALL_SIZE, y: b.y + b.height - BALL_SIZE, width: BALL_SIZE, height: BALL_SIZE });
     } else {
       const c = state.cardBounds || { width: 324, height: 404 };
-      win.setBounds({ x: b.x + b.width - c.width, y: b.y + b.height - c.height, width: c.width, height: c.height });
+      // 球能被拖到屏幕顶边/左边：锚右下角还原会让卡片顶（= 唯一拖柄所在的顶栏）探出屏外，
+      // 卡片就此拖不回来（2026-09-28 用户撞上：球贴顶边展开，卡片上半截在屏外）。
+      // 夹回工作区；球在屏内时 placeWithin 是恒等，不动「从球的位置长回来」的落点。
+      const p = placeWithin(b.x + b.width - c.width, b.y + b.height - c.height, c.width, c.height);
+      win.setBounds({ x: p.x, y: p.y, width: c.width, height: c.height });
       win.setMinimumSize(230, 160);   // 还原卡片模式的下限
     }
   } else if (mode === 'card') win.setMinimumSize(230, 160);

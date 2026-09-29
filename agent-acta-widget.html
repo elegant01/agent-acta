@@ -75,7 +75,7 @@ html.float .stat-sub{font-size:10.5px}
 html.float #stats .tin{text-shadow:0 0 8px rgba(125,211,252,.55);font-weight:700}
 html.float #stats .tout{text-shadow:0 0 8px rgba(251,146,60,.55);font-weight:700}
 html.float #stats .tcache{font-weight:700}
-html.float #feed{padding:5px 6px 16px}  /* 底部留位给拖拽柄 */
+html.float #feed{padding:5px 6px 16px;user-select:none}  /* 底部留位给拖拽柄；user-select:none —— 列表区整片是拖窗把手（见 JS feed 那段），不禁掉选择一拖就糊一片蓝 */
 /* 卡片布局口径对齐根目录 gemini-code demo（列表项三段式）：
    r1 左右分栏 —— 左「灯 + agent + 型号徽标」、右端时间（DOM 里 time 仍在灯后，float 用 order 挪行尾，
    不动 DOM 是为了普通模式保持原样）；卡内边距 10/12、卡距 10（demo p-3 / space-y-2.5 按 324px 窗宽缩一档）；
@@ -678,6 +678,37 @@ if (FLOAT && window.floatApi) {
       window.removeEventListener('pointercancel', up);
       window.removeEventListener('blur', up);
       if (!moved) expandCard();   // 原地松开 = 点击 = 长回卡片（带形变动画）
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('blur', up);
+  });
+
+  // 列表区拖拽整窗（2026-09-28 用户点名：原本只有顶栏能拖，列表区大得多、更好抓）。
+  // 不用 app-region:drag —— 那是系统级命中测试，卡片的悬停效果会整片死掉；
+  // 走和球同一路：pointer 增量报给壳，4px 阈值分开「按住拖」与「原地松开」（松开不做任何事，
+  // 列表本来就没有点击行为）。副作用：列表文字不可选中（user-select:none），要复制去面板页。
+  feed.addEventListener('pointerdown', e => {
+    if (mode === 'ball' || (e.button !== undefined && e.button !== 0)) return;  // 球模式 feed 本就隐藏；只认左键
+    const sx = e.screenX, sy = e.screenY;
+    let moved = false, live = true;
+    window.floatApi.dragBegin();
+    const move = ev => {
+      if (!live) return;
+      if (ev.isTrusted && ev.buttons !== undefined && !(ev.buttons & 1)) return;   // 没按着就不算拖
+      const dx = ev.screenX - sx, dy = ev.screenY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      moved = true;
+      window.floatApi.dragBy(dx, dy);
+    };
+    const up = () => {
+      if (!live) return;
+      live = false;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('blur', up);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
