@@ -18,9 +18,13 @@
 //   [5] **路由表一致性**（Step 2 新增）：core/service.mjs **导出的路由表** ≡ routes.expected.json，
 //       并叠加 assets 清单 ≡ page/ + vendor/ 盘上文件的**三向对账**。
 //       为什么不是「源码字符串匹配」：那种写法只能证明「源码里有一行长得像路由」，证明不了它真会被
-//       派发到。表是 handle() 派发用的那一张，对账才有意义（插件壳 register 的也是它这一份）。
+//       派发到。表是 handle() 派发用的那一张，对账才有意义。
+//       **更正（2026-09-29，I11 批 2）**：这里原来写的是「插件壳 register 的也是它这一份」—— 不对。
+//       插件注册的是「表 − 它的 DENY + 它自己加的 entry + 78 个静态文件」这一份，跟 core 那张表差着
+//       五条。那句想当然的话，正是「插件悄悄少挂一条 API 仍然静默」这个盲区的来源：守住了 core 这半边，
+//       插件那半边没人看。所以本节补了第三向（见下方），拿插件导出的纯函数 hostedRouteSpecs() 对数。
 //       资产的 size 字段**刻意不比** —— 改一行页面代码就红的那种断言是第二个指纹陷阱。
-//       [5] 管「表里有什么」，[6] 管「表里的东西真的能被访问到」，两边缺一不可。
+//       [5] 管「表里有什么」与「插件挂了什么」，[6] 管「表里的东西真的能被访问到」，两边缺一不可。
 //   [6] **路由可达性**：真起服务，按 routes.expected.json 逐类打一遍。
 //   [7] **Origin 闸**（Step 2 补丁新增）：hosted 放行宿主的 Origin（端口不限）、cli 只认同端口。
 //       **两半边必须同时绿** —— 只测一边的话，「闸门被改松」与「闸门被改死」都看不出来。
@@ -255,7 +259,7 @@ try {
   // 它真的会被派发到），而是拿**导出的表**跟固化清单逐条对账 —— 表就是 handle() 派发给谁的那一张。
   // 抽表前这里没有这一节：路由只在 [6] 里被「打一遍」，而「打了 33 条」证明不了「表里就这 33 条」，
   // 插件壳 register 用的却是清单 —— 两边各数一遍正是「插件悄悄少挂一条」的成因。
-  head('[5] 路由表一致性：导出的表 ≡ routes.expected.json；assets 清单 ≡ 盘上文件');
+  head('[5] 路由表一致性：导出的表 ≡ routes.expected.json；assets 清单 ≡ 盘上文件；插件注册集合 ≡ 表 − DENY + EXTRA + 静态');
   const tableRun = spawnSync(process.execPath, [path.join(TDIR, 'lib', 'routes-of.mjs')],
     { encoding: 'utf8', timeout: 60000, windowsHide: true });
   let table = null;
@@ -346,6 +350,50 @@ try {
   ok('主页引用的 ' + pageRefs.length + ' 个 /page/* 全在清单里（第二向，图标不在引用里）', notListed.length === 0, notListed.join(' '));
   ok('清单自报的条数与实际一致（page ' + assets.count.page + ' + vendor ' + assets.count.vendor + ' = ' + assets.count.total + '）',
     assets.count.total === assetPaths.length && assets.count.page === assetPage.length && assets.count.vendor === assetVendor.length);
+
+  // ---- [5] 第三向：**插件侧**注册集合（I11 批 2） ----
+  // 前两向守的是 core 导出的表与盘上资产；可插件往宿主注册的**不是**那张表，而是
+  //   表 − HOSTED_DENY + HOSTED_EXTRA + 静态文件
+  // 这一份（宿主里不该有 /api/shutdown 那四条，静态文件在真宿主上只能逐个注册成 exact）。
+  // 「少挂一条」在插件侧是**静默**的：面板少个功能，没有别的信号 —— 所以这一面必须有人数。
+  //
+  // 数注册**不能**去驱动 apply()：那会真跑 start({mode:'hosted'})，等于在用户机器上多出一个索引写者
+  //（2026-09-29 我这么试过一次，约 2 秒，事后 mtime 无法归因）。所以只读它的纯函数 hostedRouteSpecs()。
+  const hostRun = spawnSync(process.execPath, [path.join(TDIR, 'lib', 'hosted-routes-of.mjs')],
+    { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  let hosted = null;
+  try { hosted = JSON.parse(String(hostRun.stdout || '').trim().split('\n').pop()); } catch {}
+  ok('取得到插件侧的路由集合（test/lib/hosted-routes-of.mjs）', !!hosted && Array.isArray(hosted.specs),
+    hosted ? '' : (out(hostRun).slice(-300) || '（子进程没有输出）'));
+  if (hosted) {
+    const specPaths = hosted.specs.map(s => s.path);
+    const specSet = [...new Set(specPaths)];
+    // 应等数由三样**现算**出来，不抄常量：core 的表（本轮已跟清单对过账）+ 插件自己的 DENY/EXTRA + 资产清单。
+    // 任何一样变了而插件没跟上，这条就红 —— 这正是「少挂一条」那个静默失效的正面判据。
+    const wantCount = hosted.routes.length - hosted.deny.length + hosted.extra.length + assetPaths.length;
+    ok('插件注册集合条数 ≡ ROUTES − DENY + EXTRA + 静态文件（应为 ' + wantCount + ' 条）',
+      specPaths.length === wantCount,
+      '实为 ' + specPaths.length + '（' + hosted.routes.length + ' − ' + hosted.deny.length + ' + '
+      + hosted.extra.length + ' + ' + assetPaths.length + '）');
+    // 重复的 (kind,path) 会让宿主 register 直接抛错 —— 插件**整个加载不上**，不是少一个功能。
+    const specDupes = [...new Set(specPaths.filter((p, i) => specPaths.indexOf(p) !== i))];
+    ok('插件注册集合无重复', specDupes.length === 0, specDupes.join(' '));
+    const denyLeak = hosted.deny.filter(p => specSet.includes(p));
+    ok('DENY 的 ' + hosted.deny.length + ' 条一条都不在注册集合里',
+      denyLeak.length === 0, denyLeak.length ? '漏进来了: ' + denyLeak.join(' ') : hosted.deny.join(' '));
+    // 条数对得上仍挡不住「换了一条」（少挂 A、多挂 B，条数照样平）。所以成员也要逐条对：
+    // 这里就是 hostedRouteSpecs() 那张实现表的对账面 —— 缺=插件少挂了，多=挂了不该挂的
+    //（比如哪天有人把 DENY 里某条又加了回去）。
+    const wantSet = [...new Set([
+      ...hosted.routes.filter(p => !hosted.deny.includes(p)),
+      ...hosted.extra,
+      ...assetPaths.map(p => '/' + p),   // 清单里存的是包根相对路径（page/x.js），URL 形式要补前导斜杠
+    ])].sort();
+    const missSpec = wantSet.filter(p => !specSet.includes(p));
+    const extraSpec = specSet.filter(p => !wantSet.includes(p));
+    ok('插件注册集合 ≡ 逐条算出来的应等集合（缺=' + (missSpec.join(' ') || '无') + '，多=' + (extraSpec.join(' ') || '无') + '）',
+      missSpec.length === 0 && extraSpec.length === 0 && specSet.length === wantSet.length);
+  }
 
   // ================= [6] 路由可达性 =================
   head('[6] 路由可达性：真起服务，按 routes.expected.json 的 probe 分类逐条打');
