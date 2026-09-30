@@ -59,6 +59,12 @@ ok('注册的条数 = 纯函数说应有的条数（' + want.length + '）', rou
 ok('入口与资产这两条 EXTRA 各只挂了一份', HOSTED_EXTRA.every(p => routes.has('exact ' + p)), HOSTED_EXTRA.join(' '));
 ok('入口挂的不是 passthrough（否则 core 会答 404）',
   routes.get('exact ' + ENTRY_PATH) !== routes.get('exact /api/version'));
+// 这条是「DSH 每次开机 authentication failed」的守门：宿主把认证兜底挂在 '/'（GET /?token=… 换 303 + set-cookie），
+// 而 exact 优先于兜底 ⇒ 插件只要把 '/' 挂上，那一问就由面板 HTML 200 应答（无 cookie），壳直接起不来。
+ok('绝不注册 exact /（宿主认证兜底位要让给它）', !routes.has('exact /'),
+  'DENY 里有 / 吗：' + mod.HOSTED_DENY.includes('/'));
+ok('入口递 HTML 不靠注册 /（是 deliver 内部改 req.url 借 core 的路由）',
+  !routes.has('exact /') && !!routes.get('exact ' + ENTRY_PATH));
 
 const srv = http.createServer((req, res) => {
   const h = routes.get('exact ' + new URL(req.url, 'http://x').pathname);

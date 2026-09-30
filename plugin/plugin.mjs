@@ -16,11 +16,16 @@ import {
 export const name = 'agent-acta';
 export const inject = ['webServer'];
 
-// 宿主里不该存在的三条：退进程 / 起 Electron 壳 / 弹 UAC 抓密钥。
+// 宿主里不该存在的四条：退进程 / 起 Electron 壳 / 弹 UAC 抓密钥 / 悬浮球壳。
 // 它们在 core 的路由表里照旧存在（CLI 要用），只是不给宿主注册。
 // 导出是给守卫对的：test/cli-behavior-guard.mjs 断言「插件实际注册的集合 ≡ ROUTES − DENY + EXTRA」。
 // 不导出的话，「插件悄悄少挂一条 API」这条红线只守住了 core 那半边。
-export const HOSTED_DENY = ['/api/shutdown', '/api/client', '/api/trae/capture-key', '/widget'];
+//
+// '/' 也必须让出去：宿主 webServer 的兜底位（dsh-host-frontend-static）在上面挂的是
+// authorizeIndex —— 壳启动时拿 GET /?token=… 换 303 + set-cookie 才算认证过。
+// exact 路由优先于兜底位，插件一旦把 '/' 挂成 exact，这一问就由面板 HTML 200 应答（无 cookie），
+// 壳直接判「Desktop Host authentication failed」⇒ DSH 每次开机都起不来（2026-09-30 实测）。
+export const HOSTED_DENY = ['/', '/api/shutdown', '/api/client', '/api/trae/capture-key', '/widget'];
 // 面板的唯一入口路径：两支（A 说明页 / hosted 递面板 HTML）都挂在这一条上，
 // client.js 的 iframe src 就是它 —— 两支换路不换路径，才不会出现「图标点了但 404」。
 export const ENTRY_PATH = '/api/agent-acta/entry';

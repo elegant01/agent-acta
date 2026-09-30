@@ -453,14 +453,22 @@ agent-acta 面板用的是自家深色配色（悬浮卡片/面板的深色玻�
 | 注册 | `HOSTED_EXTRA` 那几条在 passthrough 循环里先 `continue` 再单独挂 —— 重复 `(kind,path)` 是 throw + **先注册的赢**，晚一步永远轮不到（302 那次就是这么坏的） |
 | apply() | 改成 `return ctx.inject(…)`：否则 await 不到注册挂完，测试会对着空注册表**静默空跑** |
 
-条数 108 → **109**（+1 条 `ASSET_PATH`）。守卫 [5] 的应等数是**现算**的（`ROUTES − DENY + EXTRA + 静态`），所以它跟着绿、一个字没改。
+条数 108 → **109**（+1 条 `ASSET_PATH`），然后 **降回 108** —— 见下面那条 `'/'`。守卫 [5] 的应等数是**现算**的（`ROUTES − DENY + EXTRA + 静态`），所以它跟着动、一个字没改。
+
+**⚠⚠ 插件绝不能注册 `exact /`（09-30 实测：这条会让 DSH 每次开机起不来）**
+宿主的认证兜底位在 `/` 上挂 `authorizeIndex`（`dsh-host-frontend-static`）—— 壳启动时拿 `GET /?token=…` 换 **303 + set-cookie** 才算认证过。
+而 **exact 优先于兜底位** ⇒ 插件一把 `/` 挂成 exact，那一问就由面板 HTML 200 应答（没有 cookie），壳直接判 `Desktop Host authentication failed`。
+⇒ `'/'` 已进 `HOSTED_DENY`（core 的路由表照旧留着它，CLI 那支还要用）。**入口递 HTML 不依赖注册 `/`**：
+`deliver()` 是在插件自己那条 `/api/agent-acta/entry` 里临时改 `req.url='/'` 借 core 的路由，宿主注册表里没有 `/`。
+旁证（现在还能自己打）：`curl http://127.0.0.1:19387/` → **401 `dsh web authentication required`**，那就是宿主的兜底在工作。
 
 新增两份验收（接进 selftest 的 `cli` 组）：
 - `test/plugin-delivery-test.mjs`（静态、不起服务）：改写覆盖率、改写产物可达、svg 改写是 no-op、白名单挡穿越。
-- `test/plugin-hosted-test.mjs`（**隔离端口 14631 + mkdtemp 数据目录**才驱动 `apply()`）：109 条注册、入口 200 且非 302、
-  资产与品牌图标真取到、400 那一圈、Origin 闸按**写操作**验（外来 403 / dsh-app 与无 Origin 放行）、不写 pid、effect 收尾撤干净。
-  ⇒ 六类全绿。上面「未验三件」里的 CSP/302 与 SSE·写闸两件**在离线状态下答掉了**，真宿主上只剩两问：
-  Vue3 面板在 iframe 里渲染对不对、以及 109 条里有没有跟宿主撞名的（撞了表现为个别路由被抢，不是插件不加载）。
+- `test/plugin-hosted-test.mjs`（**隔离端口 14631 + mkdtemp 数据目录**才驱动 `apply()`）：108 条注册、**`exact /` 必须不在表里**、
+  入口 200 且非 302、资产与品牌图标真取到、400 那一圈、Origin 闸按**写操作**验（外来 403 / dsh-app 与无 Origin 放行）、不写 pid、effect 收尾撤干净。
+
+**✅ 真宿主已验通（09-30，用户回报「有了 显示了」）**：`--stop` → 彻底退出 DSH → 重开 → 点图标 = 真 Vue3 面板在 iframe 里渲染，
+同源递 HTML + `?p=` 中转这条路成立。上面「未验三件」全部答完（CSP/302 那件的答案是：302 这条路本来就不可用，改掉即可）。
 
 ---
 
