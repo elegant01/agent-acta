@@ -432,6 +432,36 @@ agent-acta 面板用的是自家深色配色（悬浮卡片/面板的深色玻�
 - **仍然没验到的三件**：hosted 分支那条 `302 → http://127.0.0.1:<动态口>` 会不会被父文档 CSP 挡（iframe 从 `dsh-app://` 跳到 http origin，跟本轮这条同源递 HTML 不是同一件事）；
   108 条注册里与宿主撞名的；写操作与 SSE 在新 Origin 闸下的实际表现。这三件都要用户暂时 `agentacta --stop` 才能开。
 
+**⚠ 第七轮（09-30）：302 那一支真的坏了，修法已落源树（下面这段取代上面那条「未验」**
+
+用户 `--stop` 后重启 DSH，回报「图标点了但 iframe 空白」。先记一件账：**另一路会话的汇报不可用** ——
+它写的三条「已修」（入口直接递 HTML / 加 CSP meta / 静态资源注册已修好）在本机任何文件上都不存在：
+源树 HEAD 就是 `5350350` 且工作区干净，`core/service.mjs`、`plugin/*`、`package.json` 与 profile 里那份安装件逐字节一致，
+全项目搜不到 `Content-Security-Policy` 字样，`hostedRouteSpecs()` 仍是 108 条（不是它说的 31 条）。
+
+它的诊断里有一条**方向错**，而且比空白更要紧：`/page/*`、`/vendor/*` 在浏览器侧 404 **不是注册问题**
+（上一轮 curl 宿主 http 口就是 200，这条 §8.6 已经记过）。根因还是 `dsh-app://app` 只代理 `/api/*`
+⇒ **只改入口不够**，页面里那 23 处绝对引用必须一起搬进 `/api` 命名空间。
+
+落地形态（只动 `plugin/plugin.mjs`，core 一行没碰）：
+
+| 项 | 内容 |
+|---|---|
+| 入口 | `ENTRY_PATH` 不再 302，由它**同源递面板 HTML**：借 core 的 `/` 路由发，插件不复制第二套模板注入 |
+| 资产 | 新增 `ASSET_PATH = /api/agent-acta/asset?p=page/x.js`，把 `?p=` 翻译回 `/page/…`、`/vendor/…` 后仍交 core 的 `routePageFile`/`routeVendor`（防穿越、MIME、no-store 只有一份） |
+| 改写 | 递送时把**紧跟引号**的 `/page/`、`/vendor/` 换成资产形式。只认引号后面那一处，所以注释与报错文案里的路径字样不动，而 `page/shared.js:234` 那种 `'/vendor/svg/' + name` 运行时拼接**照样覆盖** |
+| 注册 | `HOSTED_EXTRA` 那几条在 passthrough 循环里先 `continue` 再单独挂 —— 重复 `(kind,path)` 是 throw + **先注册的赢**，晚一步永远轮不到（302 那次就是这么坏的） |
+| apply() | 改成 `return ctx.inject(…)`：否则 await 不到注册挂完，测试会对着空注册表**静默空跑** |
+
+条数 108 → **109**（+1 条 `ASSET_PATH`）。守卫 [5] 的应等数是**现算**的（`ROUTES − DENY + EXTRA + 静态`），所以它跟着绿、一个字没改。
+
+新增两份验收（接进 selftest 的 `cli` 组）：
+- `test/plugin-delivery-test.mjs`（静态、不起服务）：改写覆盖率、改写产物可达、svg 改写是 no-op、白名单挡穿越。
+- `test/plugin-hosted-test.mjs`（**隔离端口 14631 + mkdtemp 数据目录**才驱动 `apply()`）：109 条注册、入口 200 且非 302、
+  资产与品牌图标真取到、400 那一圈、Origin 闸按**写操作**验（外来 403 / dsh-app 与无 Origin 放行）、不写 pid、effect 收尾撤干净。
+  ⇒ 六类全绿。上面「未验三件」里的 CSP/302 与 SSE·写闸两件**在离线状态下答掉了**，真宿主上只剩两问：
+  Vue3 面板在 iframe 里渲染对不对、以及 109 条里有没有跟宿主撞名的（撞了表现为个别路由被抢，不是插件不加载）。
+
 ---
 
 ### 8.7 探针插件怎么装载的（一次性，不是交付物）

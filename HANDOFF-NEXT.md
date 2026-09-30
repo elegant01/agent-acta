@@ -5,12 +5,14 @@
 
 ## 一、进度一句话
 
-claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 项全绿）；插件侧 **批 2/3 已提交（`80d4f1f`，未推）**、
-**批 4 已装进 DSH profile 并 A 分支端到端验通**（09-30：侧栏图标在、点开出说明页、`cliProbe` 真打到了 14570）。
+claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 2/3 已提交（`80d4f1f` 起，未推）**。
+`selftest --cli` 现在 **43 项全绿**（09-30 加了插件那两份验收：`plugin-delivery-test` / `plugin-hosted-test`）。
+**A 分支已在真 DSH 上端到端验通**（侧栏图标在、点开出说明页、`cliProbe` 真打到了 14570）；
+**hosted 分支离线端到端也验通了**（隔离端口 + 临时数据目录驱动 `apply()`，六类成立），但它原来那条 302 被真宿主跨源拦死，
+已改成**入口同源递 HTML + `/api/agent-acta/asset?p=…` 中转静态**（PLAN §8.6 第七轮，注册数 108→109）。
 中途那次 **not found** 的原因是 A 分支注册的是
-`/api/agent-acta-panel` 而客户端 iframe 指向 `/api/agent-acta/entry`（两边各写各的）。已抽成 `plugin/plugin.mjs`
-导出的 `ENTRY_PATH` 单一来源，两个分支都用它，修复已提交（`80d4f1f`）也同步进了 profile 里那份安装件。
-**剩下的只有 hosted 那一支**，它要用户暂时 `agentacta --stop`。
+`/api/agent-acta-panel` 而客户端 iframe 指向 `/api/agent-acta/entry`（两边各写各的）—— 已抽成 `ENTRY_PATH` 单一来源。
+**真宿主上只剩**：Vue3 面板在 iframe 里渲染对不对、109 条里有没有跟宿主撞名的。
 
 ## 二、账（先对这张表，别把东西弄丢）
 
@@ -27,12 +29,12 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 �
 
 1. ~~**装载验**~~ **✅ 09-30 已通过**：侧栏图标在、点开出的是 A 分支说明页，且页面里回填的 `2.14.1 / a5e72be2c16c`
    跟 `curl 127.0.0.1:14570/api/version` 一致 ⇒ `cliProbe` 在真环境命中。证据在 PLAN §8.6 第六轮。
-2. **hosted 验**（**要用户先跑 `agentacta --stop`，谁都不能自己停那个服务**）—— 三件至今没验到：
-   ⚠ 顺序有讲究：`cliProbe()` 只在 `apply()` 里跑**一次**，走 A 还是 hosted 是**插件装载那一刻定死的**。
-   ⇒ 只 `--stop` 不重开 DSH，面板会**停在说明页不动**（不是 bug）。要按：`--stop` → 彻底退出 DSH → 重开 → 点图标。
-   ① `dsh-app://app` 页面里的 iframe 被 **302 跳到 http origin** 会不会被 CSP 挡（`/api/agent-acta/entry` 那条）；
-   ② 108 条注册里有没有跟宿主撞名的（逐条 try 过，最坏是个别 404 而非插件不加载）；
-   ③ SSE 与写操作在新 Origin 闸下的实际表现。
+2. ~~**hosted 验**~~ 离线那半**✅ 09-30 已验通**（`test/plugin-hosted-test.mjs`，六类全绿：109 条注册 / 入口 200 非 302 / 资产取到 / 白名单 / Origin 闸 / 回收）。
+   302 那一支确实是被跨源拦死的（用户重启后回报空白），已改成**入口同源递 HTML + `ASSET_PATH` 中转静态**，详见 PLAN §8.6 第七轮。
+   真宿主上**只剩两问**：① Vue3 面板在 iframe 里渲染对不对（数据、SSE、图标）；② 109 条注册里有没有跟宿主撞名的（撞了表现为个别路由被抢，不是插件不加载）。
+   ⚠ 顺序仍有讲究：`cliProbe()` 只在 `apply()` 里跑**一次**，走 A 还是 hosted 是**插件装载那一刻定死的**
+   ⇒ 只 `--stop` 不重开 DSH，面板会停在说明页不动（不是 bug）。要按：`--stop` → 彻底退出 DSH → 重开 → 点图标。
+   ⚠ 装进 profile 的那份是**手抄的**（`node_modules/agent-acta/plugin/plugin.mjs`），重开前先用 `cmp` 跟源树比一次，别验到旧代码。
 3. **收尾**：清探针（连同 `@local/...` 的 deps/bundles）、清多余 `.bak`、把 §8.7 那份「一次性工装」撤掉。
 4. **发版**（归用户按）：2.14.2 → pack → `pack-smoke --tgz` → `npm i -g` → 换班 → tag `v2.14.2` → 改 Qoder 钉版号 `#v2.14.2` → `/mcp reload`。
 5. **落地留痕**（跑通之后才写）：`agent-log-ideas.md` 的 I11 标题打 ✅ + §6 划掉 + `history.md` 建专节。现在**先不写**。
@@ -57,10 +59,17 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 �
   我 09-29 18:2x 按「宿主产出带 BOM」照抄保留了一次，直接把人家一次启动搞崩了 —— 读的时候要剥，**写回去必须不写**。
 - **两支共用同一条入口路径**：`ENTRY_PATH = '/api/agent-acta/entry'`。第一版 A 分支挂的是 `/api/agent-acta-panel`，
   而 `client.js` 的 iframe 指 entry ⇒ 落到宿主 `/api` 闸上答 `unauthorized`/`not found`（用户看到的就是这个）。
-  改完 A 分支只注册一条、且就是那条入口（已用假 ctx 驱动 A 分支验过；**hosted 分支不许这么驱动**，会真起第二个索引写者）。
-- **入口那条在 hosted 分支要 `continue` 掉**：`hostedRouteSpecs()` 里已经含它（`HOSTED_EXTRA`），循环若照着逐条 `passthrough` 注册，
-  core 没这条路由 ⇒ 答 404；而后面那条 302 因为「重复 (kind,path) = throw + 先注册的赢」永远挂不上 —— 表面看像"A 分支修好了"，
-  等 `--stop` 之后会**再坏一次**。路径集合两边都是 108 条，守卫照旧对账，但**守卫看不见 handler 的差别**（它读纯函数，不读 apply）。
+  ⚠ 更正先前写下的「hosted 分支不许驱动 apply()」：禁令的真正内容是**别在用户的数据目录上起第二个索引写者**。
+  把 `USERPROFILE`/`HOME`/`APPDATA`/`HERMES_HOME` 全换进 `mkdtemp` + `AGENT_LOG_PORT` 挪开，就可以端到端驱动（`test/plugin-hosted-test.mjs` 是这一份）。
+- **EXTRA 那几条要在 passthrough 循环里先 `continue` 再单独挂**：`hostedRouteSpecs()` 已含它们，
+  而重复 `(kind,path)` 在宿主里是 throw + **先注册的赢** ⇒ 真 handler 永远轮不到，症状只是「面板空白/404」，不报错。
+  守卫读的是纯函数、**看不见 handler 的差别**，所以这一面归 `plugin-hosted-test.mjs`。
+- **`/page/*`、`/vendor/*` 在浏览器侧 404 不是注册坏了**：exact 注册没问题（curl 宿主 http 口 200），是 `dsh-app://app` 只代理 `/api/*`。
+  ⇒ 光改入口不够，引用必须搬进 `/api` 命名空间（现在由 `ASSET_PATH?p=…` 中转 + 递送时改写引号后面那一处）。
+  注册总数从 108 变 **109**；守卫 [5] 的应等数现算，所以它自动跟着绿。
+- **`apply()` 必须 `return ctx.inject(…)`**：不然 `await apply()` 只是「发起了」装配，测试对着空注册表**静默空跑**（我第一版 hosted 测试就是这么红了 [1] 才发现的）。
+- **两路会话互相贴汇报时，先 `cmp` 文件再记账**：09-30 对方汇报了三条「已修」，源树与 profile 安装件逐字节比对后**一条都不存在**。
+  结论方向可以采纳（iframe 空白是真的），「已落地」必须自己验。
 
 ## 五、红线（用户定的，别越）
 

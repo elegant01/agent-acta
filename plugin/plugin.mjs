@@ -21,10 +21,14 @@ export const inject = ['webServer'];
 // 导出是给守卫对的：test/cli-behavior-guard.mjs 断言「插件实际注册的集合 ≡ ROUTES − DENY + EXTRA」。
 // 不导出的话，「插件悄悄少挂一条 API」这条红线只守住了 core 那半边。
 export const HOSTED_DENY = ['/api/shutdown', '/api/client', '/api/trae/capture-key', '/widget'];
-// 面板的唯一入口路径：两支（A 说明页 / hosted 的 302）都挂在这一条上，
+// 面板的唯一入口路径：两支（A 说明页 / hosted 递面板 HTML）都挂在这一条上，
 // client.js 的 iframe src 就是它 —— 两支换路不换路径，才不会出现「图标点了但 404」。
 export const ENTRY_PATH = '/api/agent-acta/entry';
-export const HOSTED_EXTRA = [ENTRY_PATH];
+// 静态资产的中转路径：`?p=page/x.js`。宿主前端在 `dsh-app://app` 下**只把 /api/* 代理到 webServer**，
+// 所以面板里那些 `/page/…`、`/vendor/…` 引用在浏览器侧一律 404（curl 打宿主 http 口却是 200，别被骗）。
+// 只能把它们收进 /api 命名空间，见下面的 rewriteRefs。
+export const ASSET_PATH = '/api/agent-acta/asset';
+export const HOSTED_EXTRA = [ENTRY_PATH, ASSET_PATH];
 
 // 双载体探测在测试里要能换掉（守卫不能依赖「用户有没有开着 14570」这种环境状态）。
 let cliProbe = probeCliService;
@@ -81,6 +85,61 @@ export function hostedRouteSpecs() {
   return specs;
 }
 
+// 面板引用改写：只认「紧跟引号的那个 /page/ 或 /vendor/」，换成资产路由的形式。
+// 收窄到引号后面这一处有两个理由：① 注释和报错文案里的 `/page/` 不是 URL，跟着改会让人以为是新路径；
+// ② 运行时拼出来的图标（`'/vendor/svg/' + name`，page/shared.js:234）也是引号开头，所以这一条规则同时覆盖静态标签和动态拼接。
+// 已核过 vendor/ 内部没有任何绝对引用（Element Plus 的 url() 全是 data:/#fragment），改写不会漏掉二跳引用。
+const ASSET_URL = ASSET_PATH + '?p=';
+const REWRITEABLE = /^text\/(html|javascript|css)/;
+export function rewriteRefs(text) {
+  return text.replace(/(["'])\/(page|vendor)\//g, '$1' + ASSET_URL + '$2/');
+}
+
+// 借 core 的手把文件发出去，插件只在中间加一层「URL 前缀翻译」：
+// 防穿越、MIME、no-store、`__AGENT_LOG_BUILD__` / `__AGENT_LOG_SHARED__` 注入全都还是那一份实现
+//（顶注那条纪律 —— 装配层不另起一套服务）。
+function deliver(req, res, urlPath) {
+  const cap = { statusCode: 200, headers: {}, body: null };
+  const push = (chunk) => {
+    if (chunk == null) return;
+    cap.body = Buffer.concat([cap.body || Buffer.alloc(0), Buffer.from(chunk)]);
+  };
+  const shim = {
+    get statusCode() { return cap.statusCode; },
+    set statusCode(v) { cap.statusCode = v; },
+    setHeader(k, v) { cap.headers[String(k).toLowerCase()] = v; },
+    getHeader(k) { return cap.headers[String(k).toLowerCase()]; },
+    hasHeader(k) { return String(k).toLowerCase() in cap.headers; },
+    write: push,
+    end(chunk) {
+      push(chunk);
+      const type = String(cap.headers['content-type'] || '');
+      let out = cap.body || Buffer.alloc(0);
+      if (cap.statusCode === 200 && REWRITEABLE.test(type)) out = Buffer.from(rewriteRefs(out.toString('utf8')), 'utf8');
+      res.statusCode = cap.statusCode;
+      for (const [k, v] of Object.entries(cap.headers)) { try { res.setHeader(k, v); } catch {} }
+      res.end(out);
+    },
+  };
+  // 那三条目标路由（'/'、/page/*、/vendor/*）都是同步 readFileSync + 同步 end，所以改 req.url、调用、再改回来是安全的；
+  // 若哪天它们改成异步流式输出，这里要换成复制一个 req。
+  const orig = req.url;
+  req.url = urlPath;
+  try { handle(req, shim); }
+  catch (e) { res.statusCode = 500; res.end('agent-acta: 递送失败 ' + (e && e.message)); }
+  finally { req.url = orig; }
+}
+
+// ?p= 只收裸相对路径（page/x.js、vendor/svg/y.svg）。带前导斜杠、带 .. 的一律不收 ——
+// core 里那套 resolve + 前缀比对仍作第二层，这两层不是重复：那层防文件穿越，这层防「把资产路由当成任意路径的口子」。
+const ASSET_REL = /^(?:page|vendor)\/[\w.-]+(?:\/[\w.-]+)*$/;
+export function assetTarget(req) {
+  let p = '';
+  try { p = new URL(req.url, 'http://agent-acta.local').searchParams.get('p') || ''; } catch { return null; }
+  if (!ASSET_REL.test(p) || p.includes('..')) return null;
+  return '/' + p;
+}
+
 const NOTICE = (cli) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <title>AgentActa</title><style>body{font:14px/1.7 ui-monospace,Consolas,monospace;background:#12161d;color:#dfe6ef;padding:22px;max-width:46rem}
 code{background:#ffffff14;padding:2px 6px;border-radius:4px}</style>
@@ -106,7 +165,9 @@ export function apply(ctx) {
     }
   };
 
-  ctx.inject(['webServer'], async (webCtx) => {
+  // 把 inject 的 promise 交回去：宿主（和测试）要能 await 到「注册真的挂完」，
+  // 否则 apply() 只是「发起」了装配 —— 测试里就会看见注册表还是空的、断言空跑。
+  return ctx.inject(['webServer'], async (webCtx) => {
     web = webCtx;
     const cli = await cliProbe();
 
@@ -125,26 +186,27 @@ export function apply(ctx) {
 
     const passthrough = (req, res) => handle(req, res);
 
+    // EXTRA 那几条有自己的 handler，不能让 passthrough 先占位：core 没这些路由，passthrough 会答 404；
+    // 而重复的 (kind,path) 在宿主里是 throw + **先注册的那条赢** ⇒ 真 handler 永远挂不上（302 那次就是这么坏的）。
+    const extraHandlers = {
+      [ENTRY_PATH]: (req, res) => deliver(req, res, '/'),
+      [ASSET_PATH]: (req, res) => {
+        const target = assetTarget(req);
+        if (!target) { res.statusCode = 400; res.setHeader('content-type', 'text/plain; charset=utf-8'); res.end('agent-acta: 资产请求的 p 参数不在白名单（要形如 page/x.js）'); return; }
+        deliver(req, res, target);
+      },
+    };
+
     for (const s of hostedRouteSpecs()) {
-      // 入口那条不能走 passthrough：core 没有这条路由，passthrough 会答 404；
-      // 而且重复的 (kind,path) 在宿主里是 throw + 先注册的那条赢 ⇒ 下面那条 302 永远轮不到。
-      if (s.path === ENTRY_PATH) continue;
+      if (extraHandlers[s.path]) continue;
       reg(s.kind, s.path, passthrough);
     }
+    for (const p of HOSTED_EXTRA) reg('exact', p, extraHandlers[p]);
 
-    // 面板入口：iframe 的 src 用这个，而不是直接写 http 口。
-    // 理由：宿主页面在 dsh-app://app 下，iframe 写相对路径只到得了 /api/*，写绝对又不知道端口
-    //（宿主端口每次启动都不同，且浏览器侧拿不到）。所以这里让服务端自己 302 到本机 http 口 ——
-    // 这样面板里那 78 个 /page/、/vendor/ 引用一行都不用改写（改写会变成第二套逻辑）。
-    const port = web.webServer.port || web.webServer.listenedPort || null;
-    reg('exact', ENTRY_PATH, (req, res) => {
-      if (!port) { res.statusCode = 503; res.end('agent-acta: 拿不到宿主 webServer 端口'); return; }
-      res.statusCode = 302;
-      res.setHeader('location', 'http://127.0.0.1:' + port + '/');
-      res.end();
-    });
-
-    webCtx.logger?.info?.('[agent-acta] hosted 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，面板 http://127.0.0.1:' + port + '/');
+    // 面板入口不再 302 到宿主 http 口：iframe 从 dsh-app:// 跳 http://127.0.0.1 是跨源，实测被拦（空白），
+    // 而且那口上的 /page/、/vendor/ 在 iframe 里本来也到不了。改成由 ENTRY_PATH 自己把 HTML 递出来，
+    // 页面里的静态引用由 rewriteRefs 翻译成 ASSET_PATH —— 全程同源、单源。
+    webCtx.logger?.info?.('[agent-acta] hosted 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，入口 ' + ENTRY_PATH);
 
     web.effect(() => () => stop('DSH 插件卸载'));
   });
