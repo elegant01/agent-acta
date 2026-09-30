@@ -574,6 +574,11 @@ CLI 命令 `agentacta`、面板 key、`/api/agent-acta/*` 这些 URL、MCP 的 `
 本机 profile 也已迁到新名（`node_modules/@yxzpro/agent-acta` + `bundles`/`deps` 同步，删旧之前先 `import` 装进去那份、数出 108 条注册才动手）。
 教训：`test/plugin-delivery-test.mjs` 原来把 `'agent-acta'` **写死在断言里** —— 改名那天它会**假绿**（正则匹配不到就当过），已改成从 `package.json` 现取。
 
+**09-30 已发 npm + 社区目录那条的硬门槛**：`@yxzpro/agent-acta@2.14.4` 发布成功（`npm publish --access public --registry=https://registry.npmjs.org/`，2FA 走 security key）。
+发出后 **npm 读取有传播延迟**：头两次 `npm view` 仍 404，约一分钟后匿名 `GET` 包文档才 200 —— 别看到 404 就当没发上。镜像之间也不同步：实测腾讯云镜像已能回源，**npmmirror 当时仍 404**（宿主 `PluginManager` 会并行 ping 这两源择一，见上面 ⑤）。
+社区目录那条我把源码翻了：仓库 `awesome-dsh-plugin/awesome-dsh-plugin` 的条目放在 **`data/plugins/<GitHub owner>__<GitHub repo>.yml`**（1000 个文件，双下划线分隔），字段是 `url` / `name: owner/repo` / `category` / `description{zh,en}`，再二选一给 **`npm`** 或 **`tarball`（GitHub Release 的 .tgz 直链）**。
+⇒ **它的身份模型整个建在 GitHub 上**（连文件名都是 `owner__repo`），只有 AtomGit 仓库的话这条**结构上过不去**，除非先建一个 GitHub 镜像仓库。这是结论不是待办：要进市场就得接受镜像仓库，否则维持已实测通的两种装法（npm 包名 / git URL）。
+
 ---
 
 ## 变更记录

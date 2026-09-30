@@ -14,6 +14,15 @@
 
 ## 安装与快速上手
 
+### 从 npm 装
+
+```bash
+npm i -g @yxzpro/agent-acta        # 装完多出命令 agentacta 与 agentacta-mcp
+agentacta --open                   # 起服务并打开 http://127.0.0.1:14570
+```
+
+⚠ 包名带作用域 `@yxzpro/`：裸名 `agent-acta` 与 npm 上已存在的 `agentacta`（别人的同类项目）被判定太像而发不出去。**命令名不受影响**，敲的还是 `agentacta`。国内镜像同步有先后（实测 npmmirror 还没同步到，腾讯云镜像已可回源），装不上就加 `--registry=https://registry.npmjs.org/`。
+
 ### 拿到的是压缩包（tgz）
 
 ```bash
