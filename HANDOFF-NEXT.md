@@ -15,7 +15,8 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 **真宿主两条都验通了**：A 分支（侧栏图标 + 说明页 + `cliProbe` 真打到 14570）与 hosted 分支
 （09-30 用户回报「有了 显示了」—— `--stop` → 退出 DSH → 重开 → 点图标 = 真 Vue3 面板在 iframe 里渲染）。
 **发版与留痕都做完了**（tag `v2.14.2` 已推、全局与常驻都换到 2.14.2、ideas/history 三处留痕齐）。
-**只剩三件**：① 清探针与 `.bak-*`（要重启 DSH 才生效）；② Qoder 的 MCP 钉版号改 `#v2.14.2` + `/mcp reload`；③ README / REFERENCE 还缺「当 DSH 插件用」那一节。
+**只剩两件**：① Qoder 的 MCP 钉版号改 `#v2.14.2` + `/mcp reload`；② README / REFERENCE 还缺「当 DSH 插件用」那一节。
+（探针已从 DSH 卸载、profile 换成 2.14.2 真发布件 —— 见下面 §三 第 3 条；工装源目录 `.dsh-probe/` 与 profile 里 6 个 `.bak` 仍留着。）
 ⚠ 还有一件**要用户马上做的**：14570 起来时 DSH 里的 hosted 还在跑 ⇒ 同一数据目录两个扫描器，彻底退出 DSH 再开就归位（见第二节那行「双跑中」）。
 
 ## 二、账（先对这张表，别把东西弄丢）
@@ -24,8 +25,8 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 |---|---|
 | 推与 tag | **09-30 已推**：`main` → `a2de274`（远端 hooks PASSED），轻量 tag **`v2.14.2`** 已推 ⇒ 别人可以 `dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"`（匿名 `ls-remote` + 空目录 `npm install` 都实测过）。此后新增的文档笔仍只提不推，数以 `git rev-list --count @{u}..HEAD` 为准 |
 | 未提交的改动 | 交接类文档每更新一次就会再产生一笔，**以 `git status` 为准**，别看这里写的（代码与守卫提交完就是干净的） |
-| DSH profile 里现在装着 | `agent-acta` 3.64MB（正式件，解包自 `npm pack`）+ `@local/agent-acta-probe` 0.03MB（诊断用，可清）；tgz 留在 `~/.dsh/agent-acta-2.14.1.tgz`。**注意**：修好「not found」的 `plugin/plugin.mjs`、`plugin/client.js` 是我**手抄进 profile** 的（`node_modules/agent-acta/plugin/`），所以 profile 那份比包里的其它文件新 —— 下次重打 `npm pack` 会覆盖掉，别把它当成「已安装的就是正确版本」的依据 |
-| 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-plugin-1790676550327 package.json` + `rm -rf node_modules/agent-acta ~/.dsh/agent-acta-2.14.1.tgz` |
+| DSH profile 里现在装着 | **探针已卸载**（`@local/agent-acta-probe` 从 `dependencies` 与 `dsh.profile.bundles` 都删了、`node_modules/@local/` 没了）。`agent-acta` 现在装的是**真发布件**：dep 指向 `file:C:/Users/4399/.dsh/agent-acta-2.14.2.tgz`，`node_modules/agent-acta` 由那份解包换装（4.0MB；旧的 2.14.1+手抄那份改名留档、核对新的一份没问题后才删）。~~「profile 那份是手抄的、比包新」~~ —— 这条**已作废**，现在 profile == 发布件 == 源树 == tag |
+| 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-probe-off-1790743593755 package.json`（卸载探针前一刻的原样留档）；`~/.dsh/agent-acta-2.14.1.tgz` 已删（与 `../dist` 那份重复）。profile 目录里还留 6 个 `.bak`：其中 4 个 `cordis.patch.yml.bak-*` 的时间戳都是 **09-28**（我这几轮 I11 的 profile 操作全在 09-29/30，那批不是我留的，看着像 provider/codearts 那路的），删之前先问一声 |
 | `../dist` | 最新是 **发布件** `agent-acta-2.14.2.tgz`（126 文件 / 1,223,736 B / sha1 `00a0bbec234b3d67de074185db484ac331f20cb8`，解包抽查 `plugin/plugin.mjs`、`core/service.mjs` 与源树逐字节一致）。旁边还留着 2.13.4 / 2.14.0 / 2.14.1 三个旧件 |
 | 全局与线上 | `npm i -g ./dist/agent-acta-2.14.2.tgz` 已装（全局 2.14.2、含 `plugin/`）；常驻 **2.14.2 / build `ff8795728c46` / pageBuild `afefc1204f5d` / pid 28188**，跑的是**源树那份**（命令行核实：`node.exe F:\centos\agentLog\agent-acta\agent-acta-server.mjs`） |
 | ⚠ 双跑中 | 起 14570 时 **DSH 里的 hosted 实例还在跑**（`curl :19387/api/agent-acta/entry` → 200 / 134KB 真面板 HTML）⇒ 同一数据目录上两个扫描器。要用户**彻底退出 DSH 再开**，插件探到 14570 才会退回 A 分支说明页 |
@@ -41,8 +42,10 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
    ⇒ DSH 每次开机 authentication failed。`'/'` 已进 `HOSTED_DENY`（注册数 109 → **108**），`test/plugin-hosted-test.mjs` 里有专门一条守它。
    ⚠ 顺序仍有讲究：`cliProbe()` 只在 `apply()` 里跑**一次**，走 A 还是 hosted 是**插件装载那一刻定死的**
    ⇒ 只 `--stop` 不重开 DSH，面板会停在说明页不动（不是 bug）。要按：`--stop` → 彻底退出 DSH → 重开 → 点图标。
-   ⚠ 装进 profile 的那份是**手抄的**（`node_modules/agent-acta/plugin/plugin.mjs`），重开前先用 `cmp` 跟源树比一次，别验到旧代码。
-3. **收尾**：清探针（连同 `@local/...` 的 deps/bundles）、清多余 `.bak`、把 §8.7 那份「一次性工装」撤掉。
+   ~~装进 profile 的那份是手抄的~~ **09-30 已换装成真发布件**（`node_modules/agent-acta` 由 `~/.dsh/agent-acta-2.14.2.tgz` 解包而来，dep 也指过去）⇒ 现在 profile == 发布件 == 源树 == tag，不再有「比包新」的漂移。
+3. ~~**收尾**~~ **✅ 09-30 做完探针那半**：`@local/agent-acta-probe` 从 `dependencies`/`bundles`/`node_modules` 三处都清了；`~/.dsh/agent-acta-2.14.1.tgz` 删掉（与 `../dist` 重复）。
+   **还留着两样**：① 工装源目录 `F:\centos\agentLog\.dsh-probe\`（PLAN §8.7 指着它当证据，要删说一声）；② profile 里 6 个 `.bak`（见第二节那行，4 个不是我留的）。
+   ⚠ **这一切要彻底重启 DSH 才生效** —— 现在内存里还是带探针的旧装配。
 4. ~~**发版**~~ **✅ 09-30 做完**：2.14.2 → pack（126 文件 / sha1 `00a0bbec234b3d67de074185db484ac331f20cb8`）→ `pack-smoke --tgz` 全绿 → `npm i -g` → 换班（pid 28188）→ tag `v2.14.2` + `main` 已推。
    **只剩这一条**：Qoder 的 MCP 钉版号还写 `#v2.14.1`，改成 `#v2.14.2` 后要 `/mcp reload` 才生效（那是用户的 Qoder 配置，我没动）。
 5. ~~**落地留痕**~~ **✅ 09-30 已写**：`agent-log-ideas.md` I11 标题打 ✅ + 落地实况 + §6 第 9 条划掉 + 版本头 **v1.37**；`history.md` 有 I11 归档专节（含发版段与「别人怎么装」）；PLAN §8.2 分批表盖章。

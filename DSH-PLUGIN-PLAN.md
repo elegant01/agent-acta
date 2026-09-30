@@ -478,10 +478,17 @@ agent-acta 面板用的是自家深色配色（悬浮卡片/面板的深色玻�
 
 ### 8.7 探针插件怎么装载的（一次性，不是交付物）
 
+> ✅ **2026-09-30 已卸载**：profile 的 `dependencies` 与 `dsh.profile.bundles` 里 `@local/agent-acta-probe` 都删了、
+> `node_modules/@local/` 整个没了。同一次顺手把 `agent-acta` 的 dep 从「2.14.1 那份 + 手抄文件」换成**真发布件**
+> `file:C:/Users/4399/.dsh/agent-acta-2.14.2.tgz`（先解到暂存目录核过 plugin/core 五个关键文件再换装，旧的那份改名留档、验过才删）。
+> 写 profile 走 node、`JSON.stringify` 无 BOM（读的时候剥、写回去绝不写），改完 parse 一遍。**生效要彻底重启 DSH**。
+
 包在**仓库外**：`F:\centos\agentLog\.dsh-probe\`（`package.json` / `index.js` / `client.js` / `cordis.patch.yml` / `install.cjs`），
 不 `import` 本仓库任何文件、不读 `~/.agent-acta` —— 它只回答宿主侧的四个未知项，验完整个体就弃。
-（⚠ 它自己会往 `~/.dsh/profiles/desktop` 写：已备份为 `package.json.bak-probe-1790652193615`，
-回滚 = `cp` 回那份 + 删 `node_modules/@local`，`install.cjs` 末行会打印这条命令。）
+（⚠ 它自己会往 `~/.dsh/profiles/desktop` 写：当时备份为 `package.json.bak-probe-1790652193615`，
+回滚 = `cp` 回那份 + 删 `node_modules/@local`，`install.cjs` 末行会打印这条命令。
+⚠ **09-30 复核：那份备份已经不在 profile 目录里了**（宿主 boot 失败时会自己重写 `bundles`，老备份也在那类流程里被换掉），
+现在的回滚参照是 `package.json.bak-probe-off-1790743593755`（卸载探针前一刻的原样留档，含当时的 BOM 状态）。）
 
 装载做法（照 profile 里已装的 `dsh-codebuddy-cli` 抄的形）：profile `package.json` 的 `dependencies` 加 `"@local/agent-acta-probe": "file:F:/centos/agentLog/.dsh-probe"`、
 `dsh.profile.bundles` 追加同名，**包体实拷贝**进 `node_modules/@local/agent-acta-probe/`；
