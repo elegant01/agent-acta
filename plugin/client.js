@@ -8,7 +8,9 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const PANEL_ID = 'agent-acta';
-    const PAGE_URL = '/api/agent-acta/page.html';
+    // 走服务端 302 而不是直写 http 口：宿主页面在 dsh-app://app 下，浏览器侧不知道宿主的动态端口，
+    // 而面板里那 78 个 /page/、/vendor/ 引用需要落在 http origin 上才拿得到（改写 HTML 引用会变成第二套逻辑）。
+    const PAGE_URL = '/api/agent-acta/entry';
 
     // 没有 icon 这个注册参数 —— 注册的组件本身就是侧栏那颗图标，宿主按 { size, active } 喂它。
     function PanelIcon({ size, active }) {
