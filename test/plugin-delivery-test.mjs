@@ -99,10 +99,12 @@ console.log('\n[5] 客户端垫片的形状（这条坏了不是「面板不出�
   // combo 脚本抛 `Cannot use import statement outside a module`，宿主重试后报 web boot 失败并弹「应用无法启动」。
   const topESM = client.split('\n').filter(l => /^[ \t]*(import|export)[ \t]/.test(l));
   ok('client.js 没有顶层 import/export', topESM.length === 0, topESM.slice(0, 2).join(' | '));
-  ok('client.js 是 window.__ModuleLoader__.load({ id: 包名 }) 那个形状',
-    /window\.__ModuleLoader__\.load\(\{/.test(client) && /id:\s*['"]agent-acta['"]/.test(client));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  ok('load 的 id 与包名相等（不等就静默不加载）', /id:\s*['"]([^'"]+)['"]/.exec(client)[1] === pkg.name, pkg.name);
+  ok('client.js 是 window.__ModuleLoader__.load({ id: 包名 }) 那个形状',
+    /window\.__ModuleLoader__\.load\(\{/.test(client) && client.includes("id: '" + pkg.name + "'"));
+  ok('load 的 id 与包名相等（不等就静默不加载）', new RegExp("id:\\s*['\"]" + pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "['\"]").test(client), pkg.name);
+  ok('bundle patch 的 name 也是包名（id 是短名，两回事）',
+    fs.readFileSync(path.join(ROOT, 'plugin', 'cordis.patch.yml'), 'utf8').includes("name: '" + pkg.name + "'"));
   ok('装载契约三字段齐：exports["."] / dsh.bundle.patch / dsh.client.inject',
     pkg.exports['.'] === './plugin/plugin.mjs' && !!pkg.dsh.bundle.patch && (pkg.dsh.client.inject || []).length === 2,
     (pkg.dsh.client.inject || []).join(' '));

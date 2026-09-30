@@ -2,14 +2,15 @@
 // react 由浏览器的模块表提供，所以这里没有 JSX、也没有构建步骤（实测见 DSH-PLUGIN-PLAN.md §8.4/§8.6）。
 // __ModuleLoader__.load 的 id 必须等于包名，且同一个 id 只能注册一次（重复注册宿主会抛）。
 window.__ModuleLoader__.load({
-  id: 'agent-acta',
+  id: '@yxzpro/agent-acta',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
     const PANEL_ID = 'agent-acta';
-    // 走服务端 302 而不是直写 http 口：宿主页面在 dsh-app://app 下，浏览器侧不知道宿主的动态端口，
-    // 而面板里那 78 个 /page/、/vendor/ 引用需要落在 http origin 上才拿得到（改写 HTML 引用会变成第二套逻辑）。
+    // 面板入口：由服务端**同源递出**面板 HTML（宿主前端在 dsh-app://app，只代理 /api/*，
+    // 而 iframe 302 到 http 口是跨源、实测被拦成空白 —— 见 DSH-PLUGIN-PLAN.md §8.6 第七轮）。
+    // 页面里的 /page/、/vendor/ 引用由服务端递送时翻译成 /api/agent-acta/asset?p=…，浏览器侧一行都不用改。
     const PAGE_URL = '/api/agent-acta/entry';
 
     // 没有 icon 这个注册参数 —— 注册的组件本身就是侧栏那颗图标，宿主按 { size, active } 喂它。

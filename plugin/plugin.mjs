@@ -13,7 +13,9 @@ import {
   handle, start, stop,
 } from '../core/service.mjs';
 
-export const name = 'agent-acta';
+// 插件声明名 = 包名（cordis 按这个键装配；09-30 因为 npm 上 `agentacta` 已被别人的同名项目占了，
+// 包名换成作用域名 `@yxzpro/agent-acta` —— 产品名、CLI 命令 `agentacta`、面板 key 与 URL 都不跟着改）。
+export const name = '@yxzpro/agent-acta';
 export const inject = ['webServer'];
 
 // 宿主里不该存在的四条：退进程 / 起 Electron 壳 / 弹 UAC 抓密钥 / 悬浮球壳。
