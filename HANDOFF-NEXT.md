@@ -5,7 +5,7 @@
 
 ## 一、进度一句话
 
-claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 2/3 已提交（`80d4f1f` 起，未推）**。
+claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 2/3/4 全部落地**（`80d4f1f` 起，已随 `v2.14.2` 推上远端）。
 `selftest --cli` 现在 **43 项全绿**（09-30 加了插件那两份验收：`plugin-delivery-test` / `plugin-hosted-test`）。
 **A 分支已在真 DSH 上端到端验通**（侧栏图标在、点开出说明页、`cliProbe` 真打到了 14570）；
 **hosted 分支离线端到端也验通了**（隔离端口 + 临时数据目录驱动 `apply()`，六类成立），但它原来那条 302 被真宿主跨源拦死，
@@ -14,18 +14,22 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 `/api/agent-acta-panel` 而客户端 iframe 指向 `/api/agent-acta/entry`（两边各写各的）—— 已抽成 `ENTRY_PATH` 单一来源。
 **真宿主两条都验通了**：A 分支（侧栏图标 + 说明页 + `cliProbe` 真打到 14570）与 hosted 分支
 （09-30 用户回报「有了 显示了」—— `--stop` → 退出 DSH → 重开 → 点图标 = 真 Vue3 面板在 iframe 里渲染）。
-**剩下的不再是「能不能跑」，是收尾**：清探针、发版 2.14.2、落地留痕（见下面 §三 第 3–5 条）。
+**发版与留痕都做完了**（tag `v2.14.2` 已推、全局与常驻都换到 2.14.2、ideas/history 三处留痕齐）。
+**只剩三件**：① 清探针与 `.bak-*`（要重启 DSH 才生效）；② Qoder 的 MCP 钉版号改 `#v2.14.2` + `/mcp reload`；③ README / REFERENCE 还缺「当 DSH 插件用」那一节。
+⚠ 还有一件**要用户马上做的**：14570 起来时 DSH 里的 hosted 还在跑 ⇒ 同一数据目录两个扫描器，彻底退出 DSH 再开就归位（见第二节那行「双跑中」）。
 
 ## 二、账（先对这张表，别把东西弄丢）
 
 | 项 | 状态 |
 |---|---|
-| 未推的提交 | **全都只提不推**（推要用户点头）。数一下：`git rev-list --count @{u}..HEAD`（09-30 为 9）。claude 那 7 笔是 `6063fcd` `e367e10` `a6d077b` `d752690` `40f2d3d` `33319eb` `fa5d668`，插件侧从 `80d4f1f` 起 |
+| 推与 tag | **09-30 已推**：`main` → `a2de274`（远端 hooks PASSED），轻量 tag **`v2.14.2`** 已推 ⇒ 别人可以 `dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"`（匿名 `ls-remote` + 空目录 `npm install` 都实测过）。此后新增的文档笔仍只提不推，数以 `git rev-list --count @{u}..HEAD` 为准 |
 | 未提交的改动 | 交接类文档每更新一次就会再产生一笔，**以 `git status` 为准**，别看这里写的（代码与守卫提交完就是干净的） |
 | DSH profile 里现在装着 | `agent-acta` 3.64MB（正式件，解包自 `npm pack`）+ `@local/agent-acta-probe` 0.03MB（诊断用，可清）；tgz 留在 `~/.dsh/agent-acta-2.14.1.tgz`。**注意**：修好「not found」的 `plugin/plugin.mjs`、`plugin/client.js` 是我**手抄进 profile** 的（`node_modules/agent-acta/plugin/`），所以 profile 那份比包里的其它文件新 —— 下次重打 `npm pack` 会覆盖掉，别把它当成「已安装的就是正确版本」的依据 |
 | 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-plugin-1790676550327 package.json` + `rm -rf node_modules/agent-acta ~/.dsh/agent-acta-2.14.1.tgz` |
-| `../dist` | 最新是 **Step 1 之前**打的 `agent-acta-2.14.1.tgz` ⇒ `pack-smoke` 不带 `--tgz` 会验到旧包、假绿。下一个发布号建议 **2.14.2** |
-| 常驻服务 | 14570 上跑的是 build **`a5e72be2c16c`**（pid 4000，`pageBuild afefc1204f5d`），当前源树算出来是 `ff8795728c46` ⇒ **它比代码旧，我没动过它，也别去换班**（见第五节） |
+| `../dist` | 最新是 **发布件** `agent-acta-2.14.2.tgz`（126 文件 / 1,223,736 B / sha1 `00a0bbec234b3d67de074185db484ac331f20cb8`，解包抽查 `plugin/plugin.mjs`、`core/service.mjs` 与源树逐字节一致）。旁边还留着 2.13.4 / 2.14.0 / 2.14.1 三个旧件 |
+| 全局与线上 | `npm i -g ./dist/agent-acta-2.14.2.tgz` 已装（全局 2.14.2、含 `plugin/`）；常驻 **2.14.2 / build `ff8795728c46` / pageBuild `afefc1204f5d` / pid 28188**，跑的是**源树那份**（命令行核实：`node.exe F:\centos\agentLog\agent-acta\agent-acta-server.mjs`） |
+| ⚠ 双跑中 | 起 14570 时 **DSH 里的 hosted 实例还在跑**（`curl :19387/api/agent-acta/entry` → 200 / 134KB 真面板 HTML）⇒ 同一数据目录上两个扫描器。要用户**彻底退出 DSH 再开**，插件探到 14570 才会退回 A 分支说明页 |
+| 常驻服务 | 09-30 用户点头后**已换班**（见上一行「全局与线上」）。平时仍守那条纪律：**没人能自己 `--stop`/`--ensure`**，那是停他在用的面板 |
 
 ## 三、下一步（顺序 + 每步的判据）
 
@@ -39,8 +43,9 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
    ⇒ 只 `--stop` 不重开 DSH，面板会停在说明页不动（不是 bug）。要按：`--stop` → 彻底退出 DSH → 重开 → 点图标。
    ⚠ 装进 profile 的那份是**手抄的**（`node_modules/agent-acta/plugin/plugin.mjs`），重开前先用 `cmp` 跟源树比一次，别验到旧代码。
 3. **收尾**：清探针（连同 `@local/...` 的 deps/bundles）、清多余 `.bak`、把 §8.7 那份「一次性工装」撤掉。
-4. **发版**（归用户按）：2.14.2 → pack → `pack-smoke --tgz` → `npm i -g` → 换班 → tag `v2.14.2` → 改 Qoder 钉版号 `#v2.14.2` → `/mcp reload`。
-5. **落地留痕**（跑通之后才写）：`agent-log-ideas.md` 的 I11 标题打 ✅ + §6 划掉 + `history.md` 建专节。现在**先不写**。
+4. ~~**发版**~~ **✅ 09-30 做完**：2.14.2 → pack（126 文件 / sha1 `00a0bbec234b3d67de074185db484ac331f20cb8`）→ `pack-smoke --tgz` 全绿 → `npm i -g` → 换班（pid 28188）→ tag `v2.14.2` + `main` 已推。
+   **只剩这一条**：Qoder 的 MCP 钉版号还写 `#v2.14.1`，改成 `#v2.14.2` 后要 `/mcp reload` 才生效（那是用户的 Qoder 配置，我没动）。
+5. ~~**落地留痕**~~ **✅ 09-30 已写**：`agent-log-ideas.md` I11 标题打 ✅ + 落地实况 + §6 第 9 条划掉 + 版本头 **v1.37**；`history.md` 有 I11 归档专节（含发版段与「别人怎么装」）；PLAN §8.2 分批表盖章。
 
 ## 四、别重犯（今天全部踩过一遍，出处给在括号里）
 
