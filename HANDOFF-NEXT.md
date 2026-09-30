@@ -6,16 +6,18 @@
 ## 一、进度一句话
 
 claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 项全绿）；插件侧 **批 2/3 已提交（`80d4f1f`，未推）**、
-**批 4 已装进 DSH profile 并实测过一轮**：侧栏图标**出来了**、点进去**曾经 not found** —— 原因是 A 分支注册的是
+**批 4 已装进 DSH profile 并 A 分支端到端验通**（09-30：侧栏图标在、点开出说明页、`cliProbe` 真打到了 14570）。
+中途那次 **not found** 的原因是 A 分支注册的是
 `/api/agent-acta-panel` 而客户端 iframe 指向 `/api/agent-acta/entry`（两边各写各的）。已抽成 `plugin/plugin.mjs`
-导出的 `ENTRY_PATH` 单一来源，两个分支都用它，修复也已手工同步进 profile（**下次重新 pack 才会自然带上，别再手工覆盖**）。
+导出的 `ENTRY_PATH` 单一来源，两个分支都用它，修复已提交（`80d4f1f`）也同步进了 profile 里那份安装件。
+**剩下的只有 hosted 那一支**，它要用户暂时 `agentacta --stop`。
 
 ## 二、账（先对这张表，别把东西弄丢）
 
 | 项 | 状态 |
 |---|---|
-| 未推的提交 | `main` **ahead 9，全都没推**（推要用户点头）：claude 的 `6063fcd` `e367e10` `a6d077b` `d752690` `40f2d3d` `33319eb` `fa5d668` + 插件壳 `80d4f1f`（批 2/3 落仓 + not found 修复）+ 本表这次更正 |
-| 未提交的改动 | **无**（工作区干净）。`DSH-PLUGIN-PLAN.md` 与 `test/routes.expected.json` 早在 `40f2d3d` 前后就提交了 |
+| 未推的提交 | **全都只提不推**（推要用户点头）。数一下：`git rev-list --count @{u}..HEAD`（09-30 为 9）。claude 那 7 笔是 `6063fcd` `e367e10` `a6d077b` `d752690` `40f2d3d` `33319eb` `fa5d668`，插件侧从 `80d4f1f` 起 |
+| 未提交的改动 | 交接类文档每更新一次就会再产生一笔，**以 `git status` 为准**，别看这里写的（代码与守卫提交完就是干净的） |
 | DSH profile 里现在装着 | `agent-acta` 3.64MB（正式件，解包自 `npm pack`）+ `@local/agent-acta-probe` 0.03MB（诊断用，可清）；tgz 留在 `~/.dsh/agent-acta-2.14.1.tgz`。**注意**：修好「not found」的 `plugin/plugin.mjs`、`plugin/client.js` 是我**手抄进 profile** 的（`node_modules/agent-acta/plugin/`），所以 profile 那份比包里的其它文件新 —— 下次重打 `npm pack` 会覆盖掉，别把它当成「已安装的就是正确版本」的依据 |
 | 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-plugin-1790676550327 package.json` + `rm -rf node_modules/agent-acta ~/.dsh/agent-acta-2.14.1.tgz` |
 | `../dist` | 最新是 **Step 1 之前**打的 `agent-acta-2.14.1.tgz` ⇒ `pack-smoke` 不带 `--tgz` 会验到旧包、假绿。下一个发布号建议 **2.14.2** |
@@ -23,12 +25,9 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 �
 
 ## 三、下一步（顺序 + 每步的判据）
 
-1. **装载验**（需要用户：彻底退出 DSH 再启动，进程全没才算）—— **图标那半已过**，这次只看点开的内容
-   判据：点开「AgentActa」出现**说明页**（暂定 A 分支，因为 14570 在跑），不再是 `not found`；说明页里要指到 `agentacta --stop` 的处置。
-   还看到 not found ⇒ 先 curl 宿主端口（动态，读 `webServer.port`，今天=19387）`/api/agent-acta/entry`：
-   401 `unauthorized` = **路由没注册**（A 分支没跑到 / 插件没加载）；200 = 注册在、是 iframe/origin 那一侧的问题。
-   侧栏没图标 ⇒ 回看 `dsh.client.inject` 与 `load({id})` 的 id 是否等于包名。
-2. **hosted 验**（要用户暂时 `agentacta --stop`，**谁都不能自己停那个服务**）—— 三件至今没验到：
+1. ~~**装载验**~~ **✅ 09-30 已通过**：侧栏图标在、点开出的是 A 分支说明页，且页面里回填的 `2.14.1 / a5e72be2c16c`
+   跟 `curl 127.0.0.1:14570/api/version` 一致 ⇒ `cliProbe` 在真环境命中。证据在 PLAN §8.6 第六轮。
+2. **hosted 验**（**要用户先跑 `agentacta --stop`，谁都不能自己停那个服务**）—— 三件至今没验到：
    ① `dsh-app://app` 页面里的 iframe 被 **302 跳到 http origin** 会不会被 CSP 挡（`/api/agent-acta/entry` 那条）；
    ② 108 条注册里有没有跟宿主撞名的（逐条 try 过，最坏是个别 404 而非插件不加载）；
    ③ SSE 与写操作在新 Origin 闸下的实际表现。
