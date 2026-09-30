@@ -15,8 +15,13 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 **真宿主两条都验通了**：A 分支（侧栏图标 + 说明页 + `cliProbe` 真打到 14570）与 hosted 分支
 （09-30 用户回报「有了 显示了」—— `--stop` → 退出 DSH → 重开 → 点图标 = 真 Vue3 面板在 iframe 里渲染）。
 **发版与留痕都做完了**（tag `v2.14.2` 已推、全局与常驻都换到 2.14.2、ideas/history 三处留痕齐）。
-**只剩两件**：① Qoder 的 MCP 钉版号改 `#v2.14.2` + `/mcp reload`；② README / REFERENCE 还缺「当 DSH 插件用」那一节。
-（探针已从 DSH 卸载、profile 换成 2.14.2 真发布件 —— 见下面 §三 第 3 条；工装源目录 `.dsh-probe/` 与 profile 里 6 个 `.bak` 仍留着。）
+**「插件市场」这条 09-30 已取证**（PLAN §8.9）：宿主**没有**市场功能面，市场是第三方生态（`dshmarket` 插件 + `awesome-dsh-plugin.com/plugins.json`，4392 条）。
+目录里 4392 条**全是 npm 包名或 `github:` 简写、没有一条 `git+https`** ⇒ 要进市场得先发 npm（动 `private:true` 与 `license:UNLICENSED`）再提 PR；
+而 `git+https://atomgit.com/…#v2.14.2` 与 `file:<tgz>` 两条实测装通，**不进市场也分得出去**。
+⚠ 别为「让用户看到市场」去 `dsh plugin allow-version` —— `dshmarket@1.66.3` 与本机 runtime `0.2.0-rc.1` peerDeps 不兼容，是宿主自己拦的。
+
+**还剩这些**：① `/mcp reload`（钉版号我已改 `#v2.14.2`，生效要你 reload）；② README / REFERENCE 的插件那一节**已补**（`5f9f560`）；
+③ **`license: UNLICENSED` 要不要改成 MIT** —— 一旦公开授权收不回，等用户点头；④ 工装源目录 `.dsh-probe/` 与 profile 里 6 个 `.bak` 仍留着。
 ⚠ 还有一件**要用户马上做的**：14570 起来时 DSH 里的 hosted 还在跑 ⇒ 同一数据目录两个扫描器，彻底退出 DSH 再开就归位（见第二节那行「双跑中」）。
 
 ## 二、账（先对这张表，别把东西弄丢）

@@ -524,6 +524,45 @@ B = 不扫盘、把路由代理到 14570 那个进程。A 十几行、B 要引�
 > 推翻的代价很小：A/B 只差 `plugin.mjs` 里启动分支那一段（A 拒起 + 面板如实提示；B 要另做 `/api/events` 的 SSE 代理），
 > 所以把它做成一个开关而不是一处重构 —— 谁改判都不伤另一边的代码。
 
+### 8.9 「插件市场」这条到底存不存在（2026-09-30 取证）
+
+用户的分发判据是「丢进插件市场，别人装得到才算」，而市场此前**没人取证过**。结论：**宿主没有市场，市场是第三方生态；走市场的实际门槛是 npm 包名，不是 git URL。**
+
+**① 宿主侧没有市场功能面（实测，不是推断）**
+
+- asar 全文（121,348,951 B，含目录头）搜 `dshmarket` / `dsh-market` / `plugin-market` ⇒ **0 命中**；`marketplace` 15 次全落在 `@octokit/webhooks`、`typebox` 这类第三方 README 里，`@deepseek-ai/*` 零命中。
+- `@deepseek-ai/dsh-plugin-manager/lib/index.js:1189` 的 `PluginManager` 服务面只有 `listPlugins` / `listBundles` / `registries` / `inspect` / `installBundle` / `removeBundle` / `setBundleEnabled` / `setPluginEnabled` / `listVersionExemptions` / `setVersionExemption` —— **没有 search / catalog / browse / publish / submit**。
+- `dsh plugin` 的自定义子命令只有 `allow-version` / `revoke-version` / `version-exemptions`，其余逐字转发 pnpm（`dsh/lib/plugin-BGnVfe_D.js` 的 `versionCommand`）。
+- 官方 skill（`dsh-agent-preset/skills/cordis-plugin-development/`，13 个文件）搜 market / registry / publish / submit / 上架 ⇒ 0 命中。
+- UI 的 Plugins 页只有两组：**Official**（= 随安装内置的 bundle，本地枚举，不是远程列表）与 **Installed**（`dsh-client-ui-plugin-manager/lib/client.js:1852` 的 `officialTitle`）。
+
+**② 市场在第三方**：`dshmarket`（视觉市场，「browse, search, and one-click install community plugins」，repo `github.com/dsh-market/dsh-market`）+ 列表源 `https://awesome-dsh-plugin.com/plugins.json`（另有 `updates.json` / `readmes.json`）。
+上架方式 = 往 `github.com/awesome-dsh-plugin/awesome-dsh-plugin` 的 `data/plugins/*.yml` 提 PR（一次最多 3 条）。门槛：仓库存在 >1 天、`package.json` 声明 `dsh.bundle`、加 `dsh-plugin` topic、描述与代码一致；**无人工审核、无账号**，只有自动能力扫描（`capabilities` / `capabilityRedLines` / `capabilityCheckedAt`）。
+
+**③ 磁盘旁证**（我复核过，非只看汇报）：profile 下 `.dsh-market/`（`discovery-compatibility-v1.json` 123KB、`state.json` 里 `region: china`、`log.ndjson`）与 `.plugin-manager/logs/operation-*/pnpm.log`（12 个目录，其中两个提到 `dshmarket`）⇒ 这台机器上确实有人装过市场插件、并留下了兼容性缓存。
+
+**④ ⚠ 现在这台宿主装不上那个市场插件**（原文抄自 `operation-9vVzvi/pnpm.log`）：
+`dsh: installation rejected: Plugin dshmarket@1.66.3 is incompatible with dsh 0.2.0-rc.1: peerDependencies {"@deepseek-ai/dsh-settings":"^0.1.0-rc.7 || ^0.1.1-rc.2 || ^0.1.2-alpha.2"}`，且 `node_modules` 里现在没有它（已回滚）。
+两条出路：等它出兼容 `0.2.0-rc.1` 的版本；或 `dsh plugin allow-version` 显式吃风险。**不建议后者** —— 为了一个浏览界面去绕宿主自己竖的版本/能力闸，不值得。
+
+**⑤ 官方认的 registry 与 git 源**：`dsh-plugin-manager/lib/types/registry.js:10-12` 写死 `https://registry.npmjs.org/` 与 `https://registry.npmmirror.com/`（UI 并行 ping 两源择一）；git 源不限站点（`lib/types/install-spec.js` 的 `HOSTED_REPOSITORY_URL`）⇒ 我们 AtomGit 的 `git+https` 合法，且已实测装通（见 §8.7 末与 history 的 I11 专节）。
+
+**⑥ 目录本体我也下来了自己数**（`https://awesome-dsh-plugin.com/plugins.json`，4,789,011 B；`name=awesome-dsh-plugin`、`updated=2026-09-29`、`count=4392`、23 个 category）：
+
+| 形态 | 条数 |
+|---|---|
+| `install` 用 **npm 包名** | 2264 |
+| `install` 用 **`github:owner/repo` 缩写** | 1903（另有 225 条 npm 为空但 install 不是 github: 简写） |
+| `install` 用 **`git+https://…` 全形式** | **0** |
+| 提到 atomgit 的条目 | 1（`dsh-atomgit`，装法仍是 `github:xiongjiamu/dsh-atomgit`） |
+| 我们（agent-acta / elegant001） | 0 条 —— 尚未收录 |
+
+**对分发的结论**：走这个市场 = 往那个仓库提 PR，而目录里 4392 条**全部**是 npm 或 GitHub 简写，**没有一条 git+https 的先例**。
+所以现实顺序是：**先发 npm（要动 `private:true` 与 `license:UNLICENSED`）→ 提 PR**；想只用 AtomGit 的 git URL 上架，是没有先例的一条，
+能不能过它那套自动能力扫描（3996 条带 `capabilities` / `capabilityRedLines`）无人验过。
+**不分发市场也已经在通**：`git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2` 与 `file:<tgz>` 两条都实测装通过，别人拿到命令就能装。
+⚠ 顺带一条别踩的：市场那个浏览插件（`dshmarket`）在 `dsh 0.2.0-rc.1` 上**装不上**（peerDeps 不兼容），别为了让用户「看到市场」去 `allow-version` 绕闸。
+
 ---
 
 ## 变更记录
