@@ -79,6 +79,29 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 
 工具口径与页面/HTTP API 同源（同一批聚合函数），不另算一套。完整说明与逐客户端配置在 REFERENCE 的「作为 MCP server 接入」。
 
+## 当 DSH 插件用（在 DeepSeek Harness 里看同一块面板）
+
+装了 [DeepSeek Harness](https://atomgit.com)（DSH）的话，可以把它当 Cordis 插件装进去：左侧栏多一个「AgentActa」图标，点开在中间栏占一整块面板 —— 就是同一个 Vue3 页面（iframe 承载，筛选 / 详情 / SSE 实时推送都在），**不需要你再开浏览器或常驻服务**。
+
+```
+dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"
+```
+
+- `dsh plugin` 的参数逐字转发给 pnpm，认 registry / git / tarball / path 四态；只想要文件就把上面换成 `"file:C:/绝对路径/agent-acta-2.14.2.tgz"`。⚠ `github:` 那种缩写认的是 GitHub，本仓库在 AtomGit 要写全 `git+https`；URL 里的 `#` 在 Git Bash / PowerShell 里**整条加引号**。
+- **装完要彻底退出 DSH 再启动**（进程全没才算，只关窗口无效 —— 宿主有模块缓存）。
+- 图标没出现，先按这两条查：① 宿主按 semver 判插件兼容（不匹配只进 `skippedBundles`、**不报错**，表现就是不出现）；② `--profile` 有没有指对你实际在用的那个 profile。已在 **DSH 0.1.7-rc.2 / runtime 0.2.0-rc.1** 上验通。
+
+**和命令行服务怎么共处**（这条最常问）：插件装载那一刻会探一次 `127.0.0.1:14570`。
+
+| 14570 | 面板给你什么 |
+|---|---|
+| 在跑 | 一张说明页，写明「命令行那版服务正在跑，插件没有另起自己的扫描器」—— 因为两个载体共用同一个数据目录，两套扫描/归档同时写会互相抢 |
+| 没在跑 | 插件自己在宿主进程里起一套（不监听端口、不写 pid、不空闲自停），面板直接可用 |
+
+想让插件接手：`agentacta --stop` → **重启 DSH**（分支是装载时定死的，只 `--stop` 不重开，面板会停在说明页不动，那不是坏）。反过来想回浏览器/命令行用：`agentacta --ensure` 就回来。
+
+**边界**（有意为之，不是漏做）：插件不唤起悬浮卡片，`/api/shutdown`、`/api/client`、`/api/trae/capture-key`、`/widget` 这四条路由在宿主里根本不注册（防一次误触把宿主进程带走）；面板保持自家深色皮、不跟宿主明暗切换；数据面照旧只读本机、零网络出口。细节在 REFERENCE 的「作为 DSH 插件接入」。
+
 ## 页面用法速查
 
 打开 <http://127.0.0.1:14570>：
@@ -193,6 +216,8 @@ node test/selftest.mjs --all           # 连默认不跑的组一起跑（要看
 ```
 
 结果写进 `~/.agent-acta/selftest.json`，页面侧栏「解析器自检」读的就是它（细节见 REFERENCE「解析器自检」）。
+
+发出去的那份 tgz **同时是 DSH 插件包**：`files` 里带 `plugin/`，装载契约全在 `package.json` 上 —— `exports["."]` 给宿主动态 import 服务端壳、`dsh.bundle.patch` 指到 `plugin/cordis.patch.yml`、`dsh.client.inject` 列那两个宿主 UI 包（漏了就装得上但图标不出现）。所以 bump 版本后要一起看一眼：`plugin/client.js` **不能有顶层 `import`/`export`**（宿主把它原样拼进普通 `<script>`，带 ESM 会把整个 DSH 启动带崩）。
 
 ## 常见问题速查
 

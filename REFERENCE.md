@@ -1089,6 +1089,53 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 
 stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-test.mjs`（协议/工具面/容错/只读/新鲜度/stdout 纯净六段）。
 
+## 作为 DSH 插件接入（`plugin/`，I11）
+
+第三种载体：装进 DeepSeek Harness（DSH），在宿主左侧栏拿一个图标、中间栏占一整块面板。与 CLI 载体**并存、共用同一个数据目录**，读的还是那 22 家本机日志；`parsers/`、`archive.mjs`、`search.mjs` 与页面文件都是同一批，插件只是**装配层**（`plugin/plugin.mjs` 服务端壳 + `plugin/client.js` 客户端垫片）。
+
+### 装与生效
+
+```
+dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"
+dsh plugin --profile desktop add "file:C:/绝对路径/agent-acta-2.14.2.tgz"     # 或直接给包
+dsh plugin --profile desktop list                                             # 看装没装上
+```
+
+`dsh plugin` 的参数逐字转发给 pnpm（认 registry / git / tarball / path 四态），**开发期不用发版**：`link:<绝对目录>` 也能装（只拒相对路径）。三条纪律：
+
+- **改代码必须彻底退出 DSH 再启动**，只关窗口无效（宿主有模块缓存）。
+- URL 里的 `#` 在 Git Bash / PowerShell 要整条加引号；`github:` 缩写认的是 GitHub，本仓库在 AtomGit 得写全 `git+https`。
+- 图标不出现有两类原因，别再怀疑「路由没挂上」：① 宿主按 semver 判兼容性，不匹配**只进 `skippedBundles`、不报错**；② `dsh.client.inject` 必须列出声明目标 slot 的宿主包（`@deepseek-ai/dsh-client-ui-sidebar` / `-layout`，已在本包写好），少了它服务端路由、client 模块、两条 `slots.register` 全都「成功」而图标就是不出现。
+
+### 面板给什么内容：装载那一刻定的二选一
+
+插件 `apply()` 时探一次 `127.0.0.1:14570`，**这个选择不会再变**（不重探）：
+
+| 探到 | 行为 |
+|---|---|
+| 有 CLI 服务在跑 | 只注册入口一条，面板显示说明页（含对方的 `version` / `build`），**不起第二套扫描器** —— 两个写者同抢 `~/.agent-acta` 的索引与归档是要出事的那种抢 |
+| 没有 | `start({ mode:'hosted', listen:false })`：扫描 / 落索引 / SSE 心跳照跑，但**不监听端口、不写 pid、不挂空闲自停**，业务路由逐条注册进宿主的 `webServer` |
+
+想从前者换到后者：`agentacta --stop` → 重启 DSH。反过来 `agentacta --ensure` 即可回浏览器用法。
+
+### 为什么面板不是「打开一个 URL」，以及静态资源为什么要中转
+
+宿主前端在 `dsh-app://app` 这个协议下，**只有 `/api/*` 被代理到宿主 `webServer`**，别的路径当宿主自己的静态资源处理。所以：
+
+- iframe 的 src 只能写 `/api/…` —— 入口是 `/api/agent-acta/entry`，由它**同源递出面板 HTML**（借 core 的 `/` 路由，占位符注入仍是那一份实现）。早先试过「入口 302 到宿主 http 口」，在 iframe 里是跨源、被拦成空白，已废。
+- 页面里 `/page/…`、`/vendor/…` 那 23 处绝对引用在浏览器侧到不了（**curl 宿主 http 口是 200，会骗人**）⇒ 递送时把「紧跟引号」的这两类前缀翻译成 `/api/agent-acta/asset?p=page/x.js`，由这条中转路由换回原路径交给 core 的 `routePageFile` / `routeVendor`（防穿越、MIME、no-store 只有一份）。只认引号后面那一处，所以注释与报错文案不动，而 `page/shared.js` 里 `'/vendor/svg/' + name` 那种运行时拼接照样覆盖。
+- 静态文件**必须逐条 `exact` 注册**（宿主的 `prefix` 注册不报错、但请求根本不进 handler），清单是启动时**递归**列出来的 78 个（`page/` 18 + `vendor/` 60，含 `vendor/svg/` 54 个图标）—— 加新文件要重启 DSH 才认。
+- 重复的 `(kind, path)` 在宿主是 **throw + 先注册的赢**，所以入口与资产这两条在自己的循环里先 `continue` 再单独挂 handler。
+- **绝不注册 `exact /`**：宿主的认证兜底挂在 `/`（壳启动拿 `GET /?token=` 换 303 + set-cookie），exact 优先于兜底 ⇒ 插件抢了它，DSH 每次开机 `Desktop Host authentication failed`。`'/'` 已在 `HOSTED_DENY` 里，`test/plugin-hosted-test.mjs` 有一条专门守它。
+
+### 宿主里刻意不存在的四条路由
+
+`/api/shutdown`（原义=退出进程）、`/api/client`（spawn Electron 悬浮卡片壳）、`/api/trae/capture-key`（会弹 UAC）、`/widget`（卡片页）。它们在 core 的路由表里照旧留着给 CLI 用，只是不往宿主注册 —— 否则一次误触会用掉用户的 DSH。Origin 闸在 hosted 下不再拿「端口等于 14570」当同源标识（宿主端口每次动态），改收「http(s) + 环回主机名（端口不限）」与 `dsh-app:`，且**只管写操作**，与 CLI 同口径。
+
+### 边界与回归
+
+不跟宿主明暗切换（面板是自家深色皮，且实测注入 `--dsw-alias-*` 也零变化）；不唤起悬浮卡片；无网络出口。验收：`test/plugin-delivery-test.mjs`（静态：改写覆盖 / 产物可达 / 白名单挡穿越）+ `test/plugin-hosted-test.mjs`（隔离端口 14631 + `mkdtemp` 数据目录里驱动 `apply()`：108 条注册、`exact /` 不在表里、入口 200 非 302、资产与图标真取到、Origin 闸、不写 pid、卸载撤干净），两者都在 selftest 的 `cli` 组；老 CLI 那一面由 `test/cli-behavior-guard.mjs` 七类不变式守着。宿主侧逐条取证与推翻记录在 `DSH-PLUGIN-PLAN.md` §8。
+
 ## 解析器自检（侧栏「解析器自检」/ `GET /api/selftest`，R32）
 
 `test/` 下攒了三四十个回归脚本，改完一个解析器想知道有没有弄坏邻居，从前得挨个敲、挨个看终端。

@@ -1,6 +1,8 @@
 // I11 批 2 的「面板递送」回归哨兵：入口 HTML + 静态资产的引用改写。
 //
 //   node test/plugin-delivery-test.mjs
+// 注意它**会 import `plugin/plugin.mjs`**（core 因此被加载成 lib 模式）—— 与 test/cli-behavior-guard.mjs
+// 的 [5] 同一姿势，那边已有「零副作用」门守着：不起服务、不 listen、不碰用户数据目录。
 //
 // 为什么要有它：宿主前端在 dsh-app://app 下**只把 /api/* 代理到 webServer**，面板里那 31 处
 // `/page/…`、`/vendor/…` 绝对引用在 iframe 里一律到不了（curl 打宿主 http 口却是 200，容易骗人）。
@@ -90,5 +92,23 @@ console.log('\n[4] 资产路由那道白名单：真文件全放了，怪形状�
   ok('缺 p 参数时也是挡（不是当成 /）', assetTarget({ url: ASSET_PATH }) === null);
 }
 
-console.log(bad ? '\n❌ 面板递送守卫：' + bad + ' 条红' : '\n✅ 面板递送守卫：引用改写 / 可达性 / 白名单 三类不变式成立');
+console.log('\n[5] 客户端垫片的形状（这条坏了不是「面板不出现」，是**整个 DSH 起不来**）');
+{
+  const client = fs.readFileSync(path.join(ROOT, 'plugin', 'client.js'), 'utf8');
+  // 宿主把插件 client **原样字符串拼接**成普通 <script>（不打包、不是 ESM）：顶层 import/export 会让
+  // combo 脚本抛 `Cannot use import statement outside a module`，宿主重试后报 web boot 失败并弹「应用无法启动」。
+  const topESM = client.split('\n').filter(l => /^[ \t]*(import|export)[ \t]/.test(l));
+  ok('client.js 没有顶层 import/export', topESM.length === 0, topESM.slice(0, 2).join(' | '));
+  ok('client.js 是 window.__ModuleLoader__.load({ id: 包名 }) 那个形状',
+    /window\.__ModuleLoader__\.load\(\{/.test(client) && /id:\s*['"]agent-acta['"]/.test(client));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  ok('load 的 id 与包名相等（不等就静默不加载）', /id:\s*['"]([^'"]+)['"]/.exec(client)[1] === pkg.name, pkg.name);
+  ok('装载契约三字段齐：exports["."] / dsh.bundle.patch / dsh.client.inject',
+    pkg.exports['.'] === './plugin/plugin.mjs' && !!pkg.dsh.bundle.patch && (pkg.dsh.client.inject || []).length === 2,
+    (pkg.dsh.client.inject || []).join(' '));
+  ok('入口两条危险文件在 client.js 里没被写死成 http 绝对地址（跨源会被拦）',
+    !/["']http:\/\/127\.0\.0\.1:/.test(client));
+}
+
+console.log(bad ? '\n❌ 面板递送守卫：' + bad + ' 条红' : '\n✅ 面板递送守卫：引用改写 / 可达性 / 白名单 / 垫片形状 四类不变式成立');
 process.exit(bad ? 1 : 0);
