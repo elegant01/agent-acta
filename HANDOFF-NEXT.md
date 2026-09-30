@@ -20,8 +20,10 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 而 `git+https://atomgit.com/…#v2.14.2` 与 `file:<tgz>` 两条实测装通，**不进市场也分得出去**。
 ⚠ 别为「让用户看到市场」去 `dsh plugin allow-version` —— `dshmarket@1.66.3` 与本机 runtime `0.2.0-rc.1` peerDeps 不兼容，是宿主自己拦的。
 
-**还剩这些**：① `/mcp reload`（钉版号我已改 `#v2.14.2`，生效要你 reload）；② README / REFERENCE 的插件那一节**已补**（`5f9f560`）；
-③ **`license: UNLICENSED` 要不要改成 MIT** —— 一旦公开授权收不回，等用户点头；④ 工装源目录 `.dsh-probe/` 与 profile 里 6 个 `.bak` 仍留着。
+**还剩这些**：① `/mcp reload`（钉版号我已改到 `#v2.14.3`，生效要你 reload）；② README / REFERENCE 的插件那一节**已补**（`5f9f560`）；
+③ **许可已改**：`private: true` 去掉、`license` 改 **MIT**、补了 `LICENSE`（署名 `elegant001`，要换真名就改那一行）、加 `repository` / `author` / `keywords:dsh-plugin` ⇒ 随 **v2.14.3** 发出；
+④ 工装源目录 `.dsh-probe/` **已删**（09-30，读 asar 的方法留在记忆与 PLAN §8.7 里，可重建）。
+**唯一还卡着的**：`npm publish` 要 npm 账号 —— 本机 `npm whoami` 是 `need auth`，我不能替你登录/建号；名字 `agent-acta` 实测在 `registry.npmjs.org` 空闲（`agentacta` 已被占）。登录后 `npm publish ../dist` 里那份或直接 `npm publish` 即可，然后再去提社区目录的 PR（要求见 PLAN §8.9）。
 ⚠ 还有一件**要用户马上做的**：14570 起来时 DSH 里的 hosted 还在跑 ⇒ 同一数据目录两个扫描器，彻底退出 DSH 再开就归位（见第二节那行「双跑中」）。
 
 ## 二、账（先对这张表，别把东西弄丢）
