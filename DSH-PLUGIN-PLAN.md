@@ -485,6 +485,9 @@ agent-acta 面板用的是自家深色配色（悬浮卡片/面板的深色玻�
 
 包在**仓库外**：`F:\centos\agentLog\.dsh-probe\`（`package.json` / `index.js` / `client.js` / `cordis.patch.yml` / `install.cjs`），
 不 `import` 本仓库任何文件、不读 `~/.agent-acta` —— 它只回答宿主侧的四个未知项，验完整个体就弃。
+> ⚠ **09-30 已删**（用户点头后清的，59KB，连同那批 asar 读取脚本一起）。读法本身没丢：按 offset 定位读 asar 的做法写在
+> 记忆 `dsh-host-plugin-facts` 与本节下面的记录里，要再取证按那段重写脚本即可，**别再当「目录还在」**
+> （下面提到的 `probe-evidence.json` / `install.cjs` 都随目录一起没了，结论已全部落在 §8.6）。
 （⚠ 它自己会往 `~/.dsh/profiles/desktop` 写：当时备份为 `package.json.bak-probe-1790652193615`，
 回滚 = `cp` 回那份 + 删 `node_modules/@local`，`install.cjs` 末行会打印这条命令。
 ⚠ **09-30 复核：那份备份已经不在 profile 目录里了**（宿主 boot 失败时会自己重写 `bundles`，老备份也在那类流程里被换掉），

@@ -84,10 +84,11 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 装了 [DeepSeek Harness](https://atomgit.com)（DSH）的话，可以把它当 Cordis 插件装进去：左侧栏多一个「AgentActa」图标，点开在中间栏占一整块面板 —— 就是同一个 Vue3 页面（iframe 承载，筛选 / 详情 / SSE 实时推送都在），**不需要你再开浏览器或常驻服务**。
 
 ```
-dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"
+dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.3"
 ```
 
-- `dsh plugin` 的参数逐字转发给 pnpm，认 registry / git / tarball / path 四态；只想要文件就把上面换成 `"file:C:/绝对路径/agent-acta-2.14.2.tgz"`。⚠ `github:` 那种缩写认的是 GitHub，本仓库在 AtomGit 要写全 `git+https`；URL 里的 `#` 在 Git Bash / PowerShell 里**整条加引号**。
+- `dsh plugin` 的参数逐字转发给 pnpm，认 registry / git / tarball / path 四态；只想要文件就把上面换成 `"file:C:/绝对路径/agent-acta-2.14.3.tgz"`。⚠ `github:` 那种缩写认的是 GitHub，本仓库在 AtomGit 要写全 `git+https`；URL 里的 `#` 在 Git Bash / PowerShell 里**整条加引号**。把 `v2.14.3` 换成你要的版本即可（`git ls-remote --tags https://atomgit.com/elegant001/agent-acta.git` 能看全）。
+- 本项目以 **MIT** 许可发布（见 `LICENSE`），代码里没有网络出口、也不上传任何日志内容 —— 它只读你自己机器上那些 agent 已经落盘的文件。
 - **装完要彻底退出 DSH 再启动**（进程全没才算，只关窗口无效 —— 宿主有模块缓存）。
 - 图标没出现，先按这两条查：① 宿主按 semver 判插件兼容（不匹配只进 `skippedBundles`、**不报错**，表现就是不出现）；② `--profile` 有没有指对你实际在用的那个 profile。已在 **DSH 0.1.7-rc.2 / runtime 0.2.0-rc.1** 上验通。
 

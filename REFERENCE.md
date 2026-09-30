@@ -1096,8 +1096,8 @@ stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-tes
 ### 装与生效
 
 ```
-dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"
-dsh plugin --profile desktop add "file:C:/绝对路径/agent-acta-2.14.2.tgz"     # 或直接给包
+dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.3"
+dsh plugin --profile desktop add "file:C:/绝对路径/agent-acta-2.14.3.tgz"     # 或直接给包
 dsh plugin --profile desktop list                                             # 看装没装上
 ```
 
@@ -1106,6 +1106,8 @@ dsh plugin --profile desktop list                                             # 
 - **改代码必须彻底退出 DSH 再启动**，只关窗口无效（宿主有模块缓存）。
 - URL 里的 `#` 在 Git Bash / PowerShell 要整条加引号；`github:` 缩写认的是 GitHub，本仓库在 AtomGit 得写全 `git+https`。
 - 图标不出现有两类原因，别再怀疑「路由没挂上」：① 宿主按 semver 判兼容性，不匹配**只进 `skippedBundles`、不报错**；② `dsh.client.inject` 必须列出声明目标 slot 的宿主包（`@deepseek-ai/dsh-client-ui-sidebar` / `-layout`，已在本包写好），少了它服务端路由、client 模块、两条 `slots.register` 全都「成功」而图标就是不出现。
+
+本项目以 **MIT** 许可发布（`LICENSE`），npm 包名 `agent-acta` 已核过在 `registry.npmjs.org` 上是**空闲**的（`agentacta` 那个名字已被别人占了，`2026.8.31`）。发到 npm 之后装法可以直接写包名 —— `dsh plugin --profile desktop add agent-acta`，这也是社区目录 `awesome-dsh-plugin.com/plugins.json` 里主流形态（4392 条中 2264 条走 npm 包名、1903 条走 `github:` 简写、`git+https` 全形式 0 条先例，详见 `DSH-PLUGIN-PLAN.md` §8.9）。代码里没有任何网络出口，也不上传日志内容：它只读你自己机器上那些 agent 已经落盘的文件。
 
 ### 面板给什么内容：装载那一刻定的二选一
 
