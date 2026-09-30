@@ -20,11 +20,13 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 而 `git+https://atomgit.com/…#v2.14.2` 与 `file:<tgz>` 两条实测装通，**不进市场也分得出去**。
 ⚠ 别为「让用户看到市场」去 `dsh plugin allow-version` —— `dshmarket@1.66.3` 与本机 runtime `0.2.0-rc.1` peerDeps 不兼容，是宿主自己拦的。
 
-**还剩这些**：① `/mcp reload`（钉版号我已改到 `#v2.14.3`，生效要你 reload）；② README / REFERENCE 的插件那一节**已补**（`5f9f560`）；
-③ **许可已改**：`private: true` 去掉、`license` 改 **MIT**、补了 `LICENSE`（署名 `elegant001`，要换真名就改那一行）、加 `repository` / `author` / `keywords:dsh-plugin` ⇒ 随 **v2.14.3** 发出；
-④ 工装源目录 `.dsh-probe/` **已删**（09-30，读 asar 的方法留在记忆与 PLAN §8.7 里，可重建）。
-**唯一还卡着的**：`npm publish` 要 npm 账号 —— 本机 `npm whoami` 是 `need auth`，我不能替你登录/建号；名字 `agent-acta` 实测在 `registry.npmjs.org` 空闲（`agentacta` 已被占）。登录后 `npm publish ../dist` 里那份或直接 `npm publish` 即可，然后再去提社区目录的 PR（要求见 PLAN §8.9）。
-⚠ 还有一件**要用户马上做的**：14570 起来时 DSH 里的 hosted 还在跑 ⇒ 同一数据目录两个扫描器，彻底退出 DSH 再开就归位（见第二节那行「双跑中」）。
+**已做完的**：README / REFERENCE 的插件两节（`5f9f560`）；许可改 **MIT**（去 `private`、补 `LICENSE`、加 `repository`/`author`）；工装源目录 `.dsh-probe/` 已删；**包名换成 `@yxzpro/agent-acta`**（裸名被 npm 相似性规则拒，占名的 `agentacta` 是别人 2026-02 就发的同类项目、无从申诉）⇒ 随 **v2.14.4** 发出，本机 profile 也已迁到新名。
+**只剩两件，都在用户手里**：① 发 npm：
+```
+cd /f/centos/agentLog/agent-acta && npm publish --access public --registry=https://registry.npmjs.org/
+```
+（2FA 已开、`npm whoami` 通；发布时它会弹浏览器认 security key。发完 `npm view @yxzpro/agent-acta` 能核，再往 `github.com/awesome-dsh-plugin/awesome-dsh-plugin` 提 `data/plugins/*.yml` PR 进那个社区目录 —— 但它条目 `url` 清一色 GitHub，我们只有 AtomGit，**这一步能不能过没验过**）；
+② Qoder 的 MCP 钉版：现在指 `#v2.14.3`，`/mcp reload` 已生效过一次；要不要跟到 `#v2.14.4` 随你（改名不影响 CLI 与 URL，纯版本号对齐）。
 
 ## 二、账（先对这张表，别把东西弄丢）
 
@@ -32,9 +34,9 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 |---|---|
 | 推与 tag | **09-30 已推**：`main` → `a2de274`（远端 hooks PASSED），轻量 tag **`v2.14.2`** 已推 ⇒ 别人可以 `dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"`（匿名 `ls-remote` + 空目录 `npm install` 都实测过）。此后新增的文档笔仍只提不推，数以 `git rev-list --count @{u}..HEAD` 为准 |
 | 未提交的改动 | 交接类文档每更新一次就会再产生一笔，**以 `git status` 为准**，别看这里写的（代码与守卫提交完就是干净的） |
-| DSH profile 里现在装着 | **探针已卸载**（`@local/agent-acta-probe` 从 `dependencies` 与 `dsh.profile.bundles` 都删了、`node_modules/@local/` 没了）。`agent-acta` 现在装的是**真发布件**：dep 指向 `file:C:/Users/4399/.dsh/agent-acta-2.14.2.tgz`，`node_modules/agent-acta` 由那份解包换装（4.0MB；旧的 2.14.1+手抄那份改名留档、核对新的一份没问题后才删）。~~「profile 那份是手抄的、比包新」~~ —— 这条**已作废**，现在 profile == 发布件 == 源树 == tag |
-| 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-probe-off-1790743593755 package.json`（卸载探针前一刻的原样留档）；`~/.dsh/agent-acta-2.14.1.tgz` 已删（与 `../dist` 那份重复）。profile 目录里还留 6 个 `.bak`：其中 4 个 `cordis.patch.yml.bak-*` 的时间戳都是 **09-28**（我这几轮 I11 的 profile 操作全在 09-29/30，那批不是我留的，看着像 provider/codearts 那路的），删之前先问一声 |
-| `../dist` | 最新是 **发布件** `agent-acta-2.14.2.tgz`（126 文件 / 1,223,736 B / sha1 `00a0bbec234b3d67de074185db484ac331f20cb8`，解包抽查 `plugin/plugin.mjs`、`core/service.mjs` 与源树逐字节一致）。旁边还留着 2.13.4 / 2.14.0 / 2.14.1 三个旧件 |
+| DSH profile 里现在装着 | **包名已迁到 `@yxzpro/agent-acta`**（09-30）：`dependencies` / `dsh.profile.bundles` / `node_modules/@yxzpro/agent-acta` 三处同步，装的是 `~/.dsh/yxzpro-agent-acta-2.14.4.tgz` 解出来那份；旧名 `node_modules/agent-acta` 已删（删前先 import 新的、数出 108 条注册才动手）。探针包早已卸载 ⇒ 现在 profile 里 6 个 bundle、**没有手抄漂移** |
+| 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-scope-1790749033074 package.json`（迁包名前一刻的原样留档）；更早两次是 `package.json.bak-probe-off-1790743593755`（卸探针前）与 `...-1790743575121`。另有 4 个 `cordis.patch.yml.bak-*`，时间戳全是 **09-28** —— 不是我这几轮留的（像 provider/codearts 那路），删前先问 |
+| `../dist` | 最新是 **`yxzpro-agent-acta-2.14.4.tgz`**（作用域包的 tgz 文件名会去掉 `@`、把 `/` 换成 `-`）：127 文件 / 1,229,536 B / sha1 见 history 的 I11 专节，`pack-smoke --tgz` 全绿。旁边留着 2.13.4–2.14.3 五个旧名发布件，合计 **6 个 / 6.9MB**（要瘦身说一声，别自己删发布件） |
 | 全局与线上 | `npm i -g ./dist/agent-acta-2.14.2.tgz` 已装（全局 2.14.2、含 `plugin/`）；常驻 **2.14.2 / build `ff8795728c46` / pageBuild `afefc1204f5d` / pid 28188**，跑的是**源树那份**（命令行核实：`node.exe F:\centos\agentLog\agent-acta\agent-acta-server.mjs`） |
 | ⚠ 双跑中 | 起 14570 时 **DSH 里的 hosted 实例还在跑**（`curl :19387/api/agent-acta/entry` → 200 / 134KB 真面板 HTML）⇒ 同一数据目录上两个扫描器。要用户**彻底退出 DSH 再开**，插件探到 14570 才会退回 A 分支说明页 |
 | 常驻服务 | 09-30 用户点头后**已换班**（见上一行「全局与线上」）。平时仍守那条纪律：**没人能自己 `--stop`/`--ensure`**，那是停他在用的面板 |

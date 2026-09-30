@@ -566,6 +566,14 @@ B = 不扫盘、把路由代理到 14570 那个进程。A 十几行、B 要引�
 **不分发市场也已经在通**：`git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2` 与 `file:<tgz>` 两条都实测装通过，别人拿到命令就能装。
 ⚠ 顺带一条别踩的：市场那个浏览插件（`dshmarket`）在 `dsh 0.2.0-rc.1` 上**装不上**（peerDeps 不兼容），别为了让用户「看到市场」去 `allow-version` 绕闸。
 
+**09-30 实测收尾：真去发 npm 时，裸名被拒**
+`PUT registry.npmjs.org/agent-acta` → `403 Package name too similar to existing package agentacta`。查了占名的是**别人的同类项目**（Miraj Chokshi 的 `agentacta`，2026-02 首发、MIT、有 GitHub 仓库），
+**不是抢注、无从申诉** ⇒ 按 npm 自己的建议改用作用域名 **`@yxzpro/agent-acta`**（随 `v2.14.4`）。
+只动「必须等于包名」的四处：`package.json`、`plugin/plugin.mjs` 的 `name`、`plugin/client.js` 的 `load({id})`、`plugin/cordis.patch.yml` 的 `name`；
+CLI 命令 `agentacta`、面板 key、`/api/agent-acta/*` 这些 URL、MCP 的 `serverInfo.name` **一律不变**（npm 包名与 bin 名是两回事）。
+本机 profile 也已迁到新名（`node_modules/@yxzpro/agent-acta` + `bundles`/`deps` 同步，删旧之前先 `import` 装进去那份、数出 108 条注册才动手）。
+教训：`test/plugin-delivery-test.mjs` 原来把 `'agent-acta'` **写死在断言里** —— 改名那天它会**假绿**（正则匹配不到就当过），已改成从 `package.json` 现取。
+
 ---
 
 ## 变更记录
