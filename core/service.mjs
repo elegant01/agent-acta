@@ -113,7 +113,15 @@ const sameModule = (a, b) => process.platform === 'win32' ? a.toLowerCase() === 
 // 入口是**包根下**的 agent-acta-server.mjs。判据不能再拿 import.meta.url 去比：那比的是 core/service.mjs，
 // 于是正常跑 CLI 时 argv[1] ≠ 它 ⇒ 判成 'lib' ⇒ 服务静默变成只读、一个字都不落盘。
 const CLI_ENTRY = path.resolve(path.join(ROOT, 'agent-acta-server.mjs'));
-let MODE = sameModule(path.resolve(process.argv[1] || ''), CLI_ENTRY) ? 'cli' : 'lib';
+// 判据**必须过 realpath**。npm 在 mac / linux 上把 bin 装成**符号链接**（`/opt/homebrew/bin/agentacta` → 包内那个 .mjs），
+// 而 node 交给 `process.argv[1]` 的是「被敲进去的那个路径」、不解析软链 ⇒ 直接字符串相等会把 CLI 判成 'lib'，
+// 症状极难查：**任何参数都零输出、退出码 0**（`runCli()` 压根没被调用），Windows 却一切正常 ——
+// 因为 npm 在 Windows 生成的是 `.cmd` / `.ps1` shim，传给 node 的是真路径。09-30 同事在 mac 上装完就是这样。
+// `real` 做成可注入：这台机（Windows，未开开发者模式）建不了软链，单测靠假 realpath 才能钉住这条语义。
+export function detectMode(argv1, entryPath, real = p => { try { return fs.realpathSync(p); } catch { return p; } }) {
+  return sameModule(real(path.resolve(argv1 || '')), real(entryPath)) ? 'cli' : 'lib';
+}
+let MODE = detectMode(process.argv[1], CLI_ENTRY);
 // 诊断行的去向在这里定一次，之后全库一律走 log()（core/log.mjs）：
 //   cli  → stdout —— 终端体验与搬家前一致（--status / --doctor 的球与文字走原来的流）
 //   其余 → stderr —— lib 的 stdout 是 importer 的**协议通道**（MCP over stdio），混进一行

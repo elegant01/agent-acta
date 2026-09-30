@@ -87,6 +87,7 @@ const SUITES = [
   { f: 'platform-test.mjs', g: 'parser', t: '跨平台：三平台候选目录 + 换平台的索引自愈（R34）' },
 
   { f: 'cli-behavior-guard.mjs', g: 'cli', t: '老 CLI 行为守卫：契约 / 零副作用 / --doctor 只读 / 路由可达（I11 Step 0）' },
+  { f: 'cli-entry-mode-test.mjs', g: 'cli', t: 'CLI 入口判据：npm 在 Unix 上是软链，判错就零输出（09-30 同事 mac 装机实错）' },
   { f: 'plugin-delivery-test.mjs', g: 'cli', t: '插件壳的面板递送：引用改写 / 资产白名单 / 垫片形状，不起服务（I11 批 2）' },
   { f: 'plugin-hosted-test.mjs', g: 'cli', t: '插件端到端：109 条注册 / 入口递 HTML / Origin 闸 / 代理透传 / 回收（I11 批 2）' },
   { f: 'archive-test.mjs', g: 'cli', t: '归档：冻结 / 幂等 / 保留策略（R28）' },
