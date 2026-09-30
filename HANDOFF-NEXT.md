@@ -37,8 +37,9 @@ cd /f/centos/agentLog/agent-acta && npm publish --access public --registry=https
 | DSH profile 里现在装着 | **包名已迁到 `@yxzpro/agent-acta`**（09-30）：`dependencies` / `dsh.profile.bundles` / `node_modules/@yxzpro/agent-acta` 三处同步，装的是 `~/.dsh/yxzpro-agent-acta-2.14.4.tgz` 解出来那份；旧名 `node_modules/agent-acta` 已删（删前先 import 新的、数出 108 条注册才动手）。探针包早已卸载 ⇒ 现在 profile 里 6 个 bundle、**没有手抄漂移** |
 | 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-scope-1790749033074 package.json`（迁包名前一刻的原样留档）；更早两次是 `package.json.bak-probe-off-1790743593755`（卸探针前）与 `...-1790743575121`。另有 4 个 `cordis.patch.yml.bak-*`，时间戳全是 **09-28** —— 不是我这几轮留的（像 provider/codearts 那路），删前先问 |
 | `../dist` | 最新是 **`yxzpro-agent-acta-2.14.4.tgz`**（作用域包的 tgz 文件名会去掉 `@`、把 `/` 换成 `-`）：127 文件 / 1,229,536 B / sha1 见 history 的 I11 专节，`pack-smoke --tgz` 全绿。旁边留着 2.13.4–2.14.3 五个旧名发布件，合计 **6 个 / 6.9MB**（要瘦身说一声，别自己删发布件） |
-| 全局与线上 | 全局已换成**线上发布件** `@yxzpro/agent-acta@2.14.4`（`npm i -g` 从 registry.npmjs.org 装的；⚠ 先 `npm rm -g agent-acta` 才行 —— 旧名那份的 `agentacta` bin 链接会撞 `EEXIST`）。常驻 **2.14.4 / build `ff8795728c46` / pageBuild `afefc1204f5d` / pid 24076**，命令行核实跑的是 `C:\Users\4399\AppData\Roaming\npm\node_modules\@yxzpro\agent-acta\agent-acta-server.mjs` —— **第一次是「npm 上那份真在服务」**，不只是源树 |
-| ⚠ 说明页的版本是**装载那一刻**的 | A 分支的 `cliProbe()` 只在 `apply()` 跑一次，结果被闭包烘进说明页 ⇒ 换班之后不重启 DSH，面板上写的还是旧版本号（09-30 实测：线上已 2.14.4，页面仍显示 2.14.2）。**不是 bug、也不双跑**（hosted 没起），但看着别扭；要修就是让入口 handler 每次现探（懒重探，约十行），至今没做 |
+| 全局与线上 | 全局 = **`@yxzpro/agent-acta@2.14.4`**（从 registry.npmjs.org 装的线上件；⚠ 先 `npm rm -g agent-acta` 才装得进作用域名那份 —— 旧名的 `agentacta` bin 链接会撞 `EEXIST`）。常驻 **2.14.4 / build `ff8795728c46` / pid 22396**，跑的是全局那份。**源树与 tag 已到 2.14.5（代理版）**，常驻要再 `agentacta --ensure` 一次才跟上 |
+| ⚠ 常驻会**无声死** | 09-30 换班后不到一小时进程就没了：`--status` 说端口空闲、`~/.agent-acta/stdout.log` 是 09-18 的 0 字节文件 —— 因为 `spawnServer()` 用 `stdio: 'ignore'`（`agent-acta-server.mjs:505`），**崩了不留任何日志**。查这类事只能靠 `--status` + `wmic process`，别以为有日志可翻；修它 = spawn 的 stdio 换成数据目录里的滚动日志（独立一条，本次未做） |
+| ~~说明页版本烘死在装载那一刻~~ | **已随 B 消失**：现在每次请求现判、直接把 CLI 的面板原样递进来，面板上不再有「插件版本号」这类会过期的字段（PLAN §8.8 有改判记录） |
 | ~~双跑中~~ | 已结束：09-30 用户重启 DSH 后，入口答的是 A 分支说明页（200 / 855 B），hosted 没起；宿主自己的 `/` 回到 **401**（认证兜底没被我们抢，`exact /` 那条让位生效） |
 | 常驻服务 | 09-30 用户点头后**已换班**（见上一行「全局与线上」）。平时仍守那条纪律：**没人能自己 `--stop`/`--ensure`**，那是停他在用的面板 |
 
