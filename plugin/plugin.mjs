@@ -1,10 +1,12 @@
 // AgentActa 的 DSH 插件壳（I11 批 2）。
 //
-// 形状是「URL 转接 + 逐条注册」，不是第二套服务：所有 handler 一律转给 core 的 handle(req,res)，
+// 形状是「URL 转接 + 逐条注册」，不是第二套服务：handler 要么转给 core 的 handle(req,res)（本机 hosted），
+// 要么转给 14570 上那一个已在跑的服务（代理），两条都不自己再开扫描器。
 // 静态文件也走 core 原有的 routePageFile / routeVendor（那套 path.resolve + 前缀校验防逃逸只有一份）。
 // 装配层的生命周期（扫描 / 落索引 / SSE 心跳 / 归档轮）由 start({mode:'hosted'}) 开，
 // 但**不监听端口、不写 pid、不挂空闲自停、不退出宿主进程** —— 见 core/service.mjs 的 MODE 三态。
 import net from 'node:net';
+import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,7 +20,7 @@ import {
 export const name = '@yxzpro/agent-acta';
 export const inject = ['webServer'];
 
-// 宿主里不该存在的四条：退进程 / 起 Electron 壳 / 弹 UAC 抓密钥 / 悬浮球壳。
+// 宿主里不该存在的五条：抢认证兜底的 `/`、退进程、起 Electron 壳、弹 UAC 抓密钥、悬浮球壳。
 // 它们在 core 的路由表里照旧存在（CLI 要用），只是不给宿主注册。
 // 导出是给守卫对的：test/cli-behavior-guard.mjs 断言「插件实际注册的集合 ≡ ROUTES − DENY + EXTRA」。
 // 不导出的话，「插件悄悄少挂一条 API」这条红线只守住了 core 那半边。
@@ -28,24 +30,32 @@ export const inject = ['webServer'];
 // exact 路由优先于兜底位，插件一旦把 '/' 挂成 exact，这一问就由面板 HTML 200 应答（无 cookie），
 // 壳直接判「Desktop Host authentication failed」⇒ DSH 每次开机都起不来（2026-09-30 实测）。
 export const HOSTED_DENY = ['/', '/api/shutdown', '/api/client', '/api/trae/capture-key', '/widget'];
-// 面板的唯一入口路径：两支（A 说明页 / hosted 递面板 HTML）都挂在这一条上，
+// 面板的唯一入口路径：两支（本机 hosted 递 HTML / 代理上游递 HTML）都挂在这一条上，
 // client.js 的 iframe src 就是它 —— 两支换路不换路径，才不会出现「图标点了但 404」。
 export const ENTRY_PATH = '/api/agent-acta/entry';
 // 静态资产的中转路径：`?p=page/x.js`。宿主前端在 `dsh-app://app` 下**只把 /api/* 代理到 webServer**，
 // 所以面板里那些 `/page/…`、`/vendor/…` 引用在浏览器侧一律 404（curl 打宿主 http 口却是 200，别被骗）。
 // 只能把它们收进 /api 命名空间，见下面的 rewriteRefs。
 export const ASSET_PATH = '/api/agent-acta/asset';
-export const HOSTED_EXTRA = [ENTRY_PATH, ASSET_PATH];
+// 「让插件接手」那条：代理模式下 CLI 服务中途停了，面板顶部会给出一个按钮，点它才起 hosted。
+// 为什么要人点一下才起：自动起就可能和「用户又把 CLI 起回来」撞成两个写者，那个决定该由人负责。
+export const TAKEOVER_PATH = '/api/agent-acta/takeover';
+export const HOSTED_EXTRA = [ENTRY_PATH, ASSET_PATH, TAKEOVER_PATH];
 
 // 双载体探测在测试里要能换掉（守卫不能依赖「用户有没有开着 14570」这种环境状态）。
 let cliProbe = probeCliService;
 export function setCliProbe(fn) { cliProbe = typeof fn === 'function' ? fn : probeCliService; }
+// 上游端口也要能换：代理那一支的测试靠它指向一个假上游，不能去碰用户真在跑的 14570。
+let cliPort = PORT;
+export function setCliPort(p) { const n = Number(p); cliPort = Number.isFinite(n) && n > 0 ? n : PORT; }
 
-// 暂定 A（PLAN §8.8）：老 CLI 服务在跑时**不另起一份扫描器**，面板如实说明并给出退出办法。
-// 选 B（代理转发）时换掉这一支即可 —— 所以它是个开关，不是一处重构。
+// PLAN §8.8 的 A/B 之择，09-30 由 A 改判成 **B（代理转发）**：A 的体感是「装了个不能用」——
+// 常驻服务才是常态，于是点开面板永远只看到一页说教，而给出的处置（停服务 + 重启整个 DSH）比看日志本身贵得多。
+// B 之后：CLI 在跑就把它的面板原样递进来（本机仍然只有一个扫描器），没在跑才由插件自己起 hosted。
+// 「在不在跑」改成**每次请求现判**（环回探测约 1ms，结果缓存 2 秒），所以说明页上那个假版本号也一并消了。
 function probeCliService() {
   return new Promise((resolve) => {
-    const s = net.connect({ host: '127.0.0.1', port: PORT, timeout: 600 });
+    const s = net.connect({ host: '127.0.0.1', port: cliPort, timeout: 600 });
     s.on('connect', () => {
       s.write('GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
       let buf = '';
@@ -59,6 +69,16 @@ function probeCliService() {
     s.on('timeout', () => { s.destroy(); resolve(null); });
     s.on('error', () => resolve(null));
   });
+}
+
+let cliCache = { at: -1e9, up: null };
+const CLI_TTL = 2000;
+async function cliServiceUp(force) {
+  const now = Date.now();
+  if (!force && now - cliCache.at < CLI_TTL) return cliCache.up;
+  const up = await cliProbe();
+  cliCache = { at: now, up: up || null };
+  return cliCache.up;
 }
 
 // 静态资源白名单：启动时递归列目录，而不是抄一份常量表 ——
@@ -147,14 +167,67 @@ export function assetTarget(req) {
   return '/' + p;
 }
 
-const NOTICE = (cli) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<title>AgentActa</title><style>body{font:14px/1.7 ui-monospace,Consolas,monospace;background:#12161d;color:#dfe6ef;padding:22px;max-width:46rem}
-code{background:#ffffff14;padding:2px 6px;border-radius:4px}</style>
-<body><h3>AgentActa 面板没起来 —— 命令行那版服务正在跑</h3>
-<p>端口 <code>127.0.0.1:${PORT}</code> 上有一个 AgentActa 服务（版本 <code>${cli && cli.version}</code> / 指纹 <code>${cli && cli.build}</code>）。
-它和插件是同一套数据目录，两个扫描器同时跑会互相抢着写索引与归档，所以插件这次<b>没有起自己的服务</b>。</p>
-<p>想看面板：直接开 <a href="http://127.0.0.1:${PORT}/">http://127.0.0.1:${PORT}/</a>（就是它）；
-想让插件接手：先跑 <code>agentacta --stop</code>，再重开这个面板。</p></body></html>`;
+// 上游递出来的 HTML / JS / CSS 里那些 `/page/`、`/vendor/` 一样到不了浏览器（iframe 在 dsh-app:// 下），
+// 所以代理这一支也必须过同一遍改写 —— 复用 rewriteRefs，不另写第二套规则。
+const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length']);
+
+export function proxy(req, res, upstreamPath) {
+  return new Promise((resolve) => {
+    const finish = () => resolve();
+    const up = http.request(
+      {
+        host: '127.0.0.1', port: cliPort, path: upstreamPath || req.url, method: req.method,
+        headers: { ...req.headers, host: '127.0.0.1:' + cliPort },
+      },
+      (ur) => {
+        const type = String(ur.headers['content-type'] || '');
+        const rewrite = ur.statusCode === 200 && REWRITEABLE.test(type);
+        const copyHeaders = () => {
+          res.statusCode = ur.statusCode;
+          for (const [k, v] of Object.entries(ur.headers)) if (!HOP.has(k.toLowerCase())) { try { res.setHeader(k, v); } catch {} }
+        };
+        if (!rewrite) {
+          // 原样透传：SSE（/api/events）靠这一支才能一段段 flush 出去，缓冲整条流等于把实时推送做成轮询
+          copyHeaders();
+          ur.on('data', (c) => { try { res.write(c); } catch {} });
+          ur.on('end', () => { try { res.end(); } catch {}; finish(); });
+          ur.on('error', () => { try { res.end(); } catch {}; finish(); });
+          return;
+        }
+        const chunks = [];
+        ur.on('data', (c) => chunks.push(c));
+        ur.on('end', () => {
+          copyHeaders();
+          res.end(Buffer.from(rewriteRefs(Buffer.concat(chunks).toString('utf8')), 'utf8'));
+          finish();
+        });
+        ur.on('error', () => { try { res.statusCode = 502; res.end('agent-acta: 上游断流'); } catch {}; finish(); });
+      });
+    up.on('error', () => {
+      res.statusCode = 502;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end('agent-acta: 连不上 127.0.0.1:' + cliPort + '（命令行服务刚好退了？重新打开面板可让插件接手）');
+      finish();
+    });
+    if (req.method === 'GET' || req.method === 'HEAD') up.end(); else req.pipe(up);   // POST 的 body 要转出去，写操作才有效
+  });
+}
+
+const PAGE_STYLE = 'body{font:14px/1.7 ui-monospace,Consolas,monospace;background:#12161d;color:#dfe6ef;padding:22px;max-width:46rem}code{background:#ffffff14;padding:2px 6px;border-radius:4px}button{font:inherit;background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:8px 16px;cursor:pointer}';
+
+// 代理模式下 CLI 中途退了才见得到这一页：给一个明确的按钮，点了才起 hosted（不自动起 —— 自动起可能和
+// 「用户又把 CLI 起回来」撞成两个写者，那个决定该由人负责）。
+const TAKEOVER_PAGE = () => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>AgentActa</title>
+<style>${PAGE_STYLE}</style>
+<body><h3>命令行那版服务已退出</h3>
+<p>插件刚才是把 <code>127.0.0.1:${cliPort}</code> 的面板原样递进来的；那个服务不在了，所以这里没有数据可读。</p>
+<p>要插件自己接手（在本进程里起一套扫描与索引，仍不占端口、不写 pid）：
+<button id="go">让插件接手</button>
+<script>document.getElementById('go').onclick=function(){var b=this;b.disabled=1;b.textContent='启动中…';
+fetch('${TAKEOVER_PATH}',{method:'POST'}).then(function(r){return r.json()}).then(function(){location.reload()},function(){location.reload()})};</script>
+</body></html>`;
+
+const plain = (res, code, msg) => { res.statusCode = code; res.setHeader('content-type', 'text/plain; charset=utf-8'); res.end('agent-acta: ' + msg); };
 
 export function apply(ctx) {
   let web = null;
@@ -176,45 +249,53 @@ export function apply(ctx) {
   // 否则 apply() 只是「发起」了装配 —— 测试里就会看见注册表还是空的、断言空跑。
   return ctx.inject(['webServer'], async (webCtx) => {
     web = webCtx;
-    const cli = await cliProbe();
+    // local = hosted 是否已在本进程起来。装载时探一次：CLI 在跑就先走代理，一个扫描器都不多起。
+    let local = false;
+    if (!(await cliServiceUp(true))) { await start({ mode: 'hosted', listen: false }); local = true; }
 
-    if (cli) {
-      // A 分支：不起 hosted、不挂业务路由，只留一条说明页。
-      reg('exact', ENTRY_PATH, (req, res) => {
-        res.statusCode = 200;
-        res.setHeader('content-type', 'text/html; charset=utf-8');
-        res.end(NOTICE(cli));
-      });
-      webCtx.logger?.info?.('[agent-acta] 检测到命令行服务在跑，插件只提供说明页');
-      return;
-    }
-
-    await start({ mode: 'hosted', listen: false });
-
-    const passthrough = (req, res) => handle(req, res);
+    const api = async (req, res) => {
+      if (local) return handle(req, res);
+      if (await cliServiceUp()) return proxy(req, res);
+      return plain(res, 503, '命令行服务已退出、插件也还没接手 —— 重新打开面板，点「让插件接手」');
+    };
+    const entry = async (req, res) => {
+      if (local) return deliver(req, res, '/');
+      if (await cliServiceUp()) return proxy(req, res, '/');
+      res.statusCode = 200; res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(TAKEOVER_PAGE());
+    };
+    const asset = async (req, res) => {
+      const target = assetTarget(req);
+      if (!target) return plain(res, 400, '资产请求的 p 参数不在白名单（要形如 page/x.js）');
+      if (local) return deliver(req, res, target);
+      if (await cliServiceUp()) return proxy(req, res, target);
+      return plain(res, 503, '命令行服务已退出，插件也还没接手');
+    };
+    const takeover = async (req, res) => {
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      if (local) { res.end('{"ok":true,"already":true}'); return; }
+      if (await cliServiceUp(true)) { res.statusCode = 409; res.end('{"ok":false,"error":"命令行服务又在跑了，插件继续代理即可"}'); return; }
+      await start({ mode: 'hosted', listen: false });
+      local = true;
+      webCtx.logger?.info?.('[agent-acta] 接手：hosted 就绪 v' + VERSION + ' (' + BUILD + ')');
+      res.end('{"ok":true,"started":true}');
+    };
 
     // EXTRA 那几条有自己的 handler，不能让 passthrough 先占位：core 没这些路由，passthrough 会答 404；
     // 而重复的 (kind,path) 在宿主里是 throw + **先注册的那条赢** ⇒ 真 handler 永远挂不上（302 那次就是这么坏的）。
-    const extraHandlers = {
-      [ENTRY_PATH]: (req, res) => deliver(req, res, '/'),
-      [ASSET_PATH]: (req, res) => {
-        const target = assetTarget(req);
-        if (!target) { res.statusCode = 400; res.setHeader('content-type', 'text/plain; charset=utf-8'); res.end('agent-acta: 资产请求的 p 参数不在白名单（要形如 page/x.js）'); return; }
-        deliver(req, res, target);
-      },
-    };
+    const extraHandlers = { [ENTRY_PATH]: entry, [ASSET_PATH]: asset, [TAKEOVER_PATH]: takeover };
 
     for (const s of hostedRouteSpecs()) {
       if (extraHandlers[s.path]) continue;
-      reg(s.kind, s.path, passthrough);
+      reg(s.kind, s.path, api);
     }
     for (const p of HOSTED_EXTRA) reg('exact', p, extraHandlers[p]);
 
-    // 面板入口不再 302 到宿主 http 口：iframe 从 dsh-app:// 跳 http://127.0.0.1 是跨源，实测被拦（空白），
-    // 而且那口上的 /page/、/vendor/ 在 iframe 里本来也到不了。改成由 ENTRY_PATH 自己把 HTML 递出来，
-    // 页面里的静态引用由 rewriteRefs 翻译成 ASSET_PATH —— 全程同源、单源。
-    webCtx.logger?.info?.('[agent-acta] hosted 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，入口 ' + ENTRY_PATH);
+    // 面板入口不 302 到宿主 http 口：iframe 从 dsh-app:// 跳 http://127.0.0.1 是跨源，实测被拦（空白）。
+    // 由 ENTRY_PATH 同源递 HTML（本机 hosted 那份或代理上游那份），页面里的静态引用统一翻译成 ASSET_PATH。
+    webCtx.logger?.info?.('[agent-acta] 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，'
+      + (local ? '本机 hosted' : '代理 127.0.0.1:' + cliPort) + '，入口 ' + ENTRY_PATH);
 
-    web.effect(() => () => stop('DSH 插件卸载'));
+    // 只有真起了 hosted 才需要收尾停掉它（代理那一支没起任何东西）
+    web.effect(() => () => { if (local) stop('DSH 插件卸载'); });
   });
 }

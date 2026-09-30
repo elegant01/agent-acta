@@ -1111,16 +1111,18 @@ dsh plugin --profile desktop list                                             # 
 本项目以 **MIT** 许可发布（`LICENSE`）。npm 上的名字是 **`@yxzpro/agent-acta`** —— 裸名 `agent-acta` 发不出去：npm 的相似性规则判它与已存在的 `agentacta`（Miraj Chokshi 的同类项目，2026-02 首发，MIT）太像，`PUT` 时直接 403 并建议改用作用域名。⚠ **这只改 npm 标识与 DSH 的 bundle 名**：CLI 命令仍是 `agentacta`，仓库名、面板标题、`/api/agent-acta/*` 那些 URL 都没动。发到 npm 之后装法可以直接写包名 —— `dsh plugin --profile desktop add "@yxzpro/agent-acta"`，这也是社区目录 `awesome-dsh-plugin.com/plugins.json` 里主流形态（4392 条中 2264 条走 npm 包名、1903 条走 `github:` 简写、`git+https` 全形式 0 条先例，详见 `DSH-PLUGIN-PLAN.md` §8.9）。代码里没有任何网络出口，也不上传日志内容：它只读你自己机器上那些 agent 已经落盘的文件。
 **已发布（2026-09-30）**：`@yxzpro/agent-acta@2.14.4` 在 npmjs 上公开可读（匿名 `GET` 包文档 200、空目录 `npm i @yxzpro/agent-acta` 实测装到 `plugin/` 三件齐、两个 bin 都在）。⚠ 镜像同步有先后：实测腾讯云镜像已能回源，**npmmirror 当时还是 404** —— 装不上就显式带 `--registry=https://registry.npmjs.org/`。
 
-### 面板给什么内容：装载那一刻定的二选一
+### 面板给什么内容：每次请求现判（09-30 由「装载时二选一」改成代理）
 
-插件 `apply()` 时探一次 `127.0.0.1:14570`，**这个选择不会再变**（不重探）：
+插件对 `127.0.0.1:14570` 的探测是**每次请求**做的（环回探测约 1ms，结果缓存 2 秒），不是装载时定死：
 
-| 探到 | 行为 |
+| 14570 | 行为 |
 |---|---|
-| 有 CLI 服务在跑 | 只注册入口一条，面板显示说明页（含对方的 `version` / `build`），**不起第二套扫描器** —— 两个写者同抢 `~/.agent-acta` 的索引与归档是要出事的那种抢 |
-| 没有 | `start({ mode:'hosted', listen:false })`：扫描 / 落索引 / SSE 心跳照跑，但**不监听端口、不写 pid、不挂空闲自停**，业务路由逐条注册进宿主的 `webServer` |
+| 在跑 | **代理**：入口/资产/API 全部转给那个服务，上游递出来的 HTML、JS、CSS 再过一遍 `rewriteRefs`（代理过来的面板若不改写，在 iframe 里照样白屏）；`/api/events` 走**流式**透传（缓冲整条流等于把实时推送做成轮询）；POST 的 body 要转出去，写操作才有效；转的时候 `host` 换成上游、剔掉 hop-by-hop 与 `content-length`。本机仍然只有它那一个扫描器 |
+| 没在跑 | 插件自己 `start({ mode:'hosted', listen:false })`：扫描 / 落索引 / SSE 心跳照跑，但不监听端口、不写 pid、不挂空闲自停 |
 
-想从前者换到后者：`agentacta --stop` → 重启 DSH。反过来 `agentacta --ensure` 即可回浏览器用法。
+CLI 中途退出时不自动接手，入口换成一小页带按钮的「命令行服务已退出」，点 `POST /api/agent-acta/takeover` 才起 hosted ——
+自动起可能和「用户又把 CLI 起回来」撞成两个写者，这个决定留给人做。上游不在时代理回 **502**（不是 500、也不把插件弄崩）。
+注册数因此是 **109** 条（`ROUTES − DENY + EXTRA + 静态`，EXTRA = 入口 / 资产 / 接手三条）。
 
 ### 为什么面板不是「打开一个 URL」，以及静态资源为什么要中转
 
