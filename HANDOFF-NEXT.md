@@ -5,7 +5,7 @@
 
 ## 一、进度一句话
 
-claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 项全绿）；插件侧 **批 2/3 已落盘但未提交**、
+claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 项全绿）；插件侧 **批 2/3 已提交（`80d4f1f`，未推）**、
 **批 4 已装进 DSH profile 并实测过一轮**：侧栏图标**出来了**、点进去**曾经 not found** —— 原因是 A 分支注册的是
 `/api/agent-acta-panel` 而客户端 iframe 指向 `/api/agent-acta/entry`（两边各写各的）。已抽成 `plugin/plugin.mjs`
 导出的 `ENTRY_PATH` 单一来源，两个分支都用它，修复也已手工同步进 profile（**下次重新 pack 才会自然带上，别再手工覆盖**）。
@@ -14,8 +14,8 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**（`selftest` 41 �
 
 | 项 | 状态 |
 |---|---|
-| 未推的提交 | `main` **ahead 7**：`6063fcd` `e367e10` `a6d077b` `d752690` `40f2d3d` `33319eb` `fa5d668`（claude 提完没推） |
-| 未提交的改动 | 4 个：`plugin/plugin.mjs`（**新增，未 tracked**，批 2 服务端壳 + 这次的 `ENTRY_PATH` 修复）· `plugin/client.js`（iframe 地址改指 `ENTRY_PATH`）· `package.json`（`exports` / `files:"plugin/"` / `dsh.*`）· `HANDOFF-NEXT.md`（本文件）。`DSH-PLUGIN-PLAN.md` 与 `test/routes.expected.json` **已随 `40f2d3d` 提交掉了**，别以为还欠着 |
+| 未推的提交 | `main` **ahead 9，全都没推**（推要用户点头）：claude 的 `6063fcd` `e367e10` `a6d077b` `d752690` `40f2d3d` `33319eb` `fa5d668` + 插件壳 `80d4f1f`（批 2/3 落仓 + not found 修复）+ 本表这次更正 |
+| 未提交的改动 | **无**（工作区干净）。`DSH-PLUGIN-PLAN.md` 与 `test/routes.expected.json` 早在 `40f2d3d` 前后就提交了 |
 | DSH profile 里现在装着 | `agent-acta` 3.64MB（正式件，解包自 `npm pack`）+ `@local/agent-acta-probe` 0.03MB（诊断用，可清）；tgz 留在 `~/.dsh/agent-acta-2.14.1.tgz`。**注意**：修好「not found」的 `plugin/plugin.mjs`、`plugin/client.js` 是我**手抄进 profile** 的（`node_modules/agent-acta/plugin/`），所以 profile 那份比包里的其它文件新 —— 下次重打 `npm pack` 会覆盖掉，别把它当成「已安装的就是正确版本」的依据 |
 | 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-plugin-1790676550327 package.json` + `rm -rf node_modules/agent-acta ~/.dsh/agent-acta-2.14.1.tgz` |
 | `../dist` | 最新是 **Step 1 之前**打的 `agent-acta-2.14.1.tgz` ⇒ `pack-smoke` 不带 `--tgz` 会验到旧包、假绿。下一个发布号建议 **2.14.2** |
