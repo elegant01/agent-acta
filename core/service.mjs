@@ -812,6 +812,13 @@ function diagnose() {
         ? '声明式规则校验失败，已回落禁用（修好 config 里的 rules 后再手动启用）：' +
           row.ruleErrors.map(e => e.rule + ' —— ' + e.msg).join('；')
         : '在页面上被手动关掉了，不参与扫描';
+    } else if (conf.missing === undefined) {
+      // conf.missing 只在扫描经过 agentScannable 时才会被赋值，所以「从没被赋过值」= 这一轮还没看过盘
+      // （首扫是分片的，一个 agent 一个 agent 过；或这条配置刚加进来）。这时候报「已接入 · 0 条」
+      // 再补一句「目录认出来了、也在扫，但一条都没解析出来」是假话 —— 它压根还没扫，
+      // 而 0 条只是还没轮到。首扫那几秒里整页都长这样，会把人送去查解析器。
+      row.state = 'pending'; row.stateText = '还没扫到';
+      row.note = '首扫是分片的，这一轮还没轮到它（或这条配置刚加进来）—— 现在 0 条不代表盘上没有，扫完这行会自己改口';
     } else if (row.missing) {
       row.state = 'missing'; row.stateText = '目录消失'; row.note = '配置里的目录（' + (row.sessions || row.traces) + '）现在不存在';
     } else if (!row.entries) {
