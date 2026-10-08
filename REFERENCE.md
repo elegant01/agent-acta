@@ -1097,8 +1097,8 @@ stdout 一行一条 JSON-RPC 消息，stderr 是诊断。回归见 `test/mcp-tes
 
 ```
 dsh plugin --profile desktop add "@yxzpro/agent-acta"                       # npm 包名（已发布）
-dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.4"
-dsh plugin --profile desktop add "file:C:/绝对路径/yxzpro-agent-acta-2.14.4.tgz"     # 或直接给包
+dsh plugin --profile desktop add "git+https://github.com/elegant01/agent-acta.git#v2.14.7"
+dsh plugin --profile desktop add "file:C:/绝对路径/yxzpro-agent-acta-2.14.7.tgz"     # 或直接给包
 dsh plugin --profile desktop list                                             # 看装没装上
 ```
 

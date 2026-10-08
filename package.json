@@ -4,9 +4,9 @@
   "author": "elegant001",
   "repository": {
     "type": "git",
-    "url": "git+https://atomgit.com/elegant001/agent-acta.git"
+    "url": "git+https://github.com/elegant01/agent-acta.git"
   },
-  "homepage": "https://atomgit.com/elegant001/agent-acta#readme",
+  "homepage": "https://github.com/elegant01/agent-acta#readme",
   "description": "本地 AI agent 请求日志面板：聚合 atomcode / codebuddy / workbuddy / claude / codex / codearts / gemini / cursor / kimi / dsh 等本地日志，看每轮耗时、token、缓存、上下文与工具调用",
   "bin": {
     "agentacta": "./agent-acta-server.mjs",
