@@ -714,6 +714,12 @@ codebuddy / workbuddy 优先按上表的 `projects/` 解析（能拿到真实 pr
 
 ⚠️ 「装了 CodeBuddy CN 却一条看不到」**不是**该去 `%APPDATA%\CodeBuddy CN` 找 —— 那目录里真的没有正文；
 是 `%LOCALAPPDATA%\CodeBuddyExtension` 不存在（没装扩展）或那棵 tree 里没有 `history/` 结构。
+顶层那份 `codebuddy-sessions.vscdb` 名字最骗人（本机拆开验过）：整库一张 `ItemTable`，一条会话只有一行
+`session:<id>` = `{conversationId, cwd, userId, title, status, createdAt, updatedAt}` —— 只是索引，没有消息也没有 token。
+
+扩展根没挂上时现在有话说：诊断行、`--doctor` 与 `[discover]` 日志都会点名盘上**实际看到的目录名**，
+把四种成因分开讲（没装扩展 / 没有 `Data/` / `<acct>` 底下的 `<host>` 名不在 `vscode`·`codebuddyide`·`jetbrains`
+白名单里 / `<host>` 底下没有 `history/`），不用再远程让人敲命令问盘 —— 判据与措辞都在 `buddyExtMissingWhy`。
 
 为什么合成一行而不是并排两行：两边是同一个产品在不同宿主里的形态，拆两行会把**同一个项目的历史劈成两半**
 （按 agent 筛就漏一边，用户只会觉得「应用里的会话怎么少了一半」）。代价是一行里两类卡片的完整度不同

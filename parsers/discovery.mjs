@@ -10,7 +10,7 @@ import { HOME, isDir, isFile, listDirCached, sqliteMod } from './shared.mjs';
 import { hasMavisSession } from './minimax.mjs';
 import { OPENCLAW_STATE_DIRNAMES, openclawTranscripts } from './openclaw.mjs';
 import { clineTranscripts } from './cline.mjs';
-import { buddyExtRoot } from './buddyext.mjs';
+import { buddyExtRoot, buddyExtWhyMissing } from './buddyext.mjs';
 // hasCursorTranscripts 里枚举转录走的是 cursor 解析器那一个函数（两种落法共用一套判定，见该函数注释）。
 // ⚠️ 这条 import 曾经漏掉过：函数体在外层 try{}catch{} 里，ReferenceError 被静默吞掉 →
 // hasCursorTranscripts **恒 false** → 自动发现整条 cursor 分支永不命中（症状 = 侧栏 cursor 恒 0 条，
@@ -1222,6 +1222,18 @@ export function buddyExtDataRoots() {
     if (r && !out.includes(r)) out.push(r);
   }
   return out;
+}
+
+// 「codebuddy 的扩展根为什么没挂上」——一句能直接抄进病历的话（探到了就回空串，调用方据此不写）。
+// 三个候选根（~/、%APPDATA%、%LOCALAPPDATA%）在没装扩展的机器上**全都**不存在，那种情况合并成一句：
+// 三行「目录不存在」会把真正有用的那行（目录在、结构不对）淹掉。
+// c（可选，同 basesFor 的平台上下文）是给测试用的：不传就是当前这台机器。
+export function buddyExtMissingWhy(c) {
+  const bases = basesFor(BUDDY_EXT_DIRNAMES, c);
+  if (bases.some(b => buddyExtRoot(b))) return '';      // 探到了就不解释
+  const present = [...new Set(bases.filter(b => isDir(b)))];   // 去重：APPDATA 与 LOCALAPPDATA 被指到同一个目录时别说两遍
+  if (present.length) return present.map(b => b + ' —— ' + buddyExtWhyMissing(b)).join('；');
+  return '这台机器没有 CodeBuddyExtension 目录（候选：' + bases.join('、') + '）—— 没装 genie 扩展，或它的数据根被挪走了';
 }
 
 // re-export 让 sniffBase 能直接用 hasMavisSession（定义在 parsers/minimax.mjs）：

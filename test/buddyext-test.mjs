@@ -38,7 +38,9 @@
 //   H. 并源稳定性：连扫几轮后 kind / 主根 / sessionsExtra 都不被改坏，条数不 0↔N 闪，
 //      且 codebuddy-ext **不会又被注册回来**（同一批会话不能在侧栏出现两次）；
 //   I. 安全：Public/auth/*.info 与 genie-cache、.index_bak.json 里的金丝雀不得出现在任何响应里
-//      （Public/auth 是 CodeBuddy 自己的凭据文件，解析器一个字节都不许读）。
+//      （Public/auth 是 CodeBuddy 自己的凭据文件，解析器一个字节都不许读）；
+//   J. 「扩展根为什么没探到」的病历：四种成因（没装 / 没 Data / <host> 名不认得 / 没 history）各说各的，
+//      探到了则回空串（诊断行与 --doctor 据此不写）。
 //
 //   node buddyext-test.mjs
 import fs from 'node:fs';
@@ -469,6 +471,34 @@ try {
     ok('I · 「' + can + '」不出现在任何响应里（Public/auth、genie-cache、.index_bak 都不该被读）',
       hits.length === 0, hits.join(' '));
   }
+
+  // ---- J. 「扩展根为什么没探到」那句病历（诊断行 / --doctor / [discover] 日志共用） ----
+  // 四种成因必须分开说：没装扩展 / 没有 Data/ / <host> 名不认得 / 没有 history/。
+  // 原来只有一句「这台机器上没有」，等于什么都没说 —— 同事报「读不到 codebuddy」只能远程敲命令问盘。
+  // ⚠️ 走 ctx 参数（与 basesFor 同一套平台上下文）而不是改 process.env：本机真有这份数据，
+  //   不显式隔离就会拿到真目录（HERMES_HOME 那个坑的同款形状）。
+  const D = await import('../parsers/discovery.mjs');
+  const whyIn = sub => {
+    const root = path.join(work, 'why-' + sub);
+    fs.mkdirSync(root, { recursive: true });
+    return D.buddyExtMissingWhy({ platform: 'win32', home: root, env: { APPDATA: root, LOCALAPPDATA: root } });
+  };
+  const mkWhy = (sub, ...rel) => {
+    fs.mkdirSync(path.join(work, 'why-' + sub, 'CodeBuddyExtension', ...rel), { recursive: true });
+    return whyIn(sub);
+  };
+  { const w = whyIn('absent');
+    ok('J · 没装扩展 ⇒ 说「没有 CodeBuddyExtension 目录」并把候选路径列出来', /没有 CodeBuddyExtension 目录/.test(w) && w.includes('CodeBuddyExtension'), w); }
+  { const w = mkWhy('nodata', 'Cache', 'x');
+    ok('J · 有目录但没有 Data ⇒ 报出实际看到的子目录', /下面没有 Data\//.test(w) && w.includes('Cache'), w); }
+  { const w = mkWhy('empty', 'Data');
+    ok('J · Data 是空的 ⇒ 说一个账号目录都没有', /Data\/ 是空的/.test(w), w); }
+  { const w = mkWhy('badhost', 'Data', 'default', 'CodeBuddyCN', 'history');
+    ok('J · <host> 名不在白名单 ⇒ 点名那个名字（新版换宿主名就靠这一句）', /名都不是那三个宿主/.test(w) && w.includes('CodeBuddyCN'), w); }
+  { const w = mkWhy('nohist', 'Data', 'default', 'VSCode', 'check-point');
+    ok('J · host 名对得上但没 history ⇒ 说的是 history 而不是宿主名', /没有 history\//.test(w) && w.includes('default') && w.includes('VSCode'), w); }
+  { const w = mkWhy('good', 'Data', 'default', 'JetBrains', 'history');
+    ok('J · 探到了就**不解释**（回空串，调用方据此不写那句）', w === '', w); }
 } catch (e) {
   fail++;
   console.log('  ✗ 测试执行异常：' + e.message + '\n' + (e.stack || '').split('\n').slice(1, 4).join('\n'));

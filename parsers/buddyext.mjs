@@ -419,6 +419,38 @@ export function buddyExtRoot(base) {
   return null;
 }
 
+// ---------------- 「扩展根为什么没探到」的病历（诊断 / --doctor 用，不参与判据）----------------
+// buddyExtRoot 返回 null 有四种成因，而在页面上长得一模一样（codebuddy 那行只剩 CLI 的数）：
+//   ① 这台机器没有 CodeBuddyExtension 目录；② 有目录但没有 Data/；
+//   ③ 有 Data，但 <acct> 底下的 <host> 名不在 HOSTS 白名单里（新版换宿主名就会这样，最隐蔽）；
+//   ④ host 名对得上，但底下没有 history/。
+// 不分开的话，同事一句「读不到 codebuddy」只能远程敲命令问盘 —— 这里把**实际看到的目录名**带回来。
+// ⚠️ 只在用户点开诊断页 / 跑 --doctor 时调；同样只用 listDirCached，别挂到 3s 扫描路径上。
+export function buddyExtWhyMissing(base) {
+  const dirs = d => (listDirCached(d) || []).filter(n => isDir(path.join(d, n)));
+  const cap = (arr, n = 6) => (arr.length > n ? arr.slice(0, n).concat('…（共 ' + arr.length + ' 个）') : arr);
+  if (!isDir(base)) return '目录不存在';
+  const data = path.join(base, 'Data');
+  if (!isDir(data)) return '下面没有 Data/（实际子目录：' + (cap(dirs(base)).join(' ') || '空') + '）';
+  const accts = dirs(data);
+  if (!accts.length) return 'Data/ 是空的（一个账号目录都没有）';
+  const badHosts = [], noHist = [];
+  for (const acct of accts.slice(0, 8)) {
+    const hosts = dirs(path.join(data, acct));
+    const known = hosts.filter(h => HOSTS.has(h.toLowerCase()));
+    if (!known.length) { badHosts.push(acct + '/ 下是「' + (hosts.join(' ') || '空') + '」'); continue; }
+    for (const h of known) {
+      const hd = path.join(data, acct, h);
+      if (!isDir(path.join(hd, 'history')) && !dirs(hd).some(m => isDir(path.join(hd, m, 'history')))) {
+        noHist.push(acct + '/' + h);
+      }
+    }
+  }
+  if (badHosts.length) return cap(badHosts).join('；') + ' —— <host> 名都不是那三个宿主（只认 ' + [...HOSTS].join(' / ') + '）';
+  if (noHist.length) return '<host> 名认得、但底下没有 history/：' + cap(noHist).join('；');
+  return 'Data/ 下有账号目录，却没探到 history/（账号目录：' + cap(accts).join(' ') + '）';
+}
+
 // ---------------- 扫描主入口 ----------------
 // root = <Data> 目录（由 sniffBase 解析出来）
 export function scanBuddyExt(agent, root, onlyFile) {

@@ -102,7 +102,7 @@ import { claudeUserText, claudeIsToolResultOnly, claudeIsCommandText } from './p
 import { buddyUserText } from './parsers/buddy.mjs';
 import { mavisUserText } from './parsers/minimax.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
-         buddyExtDataRoots,
+         buddyExtDataRoots, buddyExtMissingWhy,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          opencodeDbFile, opencodeDbVerify,
          traeDbFile, traeLogKindOf, traeLogsFromDb,
@@ -857,6 +857,10 @@ async function runDoctor() {
       if (c.kind === 'dsh' && !DSH_ZSTD_OK)
         probs.push(['fail', 'dsh 的会话是 zstd 压缩的，当前 ' + process.version + ' 的 zlib 里没有 zstdDecompressSync（需 Node 22.15+）—— 升级 Node 即可，不是路径或格式问题']);
       const root = c.sessions || c.traces || '';
+      // codebuddy 名下有两份落盘（CLI + genie 扩展）。扩展那半没挂上时，病历上必须说得出**为什么**
+      // （没装扩展 / 没有 Data/ / <host> 名不认得 / 没有 history/ 四种成因），否则只能远程敲命令问盘。
+      // 问的是当前盘上的实情，不是配置里那份 sessionsExtra（它可能停在上一轮扫描的结论上）。
+      const bxWhy = (name === 'codebuddy' && !(c.sessionsExtra || []).length) ? buddyExtMissingWhy() : '';
       if (c.enabled === false) doc('info', 'agent ' + name, '已禁用，不参与扫描');
       else if (!confAvailable(c)) doc('warn', 'agent ' + name, '根不存在：' + (root || '(空)') +
         // 「换平台/换机器」是这句话最常见的来路：整个 ~/.agent-acta 搬过来，配置里的路径还是老平台的写法。
@@ -864,9 +868,11 @@ async function runDoctor() {
         (foreignPath(root) ? ' —— 这是 ' + (root.startsWith('/') ? 'mac / Linux' : 'Windows') + ' 的路径形态，而当前平台是 '
           + process.platform + '：像是一份从别的平台搬过来的配置。删掉它让自动发现重新认（或改成这台机器上的真实路径）'
           : '') +
-        (c.source === 'auto' ? ' —— 下次启动服务时会自己摘掉' : ' —— 手工项会一直留着（确认是卸载了就删掉它）'));
+        (c.source === 'auto' ? ' —— 下次启动服务时会自己摘掉' : ' —— 手工项会一直留着（确认是卸载了就删掉它）') +
+        (bxWhy ? '；另：genie 扩展根也未探到 —— ' + bxWhy : ''));
       else doc('ok', 'agent ' + name, c.kind + ' · ' + root +
-        (Array.isArray(c.sessionsExtra) && c.sessionsExtra.length ? '（另有 ' + c.sessionsExtra.length + ' 个额外根）' : ''));
+        (Array.isArray(c.sessionsExtra) && c.sessionsExtra.length ? '（另有 ' + c.sessionsExtra.length + ' 个额外根）'
+          : (bxWhy ? '（genie 扩展根未探到：' + bxWhy + '）' : '')));
       for (const [lv, t] of probs) doc(lv, 'agent ' + name, t);
     }
   }

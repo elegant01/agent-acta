@@ -84,7 +84,7 @@ import { claudeUserText, claudeIsToolResultOnly, claudeIsCommandText } from '../
 import { buddyUserText } from '../parsers/buddy.mjs';
 import { mavisUserText } from '../parsers/minimax.mjs';
 import { sniffBase, candidateBases, probeBases, kimiDesktopSessionsRoots, kimiWires, kimiWireIn, isKimiWire,
-         buddyExtDataRoots,
+         buddyExtDataRoots, buddyExtMissingWhy,
          dshSessionFile, hasDshSessions, zcodeDbVerify, zcodeDbFile,
          opencodeDbFile, opencodeDbVerify,
          traeDbFile, traeLogKindOf, traeLogsFromDb,
@@ -881,6 +881,13 @@ function diagnose() {
       row.note = (row.note ? row.note + ' ' : '') + '⚠ 这个根同时也由「' + row.ownedBy + '」在扫：条目归属会被后扫的一方抢走（不是两份数据），两条里删掉一条即可';
       row.state = 'warn'; row.stateText = '重复的根';
     }
+    // codebuddy 名下有两份落盘。扩展那半没探到时，这一行看着只是「CLI 的数」，而成因有四种
+    // （没装扩展 / 没有 Data/ / <host> 名不认得 / 没有 history/）—— 不写出来的话，同事一句
+    // 「读不到 codebuddy」只能远程让人敲命令问盘。措辞与 [discover] 那行同源（buddyExtMissingWhy）。
+    if (name === 'codebuddy' && !(row.sessionsExtra || []).length) {
+      const bxWhy = buddyExtMissingWhy();
+      if (bxWhy) row.note = (row.note ? row.note + ' ' : '') + '（genie 扩展根未探到：' + bxWhy + '）';
+    }
     return row;
   };
   for (const name of KNOWN_AGENTS) {
@@ -1142,6 +1149,8 @@ function ownConfFor(name) {
   return cands[0] || null;
 }
 
+// codebuddy 扩展根的结论只记一份：discoverAgents 每轮扫描都会跑，日志要「变了才说一句」
+let bxWhyLogged = null;
 function discoverAgents() {
   for (const name of KNOWN_AGENTS) {
     const cur = agentConfs.get(name);
@@ -1263,14 +1272,20 @@ function discoverAgents() {
   // ⚠️ 与 trae 那种「两个源覆盖同一批会话」不同，这里两份是**互不重叠的会话**（CLI 用 uuid v7、
   //   扩展用 md5 串，会话 id 形状都不一样），所以不需要 purgeTraeOtherSide 那样的去重。
   // 每轮重算：扩展卸载了 / 数据根被挪走，死路径自己掉出去。
-  const bxRoots = buddyExtDataRoots().filter(r => !dirTaken({ sessions: r, traces: null }, 'codebuddy'));
+  const bxAll = buddyExtDataRoots();
+  const bxRoots = bxAll.filter(r => !dirTaken({ sessions: r, traces: null }, 'codebuddy'));
   const cb = agentConfs.get('codebuddy');
   if (cb && (cb.sessionsExtra || []).join('\n') !== bxRoots.join('\n')) {
     purgeAgent('codebuddy');
     cb.sessionsExtra = bxRoots;
     saveConfig();
-    log('[discover] codebuddy 扩展根:', bxRoots.join('  |  ') || '（这台机器上没有）');
   }
+  // 「扩展根没挂上」原来在日志里只有一句「这台机器上没有」，等于什么都没说 —— 成因有四种（没装扩展 /
+  // 没有 Data/ / <host> 名不认得 / 没有 history/，明细见 buddyExtWhyMissing）。每轮都算一次，
+  // 但只在结论变了时打一行：roots 为空是稳态，不能每轮刷。
+  const bxWhy = bxRoots.length ? bxRoots.join('  |  ')
+    : '（没有：' + (bxAll.length ? '候选根已被别的 agent 占了' : (buddyExtMissingWhy() || '未知原因')) + '）';
+  if (bxWhy !== bxWhyLogged) { bxWhyLogged = bxWhy; log('[discover] codebuddy 扩展根:', bxWhy); }
 }
 
 // 给「没认出来」的路径配一句**原因**。
