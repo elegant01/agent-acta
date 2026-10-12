@@ -248,8 +248,9 @@ export const OFF_KINDS = new Set(['jsonl', 'claude', 'buddyjsonl', 'codearts', '
 //             assistant 行本身没有耗时字段 —— 这三条任何一条改动都会重排落盘 turns 的桶。
 // crush:1 —— 首次接入（2026-10-12，SQLite 型 kind，编号管的是搜索分片作废）。口径上最要紧的一条：
 //             **逐轮 token 源头不可得** —— 库里没有 per-message 用量列，sessions.prompt_tokens /
-//             completion_tokens 实测是「最后一次请求」的快照（追问一轮后 12068→12157、64→**15**，
-//             会倒退的数不可能累计），只有 cost 是累计。⇒ tin/tout/tcache 如实 0（doubao 那一档），
+//             completion_tokens 实测是「**最后一次调用**」的快照（同一会话连问三轮：completion **187→3→13**，
+//             会倒退的数不可能累计；prompt 11790→11985→11995 是上下文在长），只有 cost 才是会话累计，
+//             而**缓存 token 一个都不存**（无列、parts 里也没 usage 块）。⇒ tin/tout/tcache 如实 0（doubao 那一档），
 //             不拿会话快照冒充某一轮、也不按轮摊累计 cost。另两条：时间列是 **unix 秒**（入库 ×1000，
 //             工具耗时在 metadata 的 start_time/end_time 里才是毫秒）；同一秒的 user/assistant
 //             **必须按 rowid 稳定序**（拿 uuid 当次级键会把回复排到提问前面 → 那一轮 0 次调用）。

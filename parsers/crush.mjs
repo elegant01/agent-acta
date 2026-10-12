@@ -30,8 +30,8 @@
 // （与 opencode / mimocode 同款）。
 //
 // ⚠️ 口径一（最要紧的一条）：**逐轮 token 源头不可得**。库里没有 per-message 用量列，parts 里也没有 usage 块；
-//   sessions.prompt_tokens / completion_tokens 是**最后一次请求的快照**（实测：追问一轮后 prompt 12068→12157、
-//   completion 64→**15**，会倒退的量不可能是累计），只有 cost 是累计（0.0504→0.0546）。
+//   sessions.prompt_tokens / completion_tokens 是**最后一次调用的快照**（同一会话连问三轮实测
+//   completion 187→**3**→13、prompt 11790→11985→11995：会倒退的数不可能累计），只有 cost 是会话累计；
 //   ⇒ tin/tout/tcache 一律 0（与 doubao 同一档：源头不落盘就是不落盘），**不拿会话快照去冒充某一轮**，
 //   也不把累计 cost 按轮摊。详情 callsNote 明写这件事，页面卡片按「条数/时长」口径显示。
 // ⚠️ 口径二：`is_summary_message=1` 的那条 assistant 消息是**压缩摘要**（正文不是模型给用户的回复）

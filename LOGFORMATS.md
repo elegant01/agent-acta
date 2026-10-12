@@ -22,7 +22,7 @@
 | openclaw（OpenClaw） | `<stateDir>/agents/<agentId>/sessions/<sessionId>.jsonl`（`stateDir` 默认 `~/.openclaw`，老版本 `.clawdbot`，`OPENCLAW_STATE_DIR` 可整体改写） | 追加式**会话树**逐行 JSON：首行会话头（`{"type":"session","version":3,…}`）→ `message` 行（user/assistant/toolResult）→ `session_info`/`model_change`/`custom`/`compaction` 等标记行 | 轮（`message.role=user` 且正文非空开轮，下一条 user 收轮；空用户消息不开轮） | ⚠️ 轮级 = 下一轮 user 时间差（末轮 0）；转录不落逐次调用耗时，`calls[].dur` 恒 0 | ✅ assistant 行 `message.usage`（**`tin = input` 直接取 —— 源码写死 input 不含 cache**，`tcache = cacheRead+cacheWrite`）；ctx 分母 = 同 agent `agent/models.json` 里该模型的 `contextWindow`（取不到 → 0，退化为只显示占用） |
 | pi（Pi Coding Agent） | `<agentDir>/sessions/--<cwd 编码>--/<创建时间>_<sessionId>.jsonl`，`agentDir` 默认 `~/.pi/agent`（`PI_CODING_AGENT_DIR` 可改写；会话根还能被 `PI_CODING_AGENT_SESSION_DIR` 或 `settings.sessionDir` 改名挪走 ⇒ index 里存的是**会话根本身**） | 追加式**会话树**逐行 JSON：首行会话头 → `message`（user/assistant/toolResult）→ `model_change`/`thinking_level_change`/`session_info`/`usage`/`compaction`/`branch_summary`/`context_edit`/`label` | 轮（`message.role=user` 且正文非空开轮；空用户消息不开轮） | ✅ **逐次调用现成 `message.durationMs`**（openclaw 那一族没有，它的 `calls[].dur` 恒 0）；轮级 = 下一轮 user 时间差（末轮 0） | ✅ assistant 行 `usage`（**`tin = input` 直接取 —— input 不含 cache**，`tcache = cacheRead+cacheWrite+cacheWrite1h`）；⚠️ **整棵树全量累加、不剪废弃分支**，且 `usage`(cache_warm) / `compaction.usage` / `branch_summary.usage` 都计入所在轮 —— 判据是 pi 自己 `/session` 的账，逐文件实样比对一致；ctx 分母 = `models-store.json`（扁平）+ `models.json`（挂在 `providers` 下，**两份形状不一样**） |
 | qwen（Qwen Code，阿里通义千问的 CLI、**gemini-cli 的 fork**） | `<home>/.qwen/projects/<cwd 编码>/chats/<sessionId>.jsonl`（`QWEN_HOME` 改全局目录、`QWEN_RUNTIME_DIR` 单独挪走 projects/tmp 那一层 ⇒ index 里存的是 **projects 根**；同目录 `*.ledger.jsonl` 与 `*.runtime.json` 显式排除） | 每消息一行（claude 同族，但 parts 是 **Gemini 形状** `{text,thought}` / `{functionCall}` / `{functionResponse}`）+ `type:"system"` 的 `ui_telemetry` 行（`api_response` / `tool_call` / `api_error`） | 轮（**`type==="user"`** 且正文非空才开轮 —— ⚠️ `tool_result` 行的 `message.role` 也是 `user`，只看 role 会把一次工具调用切成一轮） | ✅ 轮级 = 下一轮 time 差（末轮 0）；逐次 `dur`/`ttft` 从 `api_response` 遥测行配对（assistant 行不落耗时、两边没有公共 id ⇒ 按「紧邻的前一条、token 对得上」），配不上记 0 并在 callsNote 报数 | ✅ assistant 行 `usageMetadata`（⚠️ **`promptTokenCount` 含缓存**，与 cline/buddyext 同侧、与 openclaw/pi 相反 ⇒ `tin = prompt − cached`、`tcache = cached`；`thoughtsTokenCount` 已在 `candidatesTokenCount` 里，**不另加**）；`ctx` = 行内 `contextWindowSize`；⚠️ **后台子 agent**（`managed-auto-memory-extractor` 等）的调用不计入 —— 判据 `uiEvent.subagentId` 非空 **或** `prompt_id` 不含 `########`（主链形如 `<会话 id>########0`）；`api_error` 标红、`chat_compression` 进 compacts、`custom_title` 进 name |
-| crush（Charm 的终端 agent，Go/bubbletea） | **每个项目一份** `<cwd>/.crush/crush.db`；`%LOCALAPPDATA%\crush`（POSIX `~/.local/share/crush`，`CRUSH_GLOBAL_DATA` 可整体改写）里那份 `projects.json` 才是「这台机器用过哪些目录」的索引 ⇒ index 里存的是**数据目录**（也可以直接填某一份库/某个项目目录） | SQLite（goose 迁移）：`sessions` / `messages`（⚠️ 与 opencode 家族**只差一个复数 s**，判据必须带列 `parts` + `is_summary_message`）；一条消息的 `parts` 是 **一个 JSON 数组**（`text` / `reasoning` / `tool_call` / `tool_result` / `finish`） | 轮（一条 `role='user'` 消息开轮，其后 assistant/tool 并入；一条 assistant 消息 = 一次调用） | ⚠️ 时间列是 **unix 秒**（入库 ×1000；工具耗时另在 `tool_result.metadata` 的 `start_time`/`end_time`，那对才是毫秒）；轮内末次活动 − 轮首 | ❌ **逐轮 token 源头不可得** ⇒ `tin/tout/tcache` 如实 0、`calls[].tin` 留 null。`sessions.prompt_tokens/completion_tokens` 是「**最后一次请求**」的快照（实测追问一轮后 12068→12157、64→**15**，会倒退的数不可能累计），只有 `cost` 是累计 —— 不拿快照冒充某一轮、也不按轮摊 cost；`ctx` 恒 0（库里没有窗口容量）。`is_summary_message=1` 算一次压缩不进正文；`finish.reason` 的 `error` 标红、含 abort/cancel 字样的记中断 |
+| crush（Charm 的终端 agent，Go/bubbletea） | **每个项目一份** `<cwd>/.crush/crush.db`；`%LOCALAPPDATA%\crush`（POSIX `~/.local/share/crush`，`CRUSH_GLOBAL_DATA` 可整体改写）里那份 `projects.json` 才是「这台机器用过哪些目录」的索引 ⇒ index 里存的是**数据目录**（也可以直接填某一份库/某个项目目录） | SQLite（goose 迁移）：`sessions` / `messages`（⚠️ 与 opencode 家族**只差一个复数 s**，判据必须带列 `parts` + `is_summary_message`）；一条消息的 `parts` 是 **一个 JSON 数组**（`text` / `reasoning` / `tool_call` / `tool_result` / `finish`） | 轮（一条 `role='user'` 消息开轮，其后 assistant/tool 并入；一条 assistant 消息 = 一次调用） | ⚠️ 时间列是 **unix 秒**（入库 ×1000；工具耗时另在 `tool_result.metadata` 的 `start_time`/`end_time`，那对才是毫秒）；轮内末次活动 − 轮首 | ⚠️ **逐轮 token 源头不可得** ⇒ `tin/tout/tcache` 如实 0、`calls[].tin` 留 null。库里只有三个**会话级**数：`prompt_tokens`/`completion_tokens` 是「**最后一次调用**」的 in/out 快照（同一会话连问三轮实测 completion **187→3→13**，会倒退就不是累计；prompt 11790→11985→11995 是上下文变长），`cost` 才是会话累计 —— 不拿快照冒充某一轮、也不按轮摊 cost；**缓存 token 一律不存**（无列、`parts` 里也没 usage 块；`prism_*` 是 hyper 抵扣额不是 token），所以 crush 的缓存命中永远是「没记」而不是「命中 0」；`ctx` 恒 0（库里没有窗口容量）。`is_summary_message=1` 算一次压缩不进正文；`finish.reason` 的 `error` 标红、含 abort/cancel 字样的记中断 |
 | copilot（GitHub Copilot CLI） | `~/.copilot/session-state/<sessionId>/events.jsonl`；同根 `session-store.db` + WAL | 每行一个结构化事件：`session.start` / `user.message` / `assistant.message` / `assistant.turn_end`；用量库为 `assistant_usage_events` | 轮（`turnId` 分组） | ✅ 事件时间戳；SQLite 用量表补逐次 duration/TTFT | ✅ `assistant_usage_events` 的 input/output/cache/reasoning；库不可读时正文仍可显示 |
 | cline（Cline CLI 3.x） | `<data>/sessions/<会话 id>/<会话 id>.messages.json`（data 根默认 `~/.cline/data`；`CLINE_DATA_DIR` / `CLINE_SESSION_DATA_DIR` 可改写） | **整份 JSON 文档**（`{version, updated_at, agent, sessionId, messages[], system_prompt}`，会话进行中每次落盘**整体重写**，不是 JSONL） | 轮（`role=user` **且** content 里有非空 `text` 块才开轮 —— ⚠️ `tool_result` 也是 `role:user`） | ✅ 轮内末条 `ts` − 轮首 `ts`（逐次调用耗时不落盘，`calls[].dur` 恒 0；逐工具耗时能算） | ✅ assistant 消息的 `metrics`（⚠️ **`inputTokens` 含缓存** ⇒ `tin = input−cacheRead−cacheWrite`、`tcache` = 两个 cache 桶，与 openclaw 相反）；`ctx` 恒 0（模型目录只嵌在二进制里）；失败只有 `tool_result.content[]` 的**逐项** `success`/`error` |
 | buddyext（CodeBuddy 的 **genie 扩展** —— 与上一行同一个 `codebuddy` agent，挂在它的 `sessionsExtra` 上；VSCode / CodeBuddyIDE / JetBrains 与 CodeBuddy CN 应用共用） | `%LOCALAPPDATA%\CodeBuddyExtension\Data\<acct>\<Host>/(<acct>/)?history\<wsKey>\<会话 id>\`（`<Host>` ∈ VSCode / CodeBuddyIDE / JetBrains；`<acct>` = `default` 或 36 位 uuid，**uuid 时同一串再重复一层**） | **每个会话一份 `index.json`**（`{messages[], requests[]}`，会话进行中**整份重写**）+ `messages/<消息 id>.json` **一条一个文件**（`{role, message(JSON 字符串), extra(JSON 字符串), createdAt?}`）；同级还有工作区级 `index.json` 供会话名 | 轮（**轮 = `requests[]` 的一项**，产品自己记的，不靠 role 猜） | ✅ `request.startedAt` → 该轮最晚消息时间戳。消息时间戳三取：`createdAt`(ISO) → `extra.responseId` 前 14 位（**本地时间**）→ `gen-<epoch 秒>`；⚠️ **绝不用文件 mtime** —— 整份重写会把一批消息文件的 mtime 拍平到同一瞬间（实测 mtime 差 2ms 而内容差 84s） | ✅ `request.usage`（⚠️ **`inputTokens` 含缓存**，与 cline 同、与 openclaw 相反 ⇒ `tin = input−cacheTokens−cachedWriteTokens`、`total = totalTokens = Σ 各步`）；`ctxUsed = lastTokens`；逐次 token+耗时取新版每条 assistant 的 `extra.statsSnapshot`（老方言没有 ⇒ `calls[].tin` 留 null 不印假 0）；`ctx` 恒 0；失败 = `tool-result` 的 `result.status==='error'`（`cancelled` 记中断、`skipped` 两头都不记） |
@@ -692,11 +692,23 @@ claude 省事的地方 —— 取不到就是 0，页面退化成只显示占用
   目录都会被认成 crush，认的还是这台机器那份真数据（写测试时真踩过：一条无关 agent 的配置里
   出现了 `C:\Users\<u>\AppData\Local\crush`）。自动发现该命中数据目录靠的是 `candidateBases` 显式铺的那条。
 
-口径上最要紧的是**逐轮 token 源头就没有**：`messages` 表没有任何用量列，`parts` 里也没有 usage 块，
-只剩 `sessions` 那两个数 —— 而实测它们是「**最后一次请求**」的快照而非累计：同一会话追问一句
-「Say OK only.」之后 `prompt_tokens 12068→12157`、`completion_tokens 64→15`（**会倒退的量不可能是累计**），
-只有 `cost` 真在长（0.0504→0.0546）。⇒ `tin/tout/tcache` 如实记 0（与 doubao 同一档），
-`calls[].tin` 留 null 不印假 0，**不拿快照冒充某一轮、也不把累计 cost 按轮摊**。
+口径上最要紧的是**逐轮 token 源头就没有**。库里能拿到的只有三个**会话级**数，`messages` 表没有任何用量列、
+`parts` 里也没有 usage 块。判「那两个 token 是累计还是快照」做了对照实验：同一会话连问三轮
+（150 字长答 → 只回一个字 → 只回两个字），每轮后读 `sessions` 行 ——
+
+| 轮 | prompt_tokens | completion_tokens | cost |
+|---|---|---|---|
+| 1 | 11790 | 187 | 0.001948 |
+| 2 | 11985 | **3** | 0.003747 |
+| 3 | 11995 | **13** | 0.003757 |
+
+`completion_tokens` 会倒退（187→3→13）⇒ **不是累计**，是「最后一次调用」的 in/out 快照
+（`prompt_tokens` 11790→11985→11995 缓慢上涨，正是上下文变长的样子）；只有 `cost` 单调上涨才是会话累计。
+⚠️ crush 自己的 schema 说明里把这两列写成「会话级累计」，以实测为准。
+另外**缓存 token 完全不存**（没有列，`parts` 里也没有 usage 块；`prism_*` 那几列是 hyper 抵扣额，不是 token）
+⇒ 缓存命中这一位在 crush 上永远是空的，那是「没记」不是「命中 0」。
+⇒ 落盘 `tin/tout/tcache` 如实记 0（与 doubao 同一档）、`calls[].tin` 留 null 不印假 0，
+**不拿会话快照冒充某一轮、也不把累计 cost 按轮摊**。
 这一家的面板口径就是「条数 + 时长」，详情 callsNote 把这件事说明白。
 
 时间与顺序两个坑：
@@ -714,6 +726,12 @@ claude 省事的地方 —— 取不到就是 0，页面退化成只显示占用
 `role='tool'` 行，按 `tool_call_id` 回填到上一条 `tool_call`（回填不上不硬造工具行）；
 `is_summary_message=1` 的那条是压缩摘要 ⇒ 进 `compacts` 与 `others`，不进正文、不算一次对话调用；
 `sessions.title` 进 `name`，但字面值 `Untitled Session` 不进（那是没命名）。
+
+> **页面对「源里不记逐轮 token」的一律不印 0**（crush / doubao / cursor / comate 同一档）：判据是四个桶全 0
+> 就当「没有这一位」，共用 `page/shared.js` 的 `hasTok()`。卡片最早就是这么做的，其余六处（会话小结、
+> 时间线小结、统计表格与柱/悬停读数、归档列表、热力图 tooltip、时间线逐次行）以前各写各的 `|| 0`，
+> 于是 crush 满屏「↑0 · ↓0 · 累计 token 0」——四个 0 读起来像「这轮没花钱」，真相是「这个产品没记」。
+> 接新的不记 token 的 agent 时**不用再加东西**：条目按 0 落盘，页面自动留空。
 
 > 首次接入（2026-10-12），验收见 `test/crush-test.mjs`。多库型 agent 有一条**已知边界**如实记着：
 > `dirTaken` 比的是路径字符串，所以「手工再指索引里的某一份库」不会被拒（同一批轮次会在侧栏出现两行）。
