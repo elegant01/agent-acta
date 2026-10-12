@@ -18,6 +18,9 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+// 这份 fixture 要造「rev 对得上」的索引片，所以现取 PARSER_REV —— 别把数字写死：
+// 任何 kind 的口径 bump（这次是 codearts 2→3）都会把写死的值变成假红，而红的原因不在被测代码里。
+import { PARSER_REV } from '../parsers/shared.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(ROOT, '..', 'agent-acta-server.mjs');
@@ -76,7 +79,7 @@ try {
   const idx = path.join(dataDir, 'index');
   fs.mkdirSync(idx, { recursive: true });
   fs.writeFileSync(path.join(idx, 'codearts.json'), JSON.stringify({
-    v: 2, rev: 2, files: [[logFp, { kind: 'codearts', agent: 'codearts', m: logSt.mtimeMs, s: logSt.size }]],
+    v: 2, rev: PARSER_REV.codearts, files: [[logFp, { kind: 'codearts', agent: 'codearts', m: logSt.mtimeMs, s: logSt.size }]],
   }));
   fs.writeFileSync(path.join(idx, 'claude.json'), JSON.stringify({ v: 2, rev: 999, files: [[logFp, { kind: 'claude', m: 1, s: 1 }]] }));
   fs.writeFileSync(path.join(idx, 'nosuchkind.json'), JSON.stringify({ v: 2, rev: 1, files: [] }));
