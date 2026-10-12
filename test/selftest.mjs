@@ -75,6 +75,8 @@ const SUITES = [
   { f: 'openclaw-test.mjs', g: 'parser', t: 'openclaw（追加式会话树）解析器' },
   { f: 'pi-test.mjs', g: 'parser', t: 'pi（Pi Coding Agent 追加式会话树，全树累加口径）解析器' },
   { f: 'codeartsdb-test.mjs', g: 'parser', t: 'codeartsdb（CodeArts Doer 会话库，与插件日志二选一供数）解析器' },
+  { f: 'qwen-test.mjs', g: 'parser', t: 'qwen（Qwen Code：gemini-cli 的 fork，promptTokenCount 含缓存 + 后台子 agent 不计入）解析器' },
+  { f: 'crush-test.mjs', g: 'parser', t: 'crush（Charm 的终端 agent：每项目一份 crush.db、逐轮 token 源头不可得）解析器' },
   { f: 'cline-test.mjs', g: 'parser', t: 'cline（Cline CLI 整份 JSON 会话）解析器' },
   { f: 'comate-test.mjs', g: 'parser', t: 'comate（百度 Comate 整份 JSON 会话）解析器' },
   { f: 'buddyext-test.mjs', g: 'parser', t: 'buddyext（CodeBuddy 扩展版 Data/…/history 多文件会话）解析器' },

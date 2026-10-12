@@ -49,7 +49,12 @@ const AGENT_ICONS = { atomcode: 'logo-AtomGit-G-red.svg', claude: 'claudecode-co
 // pi 已于 2026-10-12 接入（~/.pi/agent/sessions 追加式会话树）；图标取 @lobehub/icons 静态包的 pi.svg
 //   —— 单色块状 π（`fill="currentColor"`），与 cline.svg / kimi.svg / hermesagent.svg 同一写法同一来源，
 //   所以 <img> 里的着色行为与它们一致，不单独加滤镜、不改 style.css。
-const ICON_ONLY_AGENTS = new Set(['qwen', 'hunyuan', 'grok']);
+// qwen 已于 2026-10-12 接入（~/.qwen/projects/<项目编码>/chats/*.jsonl，Qwen Code = gemini-cli 的 fork）；
+//   图标沿用已有的 qwen-color.svg（这张图本来就是为它摆的，欠账到此还清）。
+// crush 没有品牌图标：@lobehub/icons-static-svg 1.95.1 里没有 crush / charmbracelet（本机拉包核实过），
+//   所以走 AGENT_COLORS/调色板兜底（与没登记图标的 agent 同一形状）。拿到官方 svg 时放进 vendor/svg/
+//   再在这里登记一行即可，页面不用改。
+const ICON_ONLY_AGENTS = new Set(['hunyuan', 'grok']);
 const MODEL_ICONS = [
   ['claude', 'claude-color.svg'],
   ['glm', 'zhipu-color.svg'],
