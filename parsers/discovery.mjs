@@ -235,7 +235,7 @@ function candidateBases(name, c) {
   // 常常是「把家目录当项目用」时 crush 自己建的 `.crush` —— 那是一份**空的/局部的**库，先命中它就把
   // 整个 agent 钉在 0 条上（本机实测：侧栏 crush 已接入却 0 条，而 %LOCALAPPDATA%\crush 的索引里躺着三个
   // 项目、其中一个正在写）。数据目录里有 projects.json，是所有项目的**超集**，所以它必须优先。
-  if (name === 'crush') { const dd = crushDataDir({ platform, home, env }); if (dd && !out.includes(dd)) out.unshift(dd); }
+  if (name === 'crush') { const dd = crushDataDir({ platform, home, env }); if (dd) out.unshift(dd); }
   // mimocode（记忆/检查点类 agent）：真源是 <home>/.local/share/mimocode/mimocode.db。
   // Windows 实测就是 C:\Users\<u>\.local\share\mimocode\mimocode.db（mac/Linux 同源，XDG 式摆法，
   // 没有 Electron 的 %APPDATA% 分支）。memory/ 是库导出的展示层，在 db 下一层。
