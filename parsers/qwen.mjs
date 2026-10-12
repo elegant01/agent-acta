@@ -50,7 +50,7 @@
 //   配不上时 dur/ttft 留 0 并在 callsNote 说明次数，不编数字。
 import fs from 'node:fs';
 import path from 'node:path';
-import { files, addEntry, markKind, listDirCached, isDir, isFile, toText, trunc, readCompleteLines } from './shared.mjs';
+import { files, entries, addEntry, markKind, listDirCached, isDir, isFile, toText, trunc, readCompleteLines } from './shared.mjs';
 
 export const QWEN_DIRNAMES = ['.qwen'];   // 默认 <home>/.qwen（QWEN_HOME 可整体改写）
 

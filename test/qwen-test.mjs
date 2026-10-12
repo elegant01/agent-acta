@@ -271,6 +271,20 @@ try {
   ok('D · 末轮补上的 assistant 计进原来那一轮（calls 从 0 变 1）', !!t2b && t2b.calls === 1 && t2b.tin === 700,
     t2b ? `calls=${t2b.calls} tin=${t2b.tin}` : '');
 
+  // ---- D2. 换班路径（进程重启 = files 状态在、entries 是空的、源文件一个字没变）----
+  // 这一支走的是短路里那句「entries 里没有就整份重发」，它引用 shared 的 entries Map：
+  // **漏 import 就会 ReferenceError**，而异常在父进程没人 catch → 服务端那边是被外层吞掉的，
+  // 病征是「重启前 9 条、重启后 0 条」且页面一句错都不报（本机 14570 真踩过一次，就是这么暴露的）。
+  const SH = await import('../parsers/shared.mjs');
+  const QW = await import('../parsers/qwen.mjs');
+  QW.scanQwen('qwen', PROJECTS);          // 父进程里先独立扫一遍（files 状态就此建立）
+  const before = [...SH.entries.keys()].filter(k => k.startsWith('qw#')).length;
+  for (const k of [...SH.entries.keys()]) if (k.startsWith('qw#')) SH.entries.delete(k);
+  QW.scanQwen('qwen', PROJECTS);          // 文件 m/s 与 files 里那份一致 ⇒ 必走短路重发
+  const after = [...SH.entries.keys()].filter(k => k.startsWith('qw#')).length;
+  ok('D2 · 重启后靠短路把条目补回来（条数与原状一致，不是 0）',
+    before > 0 && after === before, 'before=' + before + ' after=' + after);
+
   // ---- E. 旧 index 丢弃重扫（PARSER_REV.qwen 生效）+ 复现包 ----
   ok('E · 无 rev 的旧 index 被丢弃重扫（preview 不是 STALE）', es.every(e => e.preview !== 'STALE-PREVIEW'));
   const repro = await get('/api/repro?id=' + encodeURIComponent(t0.id));
