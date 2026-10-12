@@ -167,7 +167,13 @@ console.log('\n[6] 代理那一支：把请求原样转给「CLI 服务」，并
   await new Promise(r => up.listen(UP_PORT, '127.0.0.1', r));
   mod.setCliPort(UP_PORT);
   // 前端：宿主注册进来的 handler 就是这个形状 —— 直接把 proxy 挂上去，不经过 apply()（apply 已经在本机模式跑过了）
-  const front = http.createServer((req, res) => { mod.proxy(req, res).catch(e => { res.statusCode = 500; res.end('proxy 抛：' + e.message); }); });
+  // inflight 数的是「proxy 那条 promise 还没落地的请求」：finish() 漏跑就会一直挂着，宿主那条路由永远等不到收尾。
+  let inflight = 0;
+  const front = http.createServer((req, res) => {
+    inflight++;
+    mod.proxy(req, res).then(() => { inflight--; },
+      (e) => { inflight--; try { res.statusCode = 500; res.end('proxy 抛：' + e.message); } catch {} });
+  });
   await new Promise(r => front.listen(PORT + 2, '127.0.0.1', r));
   const via = async (p, opt) => {
     const res = await fetch('http://127.0.0.1:' + (PORT + 2) + p, { ...opt, signal: AbortSignal.timeout(8000) });
@@ -205,6 +211,39 @@ console.log('\n[6] 代理那一支：把请求原样转给「CLI 服务」，并
     const dead = await via('/api/version');
     ok('上游不在时回 502（不是 500、也不是把插件弄崩）', dead.status === 502, dead.status + ' ' + dead.text.slice(0, 50));
     mod.setCliPort(UP_PORT);
+
+    // 上面那条 502 只覆盖了「连不上、响应头还没递出去」。真崩的那一种是**头已经 flush 之后**上游才没的
+    // （SSE 走到一半 CLI 被 kill ⇒ socket 吃 RST ⇒ up 的 error 监听器被叫醒）：这时再 setHeader 就是
+    // ERR_HTTP_HEADERS_SENT，抛在 error 监听器里没人接 = 未捕获异常 = 宿主整个退，弹「应用无法启动或已意外停止」。
+    const drop = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': hi\n\n');
+      setTimeout(() => { try { res.socket.resetAndDestroy(); } catch {} }, 40);
+    });
+    const DROP_PORT = PORT + 3;
+    await new Promise(r => drop.listen(DROP_PORT, '127.0.0.1', r));
+    const savedUncaught = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    let boom = null;
+    const spy = (e) => { boom = e; };
+    process.on('uncaughtException', spy);
+    const inflight0 = inflight;
+    mod.setCliPort(DROP_PORT);
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 3000);
+      const done = () => { clearTimeout(t); resolve(); };
+      const rq = http.get('http://127.0.0.1:' + (PORT + 2) + '/api/events', (res) => {
+        res.on('data', () => {}); res.on('end', done); res.on('error', done);
+      });
+      rq.on('error', done);
+    });
+    await new Promise(r => setTimeout(r, 300));
+    process.removeListener('uncaughtException', spy);
+    for (const l of savedUncaught) process.on('uncaughtException', l);
+    ok('半路断流不许冒出未捕获异常（冒出来就是宿主整个退）', !boom, boom ? boom.code + ' ' + boom.message : '');
+    ok('半路断流这条要落地（finish 跑到，宿主路由不挂着）', inflight === inflight0, '还挂着 ' + (inflight - inflight0) + ' 条');
+    mod.setCliPort(UP_PORT);
+    try { drop.close(); } catch {}
   } finally { try { front.close(); } catch {} try { up.close(); } catch {} }
 }
 
