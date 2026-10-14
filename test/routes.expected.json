@@ -267,9 +267,9 @@
     "_escape_rule": "实际读盘由 core 的 routePageFile / routeVendor 做：path.resolve(root, rel) 后必须 startsWith(root + path.sep)，否则 404。",
     "count": {
       "page": 18,
-      "vendor": 62,
-      "total": 80,
-      "bytesKB": 2221
+      "vendor": 65,
+      "total": 83,
+      "bytesKB": 2229
     },
     "page": [
       {
@@ -427,12 +427,20 @@
         "size": 1096
       },
       {
+        "p": "vendor/svg/droid.svg",
+        "size": 2881
+      },
+      {
         "p": "vendor/svg/gemini-color.svg",
         "size": 2779
       },
       {
         "p": "vendor/svg/glmv-color.svg",
         "size": 3573
+      },
+      {
+        "p": "vendor/svg/goose.svg",
+        "size": 1808
       },
       {
         "p": "vendor/svg/grok.svg",
@@ -525,6 +533,10 @@
       {
         "p": "vendor/svg/opencode.svg",
         "size": 235
+      },
+      {
+        "p": "vendor/svg/openhands.svg",
+        "size": 4799
       },
       {
         "p": "vendor/svg/openrouter-color.svg",
