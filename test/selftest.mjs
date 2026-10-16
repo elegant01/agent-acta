@@ -70,6 +70,7 @@ const SUITES = [
   { f: 'rdur-test.mjs', g: 'parser', t: 'claude 非 LLM 时间分解（turn_duration→rdur，I17）' },
   { f: 'compact-test.mjs', g: 'parser', t: 'claude 上下文压缩画像（compact_boundary→丢多少/等多久/自动手动，I12）' },
   { f: 'subagent-tree-test.mjs', g: 'parser', t: '子 agent 拓扑（显式谱系成树 / atomcode time 取起点与时间未知，I16）' },
+  { f: 'atomcode-events-test.mjs', g: 'parser', t: 'atomcode 两代落盘格式（10-12 起 .index + .events，逐轮明细改由事件供给）' },
   { f: 'doubao-test.mjs', g: 'parser', t: '豆包解析器全流程' },
   { f: 'minimax-test.mjs', g: 'parser', t: 'minimax（Mavis 本地运行时）解析器' },
   { f: 'openclaw-test.mjs', g: 'parser', t: 'openclaw（追加式会话树）解析器' },
