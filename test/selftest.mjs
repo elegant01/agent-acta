@@ -81,6 +81,7 @@ const SUITES = [
   { f: 'droid-test.mjs', g: 'parser', t: 'droid（Factory Droid CLI：注入行不开轮、逐轮 token 源头不可得、账本在 .settings.json）解析器' },
   { f: 'goose-test.mjs', g: 'parser', t: 'goose（Block Goose：sessions.db 累计读 accumulated_*、inputTokens 含缓存、toolRequest/toolResponse 配对）解析器' },
   { f: 'openhands-test.mjs', g: 'parser', t: 'openhands（OpenHands：一事件一文件、逐轮无 usage 但 ctx 分母白送、api_key 不外泄）解析器' },
+  { f: 'commandcode-test.mjs', g: 'parser', t: 'commandcode（Command Code：usage 在行顶层且 inputTokens 含缓存、工具回执与错误文案行不开轮、轮时间取 meta.createdAt）解析器' },
   { f: 'cline-test.mjs', g: 'parser', t: 'cline（Cline CLI 整份 JSON 会话）解析器' },
   { f: 'comate-test.mjs', g: 'parser', t: 'comate（百度 Comate 整份 JSON 会话）解析器' },
   { f: 'buddyext-test.mjs', g: 'parser', t: 'buddyext（CodeBuddy 扩展版 Data/…/history 多文件会话）解析器' },
