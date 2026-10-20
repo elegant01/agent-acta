@@ -130,6 +130,11 @@ ok('A · 反证：claude 那种同形状目录不被认成 commandcode', (() => 
 const empty = path.join(work, 'empty', '.commandcode');
 fs.mkdirSync(path.join(empty, 'projects'), { recursive: true });
 ok('A · 反证：装了但一次没聊过（空 projects/）⇒ 不认领成 commandcode', (() => { const s = sniffBase(empty); return !s || s.kind !== 'commandcode'; })(), JSON.stringify(sniffBase(empty)));
+// 回归（2026-10-20 实测）：Command Code 是 pi 系 fork，首行 {type:session,version,id,cwd} 与 pi 一样；
+// 运行中每轮 re-sniff 喂的是 **projects 根本身**（不是 ~/.commandcode），pi 判据排在前面会把根抢走
+// → kind 每轮 commandcode↔pi 翻转、条目整批删了加。区分靠 pi.mjs 的目录约定守卫（pi 只认 `--…--` 包裹的
+// 项目目录；sidecar 那条靠不住 —— 进行中的会话还没有 .meta.json）。
+ok('A · 回归：直接嗅 projects 根本身也不会被 pi 抢走', (() => { const s = sniffBase(PROJ_ROOT); return !!s && s.kind === 'commandcode'; })(), JSON.stringify(sniffBase(PROJ_ROOT)));
 
 // ---------------- B 解析口径 ----------------
 console.log('B. 解析口径（五条钉死的）');
