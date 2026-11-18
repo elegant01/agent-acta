@@ -418,7 +418,7 @@ register(route) {
 | 扫描循环、归档定时、空闲自停均在服务文件内 | `:2734`、`:1637-1660`、`:2293`/`:3542` |
 | 包当前不可安装 | `package.json`：`private: true`、`license: UNLICENSED`、`engines.node >=22.5` |
 | 零构建纯 ESM | `package.json` 无 `build` 脚本、无 devDependencies；全部 `.mjs` |
-| 仓库与迭代频率 | `git remote` = atomgit.com/elegant001/agent-acta；近期提交 2.5.10 → 2.5.13 |
+| 仓库与迭代频率 | `git remote` = github.com/elegant01/agent-acta；近期提交 2.5.10 → 2.5.13 |
 
 §7 门禁复核（2026-09-22 当日，宿主 `E:\DSH Desktop\DSH Desktop Beta\resources\app`）：
 

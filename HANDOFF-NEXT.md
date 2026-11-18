@@ -17,7 +17,7 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 **发版与留痕都做完了**（tag `v2.14.2` 已推、全局与常驻都换到 2.14.2、ideas/history 三处留痕齐）。
 **「插件市场」这条 09-30 已取证**（PLAN §8.9）：宿主**没有**市场功能面，市场是第三方生态（`dshmarket` 插件 + `awesome-dsh-plugin.com/plugins.json`，4392 条）。
 目录里 4392 条**全是 npm 包名或 `github:` 简写、没有一条 `git+https`** ⇒ 要进市场得先发 npm（动 `private:true` 与 `license:UNLICENSED`）再提 PR；
-而 `git+https://atomgit.com/…#v2.14.2` 与 `file:<tgz>` 两条实测装通，**不进市场也分得出去**。
+而 `git+https://github.com/elegant01/agent-acta.git#v2.14.2` 与 `file:<tgz>` 两条实测装通，**不进市场也分得出去**。
 ⚠ 别为「让用户看到市场」去 `dsh plugin allow-version` —— `dshmarket@1.66.3` 与本机 runtime `0.2.0-rc.1` peerDeps 不兼容，是宿主自己拦的。
 
 **已做完的**：README / REFERENCE 的插件两节（`5f9f560`）；许可改 **MIT**（去 `private`、补 `LICENSE`、加 `repository`/`author`）；工装源目录 `.dsh-probe/` 已删；**包名换成 `@yxzpro/agent-acta`**（裸名被 npm 相似性规则拒，占名的 `agentacta` 是别人 2026-02 就发的同类项目、无从申诉）⇒ 随 **v2.14.4** 发出，本机 profile 也已迁到新名。
@@ -25,14 +25,14 @@ claude 侧 **Step 0/1/2 + 两次补丁全部完成并验绿**；插件侧 **批 
 ```
 cd /f/centos/agentLog/agent-acta && npm publish --access public --registry=https://registry.npmjs.org/
 ```
-（2FA 已开、`npm whoami` 通；发布时它会弹浏览器认 security key。发完 `npm view @yxzpro/agent-acta` 能核，再往 `github.com/awesome-dsh-plugin/awesome-dsh-plugin` 提 `data/plugins/*.yml` PR 进那个社区目录 —— 但它条目 `url` 清一色 GitHub，我们只有 AtomGit，**这一步能不能过没验过**）；
+（2FA 已开、`npm whoami` 通；发布时它会弹浏览器认 security key。发完 `npm view @yxzpro/agent-acta` 能核，再往 `github.com/awesome-dsh-plugin/awesome-dsh-plugin` 提 `data/plugins/*.yml` PR 进那个社区目录 —— 但它条目 `url` 清一色 GitHub，我们已经迁到 GitHub，**这一步能不能过没验过**）；
 ② Qoder 的 MCP 钉版：现在指 `#v2.14.3`，`/mcp reload` 已生效过一次；要不要跟到 `#v2.14.4` 随你（改名不影响 CLI 与 URL，纯版本号对齐）。
 
 ## 二、账（先对这张表，别把东西弄丢）
 
 | 项 | 状态 |
 |---|---|
-| 推与 tag | **09-30 已推**：`main` → `a2de274`（远端 hooks PASSED），轻量 tag **`v2.14.2`** 已推 ⇒ 别人可以 `dsh plugin --profile desktop add "git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2"`（匿名 `ls-remote` + 空目录 `npm install` 都实测过）。此后新增的文档笔仍只提不推，数以 `git rev-list --count @{u}..HEAD` 为准 |
+| 推与 tag | **09-30 已推**：`main` → `a2de274`（远端 hooks PASSED），轻量 tag **`v2.14.2`** 已推 ⇒ 别人可以 `dsh plugin --profile desktop add "git+https://github.com/elegant01/agent-acta.git#v2.14.2"`（匿名 `ls-remote` + 空目录 `npm install` 都实测过）。此后新增的文档笔仍只提不推，数以 `git rev-list --count @{u}..HEAD` 为准 |
 | 未提交的改动 | 交接类文档每更新一次就会再产生一笔，**以 `git status` 为准**，别看这里写的（代码与守卫提交完就是干净的） |
 | DSH profile 里现在装着 | **包名已迁到 `@yxzpro/agent-acta`**（09-30）：`dependencies` / `dsh.profile.bundles` / `node_modules/@yxzpro/agent-acta` 三处同步，装的是 `~/.dsh/yxzpro-agent-acta-2.14.4.tgz` 解出来那份；旧名 `node_modules/agent-acta` 已删（删前先 import 新的、数出 108 条注册才动手）。探针包早已卸载 ⇒ 现在 profile 里 6 个 bundle、**没有手抄漂移** |
 | 回滚 profile | `cp ~/.dsh/profiles/desktop/package.json.bak-scope-1790749033074 package.json`（迁包名前一刻的原样留档）；更早两次是 `package.json.bak-probe-off-1790743593755`（卸探针前）与 `...-1790743575121`。另有 4 个 `cordis.patch.yml.bak-*`，时间戳全是 **09-28** —— 不是我这几轮留的（像 provider/codearts 那路），删前先问 |

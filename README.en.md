@@ -90,7 +90,7 @@ Tool semantics come from the same aggregation functions as the page/HTTP API —
 
 ## As a DSH plugin (the same panel inside DeepSeek Harness)
 
-If you have [DeepSeek Harness](https://atomgit.com) (DSH) installed, you can install it as a Cordis plugin: an "AgentActa" icon appears in the left rail, opening a full panel in the center — the same Vue3 page (served in an iframe, with filters / details / SSE live push), **no extra browser tab or long-running service needed**.
+If you have DeepSeek Harness (DSH) installed, you can install it as a Cordis plugin: an "AgentActa" icon appears in the left rail, opening a full panel in the center — the same Vue3 page (served in an iframe, with filters / details / SSE live push), **no extra browser tab or long-running service needed**.
 
 ```
 dsh plugin --profile desktop add "@yxzpro/agent-acta"                      # npm package name

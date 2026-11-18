@@ -92,7 +92,7 @@ node <本目录>/agent-acta-server.mjs --ensure     # 或者不装 npm，直接�
 
 ## 当 DSH 插件用（在 DeepSeek Harness 里看同一块面板）
 
-装了 [DeepSeek Harness](https://atomgit.com)（DSH）的话，可以把它当 Cordis 插件装进去：左侧栏多一个「AgentActa」图标，点开在中间栏占一整块面板 —— 就是同一个 Vue3 页面（iframe 承载，筛选 / 详情 / SSE 实时推送都在），**不需要你再开浏览器或常驻服务**。
+装了 DeepSeek Harness（DSH）的话，可以把它当 Cordis 插件装进去：左侧栏多一个「AgentActa」图标，点开在中间栏占一整块面板 —— 就是同一个 Vue3 页面（iframe 承载，筛选 / 详情 / SSE 实时推送都在），**不需要你再开浏览器或常驻服务**。
 
 ```
 dsh plugin --profile desktop add "@yxzpro/agent-acta"                      # npm 包名

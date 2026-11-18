@@ -569,7 +569,7 @@ POST body / host 换掉 / SSE 流式 / 上游没了回 502），另用真 14570 
 `dsh: installation rejected: Plugin dshmarket@1.66.3 is incompatible with dsh 0.2.0-rc.1: peerDependencies {"@deepseek-ai/dsh-settings":"^0.1.0-rc.7 || ^0.1.1-rc.2 || ^0.1.2-alpha.2"}`，且 `node_modules` 里现在没有它（已回滚）。
 两条出路：等它出兼容 `0.2.0-rc.1` 的版本；或 `dsh plugin allow-version` 显式吃风险。**不建议后者** —— 为了一个浏览界面去绕宿主自己竖的版本/能力闸，不值得。
 
-**⑤ 官方认的 registry 与 git 源**：`dsh-plugin-manager/lib/types/registry.js:10-12` 写死 `https://registry.npmjs.org/` 与 `https://registry.npmmirror.com/`（UI 并行 ping 两源择一）；git 源不限站点（`lib/types/install-spec.js` 的 `HOSTED_REPOSITORY_URL`）⇒ 我们 AtomGit 的 `git+https` 合法，且已实测装通（见 §8.7 末与 history 的 I11 专节）。
+**⑤ 官方认的 registry 与 git 源**：`dsh-plugin-manager/lib/types/registry.js:10-12` 写死 `https://registry.npmjs.org/` 与 `https://registry.npmmirror.com/`（UI 并行 ping 两源择一）；git 源不限站点（`lib/types/install-spec.js` 的 `HOSTED_REPOSITORY_URL`）⇒ 我们的 `git+https` 合法，且已实测装通（见 §8.7 末与 history 的 I11 专节）。
 
 **⑥ 目录本体我也下来了自己数**（`https://awesome-dsh-plugin.com/plugins.json`，4,789,011 B；`name=awesome-dsh-plugin`、`updated=2026-09-29`、`count=4392`、23 个 category）：
 
@@ -578,13 +578,12 @@ POST body / host 换掉 / SSE 流式 / 上游没了回 502），另用真 14570 
 | `install` 用 **npm 包名** | 2264 |
 | `install` 用 **`github:owner/repo` 缩写** | 1903（另有 225 条 npm 为空但 install 不是 github: 简写） |
 | `install` 用 **`git+https://…` 全形式** | **0** |
-| 提到 atomgit 的条目 | 1（`dsh-atomgit`，装法仍是 `github:xiongjiamu/dsh-atomgit`） |
 | 我们（agent-acta / elegant001） | 0 条 —— 尚未收录 |
 
 **对分发的结论**：走这个市场 = 往那个仓库提 PR，而目录里 4392 条**全部**是 npm 或 GitHub 简写，**没有一条 git+https 的先例**。
-所以现实顺序是：**先发 npm（要动 `private:true` 与 `license:UNLICENSED`）→ 提 PR**；想只用 AtomGit 的 git URL 上架，是没有先例的一条，
+所以现实顺序是：**先发 npm（要动 `private:true` 与 `license:UNLICENSED`）→ 提 PR**；想只用 git URL 上架，是没有先例的一条，
 能不能过它那套自动能力扫描（3996 条带 `capabilities` / `capabilityRedLines`）无人验过。
-**不分发市场也已经在通**：`git+https://atomgit.com/elegant001/agent-acta.git#v2.14.2` 与 `file:<tgz>` 两条都实测装通过，别人拿到命令就能装。
+**不分发市场也已经在通**：`git+https://github.com/elegant01/agent-acta.git#v2.14.2` 与 `file:<tgz>` 两条都实测装通过，别人拿到命令就能装。
 ⚠ 顺带一条别踩的：市场那个浏览插件（`dshmarket`）在 `dsh 0.2.0-rc.1` 上**装不上**（peerDeps 不兼容），别为了让用户「看到市场」去 `allow-version` 绕闸。
 
 **09-30 实测收尾：真去发 npm 时，裸名被拒**
@@ -598,7 +597,7 @@ CLI 命令 `agentacta`、面板 key、`/api/agent-acta/*` 这些 URL、MCP 的 `
 **09-30 已发 npm + 社区目录那条的硬门槛**：`@yxzpro/agent-acta@2.14.4` 发布成功（`npm publish --access public --registry=https://registry.npmjs.org/`，2FA 走 security key）。
 发出后 **npm 读取有传播延迟**：头两次 `npm view` 仍 404，约一分钟后匿名 `GET` 包文档才 200 —— 别看到 404 就当没发上。镜像之间也不同步：实测腾讯云镜像已能回源，**npmmirror 当时仍 404**（宿主 `PluginManager` 会并行 ping 这两源择一，见上面 ⑤）。
 社区目录那条我把源码翻了：仓库 `awesome-dsh-plugin/awesome-dsh-plugin` 的条目放在 **`data/plugins/<GitHub owner>__<GitHub repo>.yml`**（1000 个文件，双下划线分隔），字段是 `url` / `name: owner/repo` / `category` / `description{zh,en}`，再二选一给 **`npm`** 或 **`tarball`（GitHub Release 的 .tgz 直链）**。
-⇒ **它的身份模型整个建在 GitHub 上**（连文件名都是 `owner__repo`），只有 AtomGit 仓库的话这条**结构上过不去**，除非先建一个 GitHub 镜像仓库。这是结论不是待办：要进市场就得接受镜像仓库，否则维持已实测通的两种装法（npm 包名 / git URL）。
+⇒ **它的身份模型整个建在 GitHub 上**（连文件名都是 `owner__repo`），只有非 GitHub 仓库的话这条**结构上过不去**，除非先建一个 GitHub 镜像仓库。这是结论不是待办：要进市场就得接受镜像仓库，否则维持已实测通的两种装法（npm 包名 / git URL）。
 
 ---
 
