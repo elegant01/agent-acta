@@ -67,8 +67,14 @@ AACTA.DialogCompare = {
         <div class="cmp-sec">
           <div class="cmp-sec-head"><h4>用户输入</h4></div>
           <div class="cmp-cols">
-            <div class="cmp-col"><pre class="cmp-pre">{{ detA && detA.user ? detA.user : '(空)' }}</pre></div>
-            <div class="cmp-col"><pre class="cmp-pre">{{ detB && detB.user ? detB.user : '(空)' }}</pre></div>
+            <div class="cmp-col">
+              <aa-user-imgs v-if="detA && detA.images && detA.images.length" :images="detA.images"></aa-user-imgs>
+              <pre class="cmp-pre">{{ detA && detA.user ? detA.user : '(空)' }}</pre>
+            </div>
+            <div class="cmp-col">
+              <aa-user-imgs v-if="detB && detB.images && detB.images.length" :images="detB.images"></aa-user-imgs>
+              <pre class="cmp-pre">{{ detB && detB.user ? detB.user : '(空)' }}</pre>
+            </div>
           </div>
         </div>
         <div class="cmp-sec" v-if="(detA && detA.assistant) || (detB && detB.assistant)">

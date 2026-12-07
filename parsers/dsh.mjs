@@ -63,7 +63,7 @@ function dshTurn(n, ts) {
   return {
     n, time: ts || 0, lastTs: ts || 0, endTs: 0, steps: 0,
     tin: 0, tout: 0, tcache: 0, calls: 0, ctxUsed: 0, ctx: 0,
-    models: [], callList: [], tools: [], byCall: new Map(),
+    models: [], callList: [], tools: [], images: [], byCall: new Map(),
     user: '', texts: [], err: false, errMsg: '', finished: false, aborted: false,
     toolNames: {},
     // 轨迹（R6）：本轮**按真实时间顺序**的事件流，供 /api/entry 输出、页面画时间线。
@@ -97,6 +97,9 @@ function emitDshTurns(agent, fp, data, prevData) {
       //   · 缺席（老会话/别家）→ undefined → JSON 丢键，页面按「根会话」处理、不编层级。
       parent: data.parentSess || undefined, depth: data.depth || undefined,
       time: t.time, dur: Math.max(0, (t.endTs || t.lastTs) - t.time), status: t.err ? 'error' : 'ok',
+      // 源头轮号（turn/start 的 data.turn，1 起）。id 后缀带的是同一个号，但那是字符串拼出来的；
+      // DSH 宿主的 turnTail 插槽直接给 turn 号，带一个数值字段才能按轮对齐（--session 只按它找）。
+      turn: t.n,
       tin: t.tin, tout: t.tout, tcache: t.tcache, total: t.tin + t.tout + t.tcache,
       rounds: t.calls, tools: t.tools.length, calls: t.calls,
       models: t.models, preview: t.preview,
@@ -227,7 +230,29 @@ export function scanDshFile(agent, fp, slug, sessName) {
     if (j.type === 'user/message') {
       // 只认人打的（见文件头那段）：agent-instructions / skill-catalog / plugin / tool 全跳过
       if (d.source?.kind !== 'user') continue;
-      const s0 = toText(d.content).trim();
+      // 图片引用攒下来给详情用（详情里出缩略图、点开才取字节）。正文仍只放占位，
+      // 否则卡片预览会顶着一屏 attachment JSON。一轮多张图时按出现顺序去重。
+      if (Array.isArray(d.content)) for (const b of d.content) {
+        if (!b || b.type !== 'image' || !b.attachment) continue;
+        const aid = String(b.attachment.attachmentId || '');
+        const hash = aid.startsWith('sha256:') ? aid.slice(7) : aid;
+        if (!/^[0-9a-f]{64}$/.test(hash) || t.images.some(x => x.hash === hash)) continue;
+        t.images.push({
+          hash, mime: String(b.attachment.mediaType || ''), name: String(b.attachment.name || ''),
+          w: Number(b.attachment.width) || 0, h: Number(b.attachment.height) || 0,
+          bytes: Number(b.attachment.bytes) || 0,
+        });
+      }
+      // 附件块只留占位：toText 会把 {type:'image'|'file',attachment:{…}} 整段 JSON 吐出来，
+      // 卡片预览与详情「用户」会顶着一屏哈希串（截图/文件消息实证）。图片与 traedb 的 [图片] 同口径。
+      const s0 = (Array.isArray(d.content)
+        ? d.content.map(b => {
+            if (!b || typeof b !== 'object') return toText(b);
+            if (b.type === 'image') return '[图片]';
+            if (b.type === 'file') return '[文件]' + (b.attachment?.name ? ' ' + b.attachment.name : '');
+            return toText(b);
+          }).join('\n')
+        : toText(d.content)).trim();
       if (!s0 || t.user) continue;                // 一轮只取第一条（后续同轮的多半是注入物）
       t.user = s0;
       t.events.push({ k: 'user', t: ts || t.time });
