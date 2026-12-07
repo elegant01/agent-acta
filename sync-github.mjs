@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM = 'https://github.com/elegant01/agent-acta';
-const MIRROR = path.join(REPO, '..', '.gh-mirror');   // 仓库外的同级目录，不进本仓库
+const MIRROR = process.env.AACTA_MIRROR || path.join(REPO, '..', '.gh-mirror');   // 仓库外的同级目录，不进本仓库
 const BRANCH = 'main';
 // 只该存在于内部仓库的那几份（都不在 package.json 的 files 里，正常永远命中不了）
 const FORBIDDEN = ['HANDOFF-NEXT.md', 'DSH-PLUGIN-PLAN.md', 'DSH-PLUGIN-REVIEW.md', 'claude-step.md'];
@@ -82,12 +82,18 @@ try { hasRemote = !!mir('git', 'ls-remote', '--heads', 'origin').trim(); } catch
 if (hasRemote) mir('git', 'fetch', '--tags', 'origin');
 if (onBranch) mir('git', 'checkout', BRANCH);
 else if (hasRemote) mir('git', 'checkout', '-B', BRANCH, 'origin/' + BRANCH);
+// 镜像 clone 落后于远端时先对齐，否则新提交会 non-fast-forward 推不上去。
+// 这里的内容全部由发版件重建，reset 不会丢人写的东西。
+if (hasRemote) mir('git', 'reset', '--hard', 'origin/' + BRANCH);
 // 工作树整份换成发版件（先清掉上一版留下的文件，再逐项覆盖）
 for (const n of fs.readdirSync(MIRROR)) {
   if (n === '.git' || n === '.gitignore') continue;
   fs.rmSync(path.join(MIRROR, n), { recursive: true, force: true });
 }
 for (const n of files) fs.cpSync(path.join(srcRoot, n), path.join(MIRROR, n), { recursive: true });
+// 发版件里没有 CI：镜像的 Release → Actions（OIDC 发 npmjs）靠开发仓这份 workflow，必须单独带过去
+//（上面的清空步骤会把它删掉，所以放在覆盖之后）。
+if (fs.existsSync(path.join(REPO, '.github'))) fs.cpSync(path.join(REPO, '.github'), path.join(MIRROR, '.github'), { recursive: true });
 if (!fs.existsSync(path.join(MIRROR, '.gitignore'))) fs.writeFileSync(path.join(MIRROR, '.gitignore'), 'node_modules/\n');
 
 const dirty = mir('git', 'status', '--porcelain').trim();

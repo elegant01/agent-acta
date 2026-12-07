@@ -1,0 +1,72 @@
+name: Publish Package
+
+# 发布 @yxzpro/agent-acta：
+#   - npmjs：npm Trusted Publisher（OIDC）发布，免 token、免 OTP
+#   - GitHub Packages：GITHUB_TOKEN 发布 @elegant01/agent-acta（仅 CI 里临时改名）
+# 触发：GitHub Release 发布（tag 打 release 即触发）或手动 workflow_dispatch。
+#
+# 前置（一次性）：npmjs.com 包设置页的 Trusted Publisher 指向
+#   GitHub Actions / elegant01 / agent-acta / release.yml
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+env:
+  # 必须与 GitHub 用户名一致；仅用于 GitHub Packages 那一路上传时的临时改名。
+  NPM_SCOPE: '@elegant01'
+
+jobs:
+  verify:
+    name: Verify package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check entry files
+        run: |
+          node --check agent-acta-server.mjs
+          node --check mcp-server.mjs
+      - name: Check tarball contents
+        run: npm pack --dry-run
+
+  publish-npmjs:
+    name: Publish to npmjs (OIDC)
+    needs: verify
+    # npm Trusted Publisher（OIDC）：workflow 必须有 id-token: write，
+    # npm CLI 自动检测 OIDC 环境并换取一次性发布凭证，无需任何 npm token。
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # OIDC 必需
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 不设 registry-url：OIDC 握手由 npm CLI 自动完成，显式 .npmrc 认证反而会干扰。
+          node-version: '24'   # 内置 npm >= 11，满足 OIDC/trusted publishing 要求
+      - name: Publish with provenance
+        run: npm publish --provenance --access public
+
+  publish-github-packages:
+    name: Publish to GitHub Packages
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: ${{ env.NPM_SCOPE }}
+      - name: Retag as scoped package for GitHub Packages
+        run: npm pkg set name="$NPM_SCOPE/agent-acta"
+      - name: Publish
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
