@@ -51,7 +51,8 @@ jobs:
         run: |
           node -v
           npm --version
-          npm install -g npm@latest
+          # npm 12 目前不带 lib/utils/oidc.js，trusted publishing 会静默降级成未认证；钉 11.x
+          npm install -g npm@11
           npm --version
           if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then echo 'OIDC env present'; else echo 'OIDC env MISSING'; fi
       - name: Publish with provenance
