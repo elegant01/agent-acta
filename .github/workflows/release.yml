@@ -46,7 +46,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           # 不设 registry-url：OIDC 握手由 npm CLI 自动完成，显式 .npmrc 认证反而会干扰。
-          node-version: '24'   # 内置 npm >= 11，满足 OIDC/trusted publishing 要求
+          node-version: '24'
+      - name: Ensure npm >= 11.5.1 (trusted publishing)
+        run: |
+          node -v
+          npm --version
+          npm install -g npm@latest
+          npm --version
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then echo 'OIDC env present'; else echo 'OIDC env MISSING'; fi
       - name: Publish with provenance
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
