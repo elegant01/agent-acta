@@ -62,7 +62,7 @@ jobs:
           npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
           code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
-            tail -c 4000 /tmp/npm-publish.log | jq -Rs '{body: .}' > /tmp/npm-comment.json
+            { echo "node=$(node -v) npm=$(npm --version)"; echo "oidc_url=${ACTIONS_ID_TOKEN_REQUEST_URL:+present}"; echo '--- log tail ---'; tail -c 2500 /tmp/npm-publish.log; } | jq -Rs '{body: .}' > /tmp/npm-comment.json
             gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" --input /tmp/npm-comment.json >/dev/null || true
             exit $code
           fi
