@@ -22,6 +22,9 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = process.argv[2] || fileURLToPath(new URL('../agent-acta-server.mjs', import.meta.url));
 const PORT = 14653;
+// /api/snapshot 的服务端上限：Math.min(Number(limit) || SNAPSHOT_LIMIT, 10000)。
+// 本机 dsh 已 2188 轮，写死 500 会让「条目数对账」必然假红（不是解析差异）。
+const SNAP_LIMIT = 10000;
 const REAL = os.homedir();
 const HOME = path.join(os.tmpdir(), 'dsh-home');
 const DATA = path.join(HOME, '.agent-acta');
@@ -65,7 +68,7 @@ function expectTurns(file) {
   const { text, frames, magics } = exactRangeDecode(buf);
   const lines = text.split('\n').filter(Boolean).map(l => JSON.parse(l));
   const acc = new Map();                       // turn 号 -> 聚合结果
-  const get = n => { if (!acc.has(n)) acc.set(n, { n, calls: 0, tools: 0, tin: 0, tout: 0, tcache: 0, ctxUsed: 0, ctx: 0, models: [], user: '', err: false, first: 0, last: 0, end: 0 }); return acc.get(n); };
+  const get = n => { if (!acc.has(n)) acc.set(n, { n, calls: 0, tools: 0, tin: 0, tout: 0, tcache: 0, ctxUsed: 0, ctx: 0, models: [], images: [], user: '', err: false, first: 0, last: 0, end: 0 }); return acc.get(n); };
   let ctxWin = 0, cur = null;
   for (const ev of lines) {
     const d = ev.data || {}, ts = ev.time || 0;
@@ -88,8 +91,21 @@ function expectTurns(file) {
       if (k && k !== 'completed' && k !== 'max-tokens') t.err = true;
       if (cur === n) cur = null;
     } else if (ev.type === 'user/message') {
-      if (d.source?.kind !== 'user' || t.user) continue;
-      t.user = (d.content || []).map(b => b?.text || '').join('\n').trim();
+      if (d.source?.kind !== 'user') continue;
+      // 图片引用要独立再数一遍（详情缩略图与 /api/attachment 都靠它），与正文占位互不影响。
+      if (Array.isArray(d.content)) for (const b of d.content) {
+        if (!b || b.type !== 'image' || !b.attachment) continue;
+        const aid = String(b.attachment.attachmentId || '');
+        const hash = aid.startsWith('sha256:') ? aid.slice(7) : aid;
+        if (/^[0-9a-f]{64}$/.test(hash) && !t.images.includes(hash)) t.images.push(hash);
+      }
+      if (t.user) continue;
+      // 附件块按产品口径落占位（与解析器一致），否则预览里会是一屏 attachment JSON。
+      t.user = (d.content || []).map(b => {
+        if (b && b.type === 'image') return '[图片]';
+        if (b && b.type === 'file') return '[文件]' + (b.attachment?.name ? ' ' + b.attachment.name : '');
+        return b?.text || '';
+      }).join('\n').trim();
     } else if (ev.type === 'assistant/message' || ev.type === 'assistant/attempt') {
       t.calls++;
       if (d.usage) {
@@ -114,8 +130,9 @@ function expectTurns(file) {
 // dsh 的会话此刻很可能正被正在跑的 dsh 进程追加帧，junction 会让「服务扫到的字节」与
 // 「对账脚本读到的字节」来自不同时刻 —— 一个正在写入的轮会出现 calls 10 vs 11 这种假不符，
 // 而两边其实都没错。所以把真实会话**复制一份**进隔离目录（快照冻结），两边读同一份字节。
-// 只复制 sessions/ 就够：dsh 的其余内容（settings.yaml / profiles / storages）不是会话正文，
-// 服务也不会去读。副本仍是**真实数据**（不是合成的），所以测的仍是真解析器。
+// 复制 sessions/ 与 attachments/：前者是会话正文，后者是用户图片的字节（内容寻址、只读）。
+// dsh 的其余内容（settings.yaml / profiles / storages）不是会话正文，服务也不会去读。
+// 副本仍是**真实数据**（不是合成的），所以测的仍是真解析器。
 function copyDir(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const n of fs.readdirSync(src)) {
@@ -125,11 +142,15 @@ function copyDir(src, dst) {
   }
 }
 const FROZEN = path.join(HOME, '.dsh', 'sessions');
+const FROZEN_ATT = path.join(HOME, '.dsh', 'attachments');
+function attachmentPath(hash) { return path.join(FROZEN_ATT, 'v1', 'objects', hash.slice(0, 2), hash); }
 function makeProfile() {
   fs.rmSync(HOME, { recursive: true, force: true });
   fs.mkdirSync(HOME, { recursive: true });
   if (!fs.existsSync(DSH_SRC)) { console.error('真实目录不存在：' + DSH_SRC); process.exit(1); }
   copyDir(path.join(DSH_SRC, 'sessions'), FROZEN);
+  const att = path.join(DSH_SRC, 'attachments');
+  if (fs.existsSync(att)) copyDir(att, FROZEN_ATT);
 }
 
 function seedConfig(agents) {
@@ -142,6 +163,8 @@ async function boot(waitMs = 4000) {
   const env = {
     ...process.env, USERPROFILE: HOME, HOME, AGENT_LOG_PORT: String(PORT),
     APPDATA: path.join(HOME, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(HOME, 'AppData', 'Local'),
+    // 本机有用户级 HERMES_HOME，不覆盖会击穿隔离 HOME，把真实 hermes 数据扫进这个临时 profile。
+    HERMES_HOME: path.join(HOME, '.hermes'),
   };
   const child = spawn(process.execPath, [SRC], { env, stdio: 'ignore', detached: true, windowsHide: true });
   child.unref();
@@ -151,7 +174,14 @@ async function boot(waitMs = 4000) {
   return U;
 }
 async function shutdown(U) { await fetch(U + '/api/shutdown', { method: 'POST' }).catch(() => {}); await sleep(900); }
-const j = async (U, p) => (await fetch(U + p)).json();
+// 服务端 keep-alive 默认 5s 就关空闲连接；③ 的同步对账会跑好几秒，undici 池里留下的死连接
+// 会让下一次 fetch 直接 TypeError: fetch failed（重试即可，不是服务挂了）。
+const j = async (U, p, tries = 3) => {
+  for (let i = 0; ; i++) {
+    try { return await (await fetch(U + p)).json(); }
+    catch (e) { if (i >= tries - 1) throw e; await sleep(150); }
+  }
+};
 const cfgOnDisk = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'config.json'), 'utf8')); } catch { return null; } };
 
 // 列出隔离目录里（= 冻结后的真实数据）所有会话文件，对账的输入集合。
@@ -181,6 +211,7 @@ function realSessions() {
   return out;
 }
 
+let U = null;
 try {
   console.log('被测服务：' + SRC);
   console.log('真实 dsh：' + DSH_SRC + '（只读，配置与索引全落在 ' + HOME + '）');
@@ -188,10 +219,10 @@ try {
   // ---- ① 自动发现 ----
   console.log('\n① 自动发现（隔离 profile 里没有任何配置，只有真实的 ~/.dsh）');
   makeProfile();
-  let U = await boot();
+  U = await boot();
   const diag = await j(U, '/api/diagnose');
   const row = diag.agents.find(a => a.name === 'dsh');
-  const snap = await j(U, '/api/snapshot?agent=dsh&limit=500');
+  const snap = await j(U, `/api/snapshot?agent=dsh&limit=${SNAP_LIMIT}`);
   const n1 = (snap.entries || []).length;
   console.log('   诊断行：' + JSON.stringify({ registered: row?.registered, kind: row?.kind, source: row?.source, state: row?.state, entries: row?.entries }));
   check(!!row && row.registered, 'dsh 被自动发现并注册', row ? 'source=' + row.source : '诊断里没有 dsh 这一行');
@@ -203,15 +234,21 @@ try {
   // ---- ③ 独立对账（趁服务还跑着，用 ① 这份快照） ----
   console.log('\n③ 独立对账（另写一份解码 + 轮次聚合，逐轮逐字段比）');
   const files = realSessions();
-  let expTotal = 0, mismatches = [], cmpFields = 0;
+  let expTotal = 0, mismatches = [], cmpFields = 0, imgSample = null;
   const seenFiles = new Set();
   for (const f of files) {
     seenFiles.add(path.normalize(f.fp));
     const { turns, frames, magics } = expectTurns(f.fp);
     expTotal += turns.length;
+    // 找第一个带图片的轮：后面要核「详情里的引用」与「附件接口真能取到字节」。
+    if (!imgSample) {
+      const ti = turns.findIndex(x => x.images.length);
+      if (ti >= 0) imgSample = { sess: f.sess, idx: ti, hashes: turns[ti].images };
+    }
     console.log('   ' + f.slug + '/' + f.sess.slice(0, 24) + '/' + f.file +
       '  帧 ' + frames + '/' + magics + ' magic，期望 ' + turns.length + ' 轮');
   }
+  check(expTotal <= SNAP_LIMIT, '对账集合没超过快照上限', '独立 ' + expTotal + ' vs 上限 ' + SNAP_LIMIT);
   check(expTotal === n1, '条目数对账（独立脚本 = 服务）', '独立 ' + expTotal + ' vs 服务 ' + n1);
 
   // 逐字段：按 (会话目录, 轮号) 对齐 —— 会话目录名在条目里是 session 字段
@@ -277,6 +314,33 @@ try {
   const ctxHit = (snap.entries || []).find(e => e.ctx > 0 && e.ctxUsed > 0);
   check(!!ctxHit, '上下文有分子也有分母（dsh 的 request/context 自带窗口，不用查表）',
     ctxHit ? 'ctxUsed=' + ctxHit.ctxUsed + ' / ctx=' + ctxHit.ctx : '没有同时带分子分母的条目');
+
+  // 图片链路：详情引用必须与独立解析一致；缩略图接口只按 hash 放行图片字节，非法 hash 要拒。
+  if (imgSample) {
+    const ents = (snap.entries || []).filter(e => e.session === imgSample.sess).sort((a, b) => a.time - b.time);
+    const target = ents[imgSample.idx];
+    if (!target) check(false, '带图片的条目在快照里', '没找到 ' + imgSample.sess + ' 第 ' + (imgSample.idx + 1) + ' 轮');
+    else {
+      const detImg = await j(U, '/api/entry?id=' + encodeURIComponent(target.id));
+      const gotHashes = (detImg.images || []).map(x => x.hash);
+      check(gotHashes.join() === imgSample.hashes.join(), '图片引用与独立解析一致',
+        '服务 ' + JSON.stringify(gotHashes) + ' vs 独立 ' + JSON.stringify(imgSample.hashes));
+      // 老会话引用的图片可能已被 dsh 清理：挑一个隔离副本里真有的 hash 验字节，不能拿已被回收的当红。
+      const present = imgSample.hashes.find(h => fs.existsSync(attachmentPath(h)));
+      if (!present) check(false, '样本里的图片附件仍在盘上', imgSample.hashes.length + ' 个引用都找不到字节');
+      else {
+        const r = await fetch(U + '/api/attachment?hash=' + present);
+        const bytes = Buffer.from(await r.arrayBuffer());
+        check(r.ok && /^image\//.test(r.headers.get('content-type') || '') && bytes.length > 0,
+          '附件接口按 hash 取到图片字节',
+          r.status + ' ' + (r.headers.get('content-type') || '(无类型)') + ' ' + bytes.length + 'B');
+      }
+      const bad = await fetch(U + '/api/attachment?hash=' + encodeURIComponent('../../etc/passwd'));
+      check(bad.status === 404, '非法 hash 被拒（不会变成任意文件读取）', 'status=' + bad.status);
+    }
+  } else {
+    check(false, '本机样本里有带图片的轮次', '一张都没有，图片链路没被真正测到');
+  }
   await shutdown(U);
 
   // ---- ② 迁移：历史手工 dsh（kind=atomcode，且填的是 sessions 目录本身） ----
@@ -285,7 +349,7 @@ try {
     dsh: { kind: 'atomcode', sessions: path.join(HOME, '.dsh', 'sessions'), traces: null, builtin: false, enabled: true, source: 'manual' },
   });
   U = await boot();
-  const snap2 = await j(U, '/api/snapshot?agent=dsh&limit=500');
+  const snap2 = await j(U, `/api/snapshot?agent=dsh&limit=${SNAP_LIMIT}`);
   const cfg2 = cfgOnDisk();
   console.log('   落盘配置：' + JSON.stringify({ kind: cfg2?.agents?.dsh?.kind, sessions: cfg2?.agents?.dsh?.sessions }));
   console.log('   条目：' + (snap2.entries || []).length + ' 条');
@@ -300,7 +364,7 @@ try {
     dsh: { kind: 'atomcode', sessions: path.join(HOME, '.dsh'), traces: null, builtin: false, enabled: true, source: 'manual' },
   });
   U = await boot();
-  const snap3 = await j(U, '/api/snapshot?agent=dsh&limit=500');
+  const snap3 = await j(U, `/api/snapshot?agent=dsh&limit=${SNAP_LIMIT}`);
   const cfg3 = cfgOnDisk();
   console.log('   落盘配置：' + JSON.stringify({ kind: cfg3?.agents?.dsh?.kind, sessions: cfg3?.agents?.dsh?.sessions }));
   check(cfg3?.agents?.dsh?.kind === 'dsh', '填基目录时 kind 同样被纠正（路径里没带 .dsh 也能认）', 'kind=' + cfg3?.agents?.dsh?.kind);
@@ -334,7 +398,7 @@ try {
   check(exp5.turns.length > 0, '截断后仍能解出完整的帧（不是整个会话作废）', exp5.turns.length + ' 轮');
   seedConfig({});   // 空配置 → 走自动发现
   U = await boot();
-  const snap5 = await j(U, '/api/snapshot?agent=dsh&limit=500');
+  const snap5 = await j(U, `/api/snapshot?agent=dsh&limit=${SNAP_LIMIT}`);
   const got5 = (snap5.entries || []).filter(e => e.session === victim.sess).length;
   check(got5 === exp5.turns.length, '服务在半帧文件上扫出的轮数 = 独立解码器算的轮数',
     '服务 ' + got5 + ' vs 独立 ' + exp5.turns.length);
@@ -342,6 +406,8 @@ try {
 } catch (e) {
   failures++;
   console.error('\n脚本异常：' + (e && e.stack || e));
+  // 异常路径也要收掉隔离服务，否则 14653 会留着上一轮的子进程，下一轮 boot 撞 EADDRINUSE。
+  if (U) await shutdown(U);
 }
 
 console.log('\n' + (failures ? '✗ ' + failures + ' 项未过' : '✓ 全部通过'));

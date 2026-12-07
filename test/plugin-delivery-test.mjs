@@ -105,9 +105,16 @@ console.log('\n[5] 客户端垫片的形状（这条坏了不是「面板不出�
   ok('load 的 id 与包名相等（不等就静默不加载）', new RegExp("id:\\s*['\"]" + pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + "['\"]").test(client), pkg.name);
   ok('bundle patch 的 name 也是包名（id 是短名，两回事）',
     fs.readFileSync(path.join(ROOT, 'plugin', 'cordis.patch.yml'), 'utf8').includes("name: '" + pkg.name + "'"));
-  ok('装载契约三字段齐：exports["."] / dsh.bundle.patch / dsh.client.inject',
-    pkg.exports['.'] === './plugin/plugin.mjs' && !!pkg.dsh.bundle.patch && (pkg.dsh.client.inject || []).length === 2,
-    (pkg.dsh.client.inject || []).join(' '));
+  // inject 要覆盖所有被注册槽位的宿主包：sidebar/layout（面板）+ chat/conversation（R34 两个分析入口）。
+  const needInject = [
+    '@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-layout',
+    '@deepseek-ai/dsh-client-ui-chat', '@deepseek-ai/dsh-client-ui-conversation',
+  ];
+  const inject = pkg.dsh.client.inject || [];
+  ok('装载契约三字段齐：exports["."] / dsh.bundle.patch / dsh.client.inject（4 个宿主包）',
+    pkg.exports['.'] === './plugin/plugin.mjs' && !!pkg.dsh.bundle.patch
+      && inject.length === needInject.length && needInject.every(n => inject.includes(n)),
+    inject.join(' '));
   ok('入口两条危险文件在 client.js 里没被写死成 http 绝对地址（跨源会被拦）',
     !/["']http:\/\/127\.0\.0\.1:/.test(client));
 }

@@ -1,6 +1,6 @@
 {
   "_about": "agent-acta 服务的路由清单 —— 一份两用：test/cli-behavior-guard.mjs 按它逐条断言「路由在、没 404」，DSH 插件壳（批 2）按它逐条 ctx.webServer.register({kind:'exact'})。改任何一条路由都要同时动这两处，所以清单必须是唯一的。",
-  "_source": "扫自 agent-acta-server.mjs 的 handler（http.createServer 回调，2026-09-29 该函数占 :3511–:4061），33 条 exact + 2 条 prefix + 404 兜底。注意方案文档里曾写作「24 条 /api/*」，那是只数了 GET 的 /api 分支的旧数。",
+  "_source": "扫自 agent-acta-server.mjs 的 handler（http.createServer 回调，2026-09-29 该函数占 :3511–:4061），35 条 exact + 2 条 prefix + 404 兜底。注意方案文档里曾写作「24 条 /api/*」，那是只数了 GET 的 /api 分支的旧数。",
   "_fields": {
     "path": "u.pathname 的精确值（prefix 类型是 startsWith 前缀）",
     "method": "路由**要求**的方法；handler 里两种写法都出现过（`=== '/x' && req.method === 'POST'` 与进入分支后 `if (req.method !== 'POST') 405`），差别见 probe",
@@ -113,6 +113,13 @@
       "reason": ""
     },
     {
+      "path": "/api/attachment",
+      "method": "GET",
+      "probe": "GET:200",
+      "hosted": "yes",
+      "reason": "dsh 用户图片按 hash 只读取字节（缺 hash 时路由自己答 JSON 404）"
+    },
+    {
       "path": "/api/repro",
       "method": "GET",
       "probe": "GET:200",
@@ -146,6 +153,13 @@
       "probe": "GET:200",
       "hosted": "yes",
       "reason": ""
+    },
+    {
+      "path": "/api/probe",
+      "method": "POST",
+      "probe": "isolated",
+      "hosted": "yes",
+      "reason": "「添加 agent」弹层的探测按钮：只读嗅探，但只有 POST 才命中（GET 落 404）；守卫用空路径打，路由自己答 400"
     },
     {
       "path": "/api/diagnose",
@@ -254,9 +268,9 @@
     }
   ],
   "_guard_notes": [
-    "probe 为 GET:200 的 27 条：守卫可以直接逐条打，断言 statusCode != 404（顺带 != 405）。",
+    "probe 为 GET:200 的 29 条：守卫可以直接逐条打，断言 statusCode != 404（顺带 != 405）。",
     "probe 为 GET:405 的 2 条：**必须用 GET 打**，POST 会把服务停掉 / 起一个 Electron 壳。405 本身就是「路由在表里」的证据。",
-    "probe 为 isolated 的 3 条：只有 POST 才命中（GET 落 404，别把它当「路由丢了」误报），且真 POST 改状态 ⇒ 必须在隔离 profile 里打；否则守卫每跑一次就把用户的 config 改一次。",
+    "probe 为 isolated 的 4 条：只有 POST 才命中（GET 落 404，别把它当「路由丢了」误报），且真 POST 改状态 ⇒ 必须在隔离 profile 里打；否则守卫每跑一次就把用户的 config 改一次。",
     "/api/trae/capture-key 的 GET 分支只读状态（traeCaptureState()），**归回 GET:200 组照常打**；危险的是它的 POST（startTraeCapture → UAC 提权抓密钥），守卫不许打。⚠ 2026-09-29 更正：我原先写「真 GET 就触发」是记错了，害得守卫豁免了一条本可以验的断言（现已减到 0 条豁免）；claude 侧发现矛盾后按红线没打、并报告出来而不是自行改清单，这个处理方式是对的。",
     "DSH 宿主侧另有一条 /api 是 prefix 且带 Host/Origin 信任闸（宿主自己的 dsh-client-connection 占的），我们注册的 exact 会先于它命中、**绕过那道闸** ⇒ 插件壳必须自带 badOrigin() 那一环（DSH-PLUGIN-PLAN §8.0 第三行）。"
   ],
@@ -266,10 +280,10 @@
     "_served_by": "plugin.mjs 启动时按这份清单逐条 webServer.register({kind:\"exact\"})，handler 一律转给 core 的 handle(req,res)（不另写一套静态服务，防逃逸那套逻辑也就一份）",
     "_escape_rule": "实际读盘由 core 的 routePageFile / routeVendor 做：path.resolve(root, rel) 后必须 startsWith(root + path.sep)，否则 404。",
     "count": {
-      "page": 18,
+      "page": 20,
       "vendor": 67,
-      "total": 85,
-      "bytesKB": 2233
+      "total": 87,
+      "bytesKB": 2255
     },
     "page": [
       {
@@ -317,6 +331,10 @@
         "size": 10607
       },
       {
+        "p": "page/dsh-embed.js",
+        "size": 20434
+      },
+      {
         "p": "page/log-card.js",
         "size": 22280
       },
@@ -343,6 +361,10 @@
       {
         "p": "page/topbar.js",
         "size": 3791
+      },
+      {
+        "p": "page/user-imgs.js",
+        "size": 1054
       }
     ],
     "vendor": [

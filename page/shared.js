@@ -424,3 +424,24 @@ function makeZip(files) {
   chunks.push(...eocd);
   return new Blob(chunks, { type: 'application/zip' });
 }
+
+// 详情里点缩略图才调用的灯箱：整页只建一个，按需赋值；点背景或 Esc 关闭。
+// 不预先加载任何大图 —— 缩略图本身也是进详情后才由 aa-user-imgs 按 hash 懒取的。
+function openImageViewer(src, alt) {
+  let box = document.getElementById('aa-imgviewer');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'aa-imgviewer';
+    box.className = 'aa-imgviewer';
+    box.innerHTML = '<img alt=""><div class="aa-imgviewer-tip">点击任意处或按 Esc 关闭</div>';
+    box.addEventListener('click', () => { box.style.display = 'none'; });
+    document.body.appendChild(box);
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') box.style.display = 'none';
+    });
+  }
+  const img = box.querySelector('img');
+  img.src = src;
+  img.alt = alt || '';
+  box.style.display = 'flex';
+}

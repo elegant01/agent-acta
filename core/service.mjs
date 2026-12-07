@@ -2214,6 +2214,8 @@ function entryContent(id, full) {
       });
       const out = {
         user: t.user, assistant: t.texts.join('\n\n---\n\n'),
+        // 用户消息里的图片引用（只给详情用；字节走 /api/attachment 按 hash 懒加载）
+        images: t.images || [],
         tools, calls: t.callList, v: 'd' + (st.data.rev || 0),
         // 轨迹（R6）：本轮按真实时间顺序的事件流。call/result 的 i 与上面 tools[] 同下标，
         // 所以页面可以直接复用 tools[i] 的入参/返回（含 800 字截断标记与 full=1 的不截断），
@@ -3032,7 +3034,7 @@ function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
   // ctxTbl 不走解析器、只问已落盘的 srcs.kind：CTX_WINDOW_KINDS 里那几家的窗口容量日志里根本没有，
   // 是分母只能查表（可在侧栏「上下文窗口」改）的 —— 占用率线据此标出「这个百分比是查表算的」，
   // 免得表里填错时曲线读起来像个硬事实。自带窗口的 agent 为 undefined，同样零增量。
-  agg.entries = list.map(e => ({ id: e.id, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, nollm: e.nollm, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, calls: e.calls, tools: e.tools, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, compDrop: e.compDrop, compMs: e.compMs, compAuto: e.compAuto, compManual: e.compManual, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, rdur: e.rdur, rdurMsg: e.rdurMsg, timeUnknown: e.timeUnknown || undefined, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
+  agg.entries = list.map(e => ({ id: e.id, turn: e.turn, time: e.time, dur: e.dur, status: e.status, preview: e.preview, agent: e.agent, project: e.project, session: e.session, name: e.name, nollm: e.nollm, finished: e.finished, aborted: e.aborted, legacy: e.legacy, tin: e.tin, tout: e.tout, tcache: e.tcache, total: e.total, models: e.models, rounds: e.rounds, calls: e.calls, tools: e.tools, toolNames: e.toolNames, ctx: e.ctx, ctxUsed: e.ctxUsed, credits: e.credits, ctxRatio: e.ctxRatio, compacts: e.compacts, compPre: e.compPre, compPost: e.compPost, compDrop: e.compDrop, compMs: e.compMs, compAuto: e.compAuto, compManual: e.compManual, branch: e.branch, permMode: e.permMode, cliVer: e.cliVer, rdur: e.rdur, rdurMsg: e.rdurMsg, timeUnknown: e.timeUnknown || undefined, ctxTbl: CTX_WINDOW_KINDS.has(srcs.get(e.id)?.kind) ? true : undefined }));
   return { ok: true, ...agg };
 }
 
@@ -3894,6 +3896,7 @@ const ROUTES = [
   { path: '/api/session', method: 'GET', methods: null, miss: '404', fn: routeSession },
   { path: '/api/sessions', method: 'GET', methods: null, miss: '404', fn: routeSessions },
   { path: '/api/entry', method: 'GET', methods: null, miss: '404', fn: routeEntry },
+  { path: '/api/attachment', method: 'GET', methods: null, miss: '404', fn: routeAttachment },
   { path: '/api/repro', method: 'GET', methods: null, miss: '404', fn: routeRepro },
   { path: '/api/events', method: 'GET', methods: null, miss: '404', fn: routeEvents },
 ];
@@ -4411,6 +4414,50 @@ function routeSessions(req, res, u) {
       catch (e) { res.statusCode = 500; res.end(JSON.stringify({ ok: false, error: e.message })); }
     });
     return;
+}
+// DSH 用户消息里的图片是内容寻址的裸文件：<dsh-home>/attachments/v1/objects/<前2位>/<sha256>。
+// 只按 64 位小写 hex 在已发现 dsh 根的 attachments 白名单里取，且只放行能嗅探成图片的字节 ——
+// 页面拿到 hash 才能取，取到的也只会是图片，不会变成任意文件读取。
+const DSH_ATTACH_ROOT = path.join(HOME, '.dsh', 'attachments', 'v1', 'objects');
+function dshAttachmentRoots() {
+  const roots = [DSH_ATTACH_ROOT];
+  for (const c of agentConfs.values()) {
+    if (c.kind !== 'dsh' || !c.sessions) continue;
+    const base = path.basename(c.sessions) === 'sessions' ? path.dirname(c.sessions) : c.sessions;
+    roots.push(path.join(base, 'attachments', 'v1', 'objects'));
+  }
+  return [...new Set(roots)];
+}
+function imageMime(buf) {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 6 && buf.toString('latin1', 0, 4) === 'GIF8') return 'image/gif';
+  if (buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+function routeAttachment(req, res, u) {
+    const miss = () => {
+      res.statusCode = 404; res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: '找不到该附件' }));
+    };
+    const hash = String(u.searchParams.get('hash') || '');
+    if (!/^[0-9a-f]{64}$/.test(hash)) return miss();
+    const rel = path.join(hash.slice(0, 2), hash);   // 已限制为 hex，不会带出 ../
+    let fp = null;
+    for (const root of dshAttachmentRoots()) {
+      const cand = path.join(root, rel);
+      try { if (fs.statSync(cand).isFile()) { fp = cand; break; } } catch {}
+    }
+    if (!fp) return miss();
+    let buf;
+    try { buf = fs.readFileSync(fp); } catch { return miss(); }
+    const mime = imageMime(buf);
+    if (!mime) return miss();
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Length', buf.length);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(req.method === 'HEAD' ? undefined : buf);
 }
 function routeEntry(req, res, u) {
     const id = u.searchParams.get('id') || '', full = u.searchParams.get('full') === '1';

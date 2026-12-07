@@ -171,6 +171,11 @@
   <span class="boot-logo">A</span>
   <div class="boot-txt">正在加载 AgentActa…</div>
 </div>
+<!-- R34：DSH 会话内嵌视图的挂载点（组件在 page/dsh-embed.js）。只在 ?embed=session|turn 时显示，
+     普通页面下 display:none 一个像素都不占；内嵌模式下主应用（#app）不挂载。 -->
+<div id="embed-root" v-cloak>
+  <aa-dsh-embed :mode="mode" :skey="skey" :turn-no="turnNo" :agent="agent"></aa-dsh-embed>
+</div>
 <script>
 // 只干一件事：脚本迟迟不来（vendor 404、解析报错、磁盘慢）时，把占位图从「转着等」换成「一句能查的话」。
 // 必须放在 vendor 的 <script src> 之前——它们全挂了的话，只有这里的代码一定跑得到。
@@ -187,6 +192,7 @@ window.setTimeout(function () {
 <script src="/vendor/element-plus.zh-cn.js"></script>
 <script src="/vendor/element-plus-icons.js"></script>
 <script src="/page/shared.js"></script>
+<script src="/page/user-imgs.js"></script>
 <script>
 // ===== 跨端共享片段（需求书 R12：防漂移）=====
 // projNorm / projKey / rangeDayStart 的**唯一来源**是 agent-acta-server.mjs 里的 SHARED_JS，
@@ -211,6 +217,7 @@ __AGENT_LOG_SHARED__
 <script src="/page/sess-view.js"></script>
 <script src="/page/log-card.js"></script>
 <script src="/page/log-view.js"></script>
+<script src="/page/dsh-embed.js"></script>
 <script>
 // 占位符没被替换（直接 file:// 打开本文件，或服务端太旧不认识这个占位符）时，上面那段是空转，
 // 这里响亮地失败 —— 宁可白屏带一句能查的话，也不静默用错口径。
@@ -1971,6 +1978,41 @@ app.use(ElementPlus);
 if (ElementPlusIconsVue) {
   for (const [k, c] of Object.entries(ElementPlusIconsVue)) app.component(k, c);
 }
+// R34：DSH 会话内嵌视图。插件 iframe 的 src 带 ?embed=session|turn（见 page/dsh-embed.js 头部），
+// 这一支只挂卡片（深链参数在 location.search 里，服务端递 HTML 时不需要读查询串）。
+// 主应用整棵不挂载：顶部/侧栏/首扫都不该在内嵌视图里跑一遍。
+const EMBED_MODE = new URLSearchParams(location.search).get('embed') || '';
+if (EMBED_MODE) {
+  const embedParams = new URLSearchParams(location.search);
+  // 根组件模板在 #embed-root 里（真标签使用点）；这里只提供深链参数并挂载。
+  // 主应用 #app 保持 v-cloak（隐藏），boot 占位也要收掉 —— 它的隐藏规则挂在 #app 上，这一支不走。
+  // 主应用 #app 保持隐藏：v-cloak 那条 CSS 拼不过 #app{display:flex}（id 选择器优先级更高），
+  // 平时是 boot 占位全屏盖着；这里 boot 要收掉，所以必须显式把 #app 藏了。
+  const bootEl = document.getElementById('boot');
+  if (bootEl) bootEl.style.display = 'none';
+  document.getElementById('app').style.display = 'none';
+  const embedRoot = document.getElementById('embed-root');
+  embedRoot.style.display = 'flex';
+  const embedApp = createApp({
+    setup() {
+      return {
+        mode: EMBED_MODE,
+        skey: embedParams.get('key') || '',
+        turnNo: Number(embedParams.get('turn')) || 0,
+        agent: embedParams.get('agent') || '',
+      };
+    },
+  });
+  embedApp.use(ElementPlus);
+  if (ElementPlusIconsVue) {
+    for (const [k, c] of Object.entries(ElementPlusIconsVue)) embedApp.component(k, c);
+  }
+  embedApp.component('aa-log-card', AACTA.LogCard);
+  embedApp.component('aa-user-imgs', AACTA.UserImgs);
+  embedApp.component('aa-dialog-compare', AACTA.DialogCompare);
+  embedApp.component('aa-dsh-embed', AACTA.DshEmbed);
+  embedApp.mount('#embed-root');
+} else {
 // R25 批 1/2/3：组件注册一律在这儿做（方案 C 拍板）—— 根 script 最后执行，时序天然安全，
 // 组件之间互相引用（组件模板里再写组件标签）不需要各自的 components: 声明，也就没有
 // 「文件加载顺序错 → 引用到 undefined → prod 静默空白」这个坑。名字必须与组件文件的 name 一致
@@ -1986,6 +2028,7 @@ app.component('aa-dialog-usage', AACTA.DialogUsage);
 app.component('aa-dialog-selftest', AACTA.DialogSelftest);
 app.component('aa-dialog-alert', AACTA.DialogAlert);
 app.component('aa-dialog-compare', AACTA.DialogCompare);
+app.component('aa-user-imgs', AACTA.UserImgs);
 app.component('aa-topbar', AACTA.Topbar);
 app.component('aa-sidebar', AACTA.Sidebar);
 app.component('aa-sess-view', AACTA.SessView);
@@ -1993,6 +2036,7 @@ app.component('aa-sess-view', AACTA.SessView);
 app.component('aa-log-card', AACTA.LogCard);
 app.component('aa-log-view', AACTA.LogView);
 app.mount('#app');
+}
 </script>
 </body>
 </html>

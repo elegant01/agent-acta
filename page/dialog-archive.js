@@ -119,6 +119,7 @@ AACTA.DialogArchive = {
             <div v-if="!detail.detail" class="arc-none">归档时未取到详情：那会儿源日志就已经读不到了，只剩统计字段。</div>
             <template v-else>
               <h4>用户输入 <span class="copy-btn" title="复制原文" @click="copyRaw($event, detail.detail.user)">复制</span></h4>
+              <aa-user-imgs v-if="detail.detail.images && detail.detail.images.length" :images="detail.detail.images"></aa-user-imgs>
               <pre>{{ detail.detail.user || '(空)' }}</pre>
               <template v-if="detail.detail.assistant">
                 <h4>AI 输出 <span class="copy-btn" title="复制原文（非渲染后文本）" @click="copyRaw($event, detail.detail.assistant)">复制</span></h4>

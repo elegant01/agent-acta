@@ -36,6 +36,7 @@ AACTA.DialogSessTimeline = {
           <div v-if="sessExpanded.has(t.id)" class="sess-turn-body" @click.stop>
             <template v-if="sessDetailOf(t.id)">
               <h4>用户输入 <span class="copy-btn" @click="copyRaw($event, sessDetailOf(t.id).user)">复制</span></h4>
+              <aa-user-imgs v-if="sessDetailOf(t.id).images && sessDetailOf(t.id).images.length" :images="sessDetailOf(t.id).images"></aa-user-imgs>
               <pre>{{ sessDetailOf(t.id).user || '(空)' }}</pre>
               <template v-if="sessDetailOf(t.id).assistant">
                 <h4>AI 输出 <span class="copy-btn" @click="copyRaw($event, sessDetailOf(t.id).assistant)">复制</span></h4>

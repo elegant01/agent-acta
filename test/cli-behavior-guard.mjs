@@ -463,17 +463,18 @@ try {
     ok('前缀 ' + p.path + '（取样 ' + sample + '）答 200', r.status === 200, 'status=' + r.status);
   }
 
-  // 6.2 三条只有 POST 才命中的（isolated）：真 POST 会改状态，所以整套守卫都跑在隔离 profile 里。
+  // 6.2 四条只有 POST 才命中的（isolated）：真 POST 会改状态，所以整套守卫都跑在隔离 profile 里。
   // 请求体刻意用不存在的名字：既证明路由接上了，又少改一份配置（真机上跑才不至于动手）。
   const ISOLATED_PROBE = {
     '/api/archive/skip': { agent: '__cliguard__' },
     '/api/agents/toggle': { name: '__cliguard__', enabled: true },
     '/api/trae/clear-key': {},
+    '/api/probe': { path: '   ' },
   };
   // 只有 GET 才安全的两条（POST 会停服务 / 起一个 Electron 壳）——它们**必须**用 GET 打，405 就是证据
   const byProbe = (k) => manifest.routes.filter(r => r.probe === k);
   const probed = new Set();
-  // 该组共 28 条 = 26 条 /api/* + / + /widget。豁免已清零（capture-key 归回来照常 GET 打，见文件头）。
+  // 该组共 29 条 = 27 条 /api/* + / + /widget。豁免已清零（capture-key 归回来照常 GET 打，见文件头）。
 
   console.log('   · GET 即达：逐条断言 200');
   // 空 profile 上有正当非 200 答案的几条：答案来自路由自己的分支（不是兜底），所以登记在案而不是放行。
@@ -481,6 +482,7 @@ try {
   const EXPECT_OTHER = {
     '/api/repro': [404],            // 缺 id：'找不到该条目'
     '/api/archive/entry': [404],    // 还没归档到这个 key
+    '/api/attachment': [404],       // 没给 hash：'找不到该附件'（路由自己的 JSON 404，不是兜底）
     '/api/search': [400],           // 没给 q：'关键词为空'
   };
   for (const r of byProbe('GET:200')) {

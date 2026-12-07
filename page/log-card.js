@@ -33,15 +33,19 @@ AACTA.LogCard = {
           </div>
         </div>
         <div class="tags-right">
-          <span class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>
+          <!-- 进行中：只认「结局信号可靠」的 dsh（turn/end 才置 finished）。
+               别的 agent 用「末轮即未完成」推算，末轮恒 finished=false，不能据此标进行中。 -->
+          <span v-if="e.agent==='dsh' && e.finished === false && !e.aborted" class="tag tag-run">进行中</span>
+          <span v-else class="tag" :class="e.status==='ok' ? 'tag-ok' : 'tag-err'">{{ e.status==='ok' ? 'OK' : 'ERR ⚠' }}</span>
           <span v-if="e.aborted" class="tag tag-plain">已打断</span>
           <span class="tag tag-plain">{{ fmtDur(e.dur) }}</span>
           <!-- I17 非 LLM 时间分解：墙钟里混着挂机/隔夜，卡片主 tag 是墙钟；真实工作时间（产品自报
                turn_duration）明显更短时补一个哑色「实际」徽章说明差额，相等时不显示免得满屏噪声。 -->
           <span v-if="e.rdur && e.rdur < e.dur" class="tag tag-plain tag-rdur"
             :title="'实际工作时间（产品自报，已剥掉挂机/隔夜）：' + fmtDur(e.rdur) + '，墙钟为 ' + fmtDur(e.dur)">实际 {{ fmtDur(e.rdur) }}</span>
-          <!-- I9 两轮 diff：勾选这条参与对比（点一下标入对比组，凑满两条自动弹开） -->
-          <span class="cmp-pick" :class="{on: compareSel}" :title="compareSel ? '已选中，点一下取消；再选一条即可对比' : '选这条参与两轮对比（再选一条自动弹出对比）'"
+          <!-- I9 两轮 diff：勾选这条参与对比（点一下标入对比组，凑满两条自动弹开）。
+               allowCompare=false 的载体（DSH 单轮弹窗只有一张卡）不渲染这个按钮。 -->
+          <span v-if="allowCompare" class="cmp-pick" :class="{on: compareSel}" :title="compareSel ? '已选中，点一下取消；再选一条即可对比' : '选这条参与两轮对比（再选一条自动弹出对比）'"
             @click.stop="$emit('compare', e)">{{ compareSel ? '✓ 已选' : '对比' }}</span>
         </div>
       </div>
@@ -155,6 +159,7 @@ AACTA.LogCard = {
       <div v-if="expanded" class="detail" @click.stop>
         <template v-if="detail">
           <h4>用户输入 <span class="copy-btn" title="复制原文" @click="copyRaw($event, detail.user)">复制</span></h4>
+          <aa-user-imgs v-if="detail.images && detail.images.length" :images="detail.images"></aa-user-imgs>
           <pre>{{ detail.user || '(空)' }}</pre>
           <!-- R5：失败轮单独列「失败原因」块——取 assistant 里的错误文本（isApiErrorMessage / error 事件的正文都落在 assistant），没有就提示看正文 -->
           <template v-if="e.status !== 'ok'">
@@ -267,6 +272,8 @@ AACTA.LogCard = {
     isLive: { type: Function, required: true },
     // I9 两轮 diff：这张卡是不是已在对比选中组里（决定「对比」按钮的选中态）
     compareSel: { type: Boolean, default: false },
+    // 是否渲染「对比」入口。默认 true（日志页/会话列表）；DSH 单轮弹窗传 false —— 只有一张卡，没地方对比
+    allowCompare: { type: Boolean, default: true },
   },
   emits: ['toggle', 'open-session', 'collapse', 'load-full', 'fold-json', 'fold-callout', 'toggle-sec', 'reload-detail', 'export-detail', 'export-repro', 'compare'],
   setup() {
