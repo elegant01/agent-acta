@@ -39,16 +39,34 @@ jobs:
     # npm CLI 自动检测 OIDC 环境并换取一次性发布凭证，无需任何 npm token。
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write   # OIDC 必需
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           # 不设 registry-url：OIDC 握手由 npm CLI 自动完成，显式 .npmrc 认证反而会干扰。
-          node-version: '24'   # 内置 npm >= 11，满足 OIDC/trusted publishing 要求
+          node-version: '24'
+      - name: Ensure npm >= 11.5.1 (trusted publishing)
+        run: |
+          node -v
+          npm --version
+          # npm 12 目前不带 lib/utils/oidc.js，trusted publishing 会静默降级成未认证；钉 11.x
+          npm install -g npm@11
+          npm --version
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then echo 'OIDC env present'; else echo 'OIDC env MISSING'; fi
       - name: Publish with provenance
-        run: npm publish --provenance --access public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            { echo "node=$(node -v) npm=$(npm --version)"; echo "oidc_url=${ACTIONS_ID_TOKEN_REQUEST_URL:+present}"; echo '--- log tail ---'; tail -c 2500 /tmp/npm-publish.log; } | jq -Rs '{body: .}' > /tmp/npm-comment.json
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" --input /tmp/npm-comment.json >/dev/null || true
+            exit $code
+          fi
 
   publish-github-packages:
     name: Publish to GitHub Packages
