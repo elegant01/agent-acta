@@ -179,6 +179,12 @@
 <script>
 // 只干一件事：脚本迟迟不来（vendor 404、解析报错、磁盘慢）时，把占位图从「转着等」换成「一句能查的话」。
 // 必须放在 vendor 的 <script src> 之前——它们全挂了的话，只有这里的代码一定跑得到。
+// 内嵌视图（DSH 的「分析」）冷启动时脚本要排队取，占位文案别沿用主页面那句
+try {
+  if (/[?&]embed=/.test(location.search)) {
+    document.querySelector('#boot .boot-txt').textContent = '正在读取会话分析…';
+  }
+} catch (e) {}
 window.setTimeout(function () {
   var b = document.getElementById('boot');
   if (!b) return;

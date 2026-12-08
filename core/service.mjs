@@ -2954,12 +2954,17 @@ function sessionChildren(sessionKey, agent, projectK, seen) {
 function sessionAgg(sessionKey, agentFilter, projectFilter, work) {
   if (!sessionKey) return null;
   const list = [];
+  // 「分析」iframe 的 key 由宿主传进来，历史上出现过带/不带 `session-` 前缀两种写法；
+  // 索引里的值以日志为准（dsh 的 sessionId 自带前缀）。两种都认，其余仍严格全等，不额外放宽。
+  const keySet = new Set([sessionKey]);
+  if (sessionKey.startsWith('session-')) keySet.add(sessionKey.slice('session-'.length));
+  else keySet.add('session-' + sessionKey);
   const w = work || {};
   const bset = new Set(String(w.branch || '').split(',').map(s => s.trim()).filter(Boolean));
   const mset = new Set(String(w.permMode || '').split(',').map(s => s.trim()).filter(Boolean));
   const vset = new Set(String(w.cliVer || '').split(',').map(s => s.trim()).filter(Boolean));
   for (const e of entries.values()) {
-    if (e.session !== sessionKey) continue;
+    if (!keySet.has(e.session)) continue;
     // agent / project 是**可选**收窄：都不传 == 老行为（只按 session 匹配）。
     // 为什么需要能传：session 值跨 agent、跨项目**都不保证唯一** —— 各解析器口径不同
     // （claude/buddy 用文件名、codex/dsh/kimi/gemini/cursor 用 sessionId、atomcode 用 .meta 的 name），

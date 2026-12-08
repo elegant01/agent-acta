@@ -15,8 +15,18 @@ AACTA.DshEmbed = {
   template: `
   <el-config-provider :locale="zhCn">
     <main class="main embed-main">
-      <div v-if="loading" class="embed-loading" v-loading="true"></div>
-      <div v-else-if="error" class="empty">{{ error }}</div>
+      <div v-if="loading" class="embed-skel" aria-busy="true">
+        <div class="skel-card" v-for="i in 3" :key="i">
+          <div class="skel-line w35"></div>
+          <div class="skel-line"></div>
+          <div class="skel-line"></div>
+          <div class="skel-line w55"></div>
+        </div>
+      </div>
+      <div v-else-if="error" class="empty embed-error">
+        <div>{{ error }}</div>
+        <el-button size="small" plain @click="retry">重试</el-button>
+      </div>
       <template v-else>
         <!-- 会话 tab 顶部一行汇总（只加在壳层，卡片布局不动）；失败数可点，直接跳到第一条失败/中断的轮 -->
         <div v-if="mode !== 'turn' && entries.length" class="embed-summary">
@@ -41,7 +51,10 @@ AACTA.DshEmbed = {
           @reload-detail="reloadDetail" @export-detail="exportDetail" @export-repro="exportRepro"
           @compare="onCompare"></aa-log-card>
         <el-button v-if="shown < entries.length" plain @click="shown += 50">加载更多（还有 {{ entries.length - shown }} 条）</el-button>
-        <div v-if="!entries.length" class="empty">这个会话还没有可展示的轮次（日志可能已滚出，或索引尚未就绪）</div>
+        <div v-if="!entries.length" class="empty embed-error">
+          <div>这个会话还没有可展示的轮次（日志可能已滚出，或索引尚未就绪）</div>
+          <el-button size="small" plain @click="retry">重试</el-button>
+        </div>
       </template>
       <!-- I9 两轮对比：卡片上的「对比」在这里也能用（弹层组件原样复用，本文件不重画） -->
       <aa-dialog-compare :visible="cmpVisible" @update:visible="cmpVisible = $event" :req="cmpReq"></aa-dialog-compare>
@@ -57,6 +70,11 @@ AACTA.DshEmbed = {
     const zhCn = (typeof ElementPlusLocaleZhCn !== 'undefined') ? ElementPlusLocaleZhCn : undefined;
     const loading = Vue.ref(true);
     const error = Vue.ref('');
+    // 「分析」常在服务冷扫 / 当前轮刚落盘的窗口里打开：一次性报错或空列表都会吓人，
+    // 所以这里静默重试几次，失败到头才出错误态（带「重试」按钮）。
+    const retryN = Vue.ref(0);
+    const MAX_RETRY = 6;
+    let retryTimer = null;
     const entries = Vue.ref([]);
     const shown = Vue.ref(50);
     const expandedId = Vue.ref(null);
@@ -139,7 +157,9 @@ AACTA.DshEmbed = {
     let sseTimer = null;
     function sseRelevant(msg) {
       if (!msg) return false;
-      if (msg.type === 'update') return (msg.entries || []).some(e => e && (!props.agent || e.agent === props.agent) && e.session === props.skey);
+      const sk = props.skey;
+      const skAlt = sk ? (sk.startsWith('session-') ? sk.slice(8) : 'session-' + sk) : '';
+      if (msg.type === 'update') return (msg.entries || []).some(e => e && (!props.agent || e.agent === props.agent) && (e.session === sk || e.session === skAlt));
       if (msg.type === 'remove') return (msg.ids || []).some(id => String(id).includes(props.skey));
       if (msg.type === 'resync') return true;
       return false;
@@ -148,13 +168,29 @@ AACTA.DshEmbed = {
       if (document.hidden || sseTimer) return;
       sseTimer = setTimeout(() => { sseTimer = null; load(); }, 400);
     }
+    function scheduleRetry(delay) {
+      if (retryTimer) return;
+      retryTimer = setTimeout(() => { retryTimer = null; load(); }, delay || 2500);
+    }
+    function retryOrFail(msg) {
+      if (retryN.value < MAX_RETRY) { retryN.value++; loading.value = true; scheduleRetry(); return; }
+      error.value = msg;
+      loading.value = false;
+    }
+    function retry() {
+      retryN.value = 0;
+      error.value = '';
+      loading.value = true;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      load();
+    }
 
     async function load() {
       try {
         const j = await getJSON('/api/session?key=' + encodeURIComponent(props.skey)
           + (props.agent ? '&agent=' + encodeURIComponent(props.agent) : ''));
         if (!j || j.ok === false) {
-          error.value = (j && j.error) || '未找到该会话（可能已被淘汰出索引）';
+          retryOrFail((j && j.error) || '未找到该会话（可能已被淘汰出索引）');
           return;
         }
         let list = j.entries || [];
@@ -170,8 +206,18 @@ AACTA.DshEmbed = {
             catch (e) { details[hit.id] = { user: '[加载失败: ' + e.message + ']', assistant: '', tools: [] }; }
           }
         }
+        if (!list.length) {
+          // 轮次还没落盘 / 索引未就绪：单轮视图安静重试几次，别一打开就报空
+          if (props.mode === 'turn' && retryN.value < 5) { retryN.value++; scheduleRetry(1800); return; }
+          entries.value = list; lastSig = listSig(list);
+          loading.value = false; error.value = ''; retryN.value = 0;
+          agg.name = j.name || '';
+          agg.tin = j.tin || 0; agg.tout = j.tout || 0; agg.tcache = j.tcache || 0; agg.dur = j.dur || 0;
+          return;
+        }
         agg.name = j.name || '';
         agg.tin = j.tin || 0; agg.tout = j.tout || 0; agg.tcache = j.tcache || 0; agg.dur = j.dur || 0;
+        loading.value = false; error.value = ''; retryN.value = 0;
         const sig = listSig(list);
         if (sig === lastSig) return;
         lastSig = sig;
@@ -200,10 +246,9 @@ AACTA.DshEmbed = {
           }
         }
       } catch (e) {
-        error.value = '会话加载失败：' + e.message;
+        retryOrFail('会话加载失败：' + e.message);
       } finally {
-        loading.value = false;
-        if (!scrollDone && restore && restore.y) {
+        if (!loading.value && !scrollDone && restore && restore.y) {
           scrollDone = true;
           Vue.nextTick(() => {
             const el = document.querySelector('.embed-main');
@@ -365,12 +410,13 @@ AACTA.DshEmbed = {
       if (timer) clearInterval(timer);
       if (es) { try { es.close(); } catch {} es = null; }
       if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       if (onScroll && scrollerEl) scrollerEl.removeEventListener('scroll', onScroll);
       persistNow();
     });
 
     return {
-      zhCn, loading, error, entries, visible, shown, expandedId, details, secs, callOpen, toolJsonFold,
+      zhCn, loading, error, retry, entries, visible, shown, expandedId, details, secs, callOpen, toolJsonFold,
       fullIds, compareSet, cmpVisible, cmpReq, detailOf, titleOf, isLive, memo,
       aggName, sumTokens, sumDur, failCount, jumpFail,
       toggle, collapse, loadFull, reloadDetail, toggleSec, foldJson, foldCallOut, onCompare, onOpenSession,
