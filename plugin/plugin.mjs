@@ -260,7 +260,11 @@ export function apply(ctx) {
       }
       return taking;
     };
-    if (!(await cliServiceUp(true))) await startHosted();
+    // 装载期**不**预起扫描器（0.3 回归修复）：hosted 的首扫/建索引会在宿主启动阶段长时间占用
+    // 事件循环，DSH 0.3 的桌面壳等不到 host「就绪」就按超时把整个宿主杀掉（0xE0002008），
+    // 表现为「0.3 里带本插件就永远起不来」。首请求那条 sourceOf() 本来就会接手扫描，
+    // 所以这里只探一次 CLI（用于日志与代理判定），hosted 推迟到第一次真的要数据的请求。
+    const cliUp = await cliServiceUp(true);
 
     // 每支请求都现判：本机 hosted 已起 → 直接用；CLI 在跑 → 代理过去；两边都没有 → 接手后再用。
     const sourceOf = async () => {
@@ -298,7 +302,7 @@ export function apply(ctx) {
     // 面板入口不 302 到宿主 http 口：iframe 从 dsh-app:// 跳 http://127.0.0.1 是跨源，实测被拦（空白）。
     // 由 ENTRY_PATH 同源递 HTML（本机 hosted 那份或代理上游那份），页面里的静态引用统一翻译成 ASSET_PATH。
     webCtx.logger?.info?.('[agent-acta] 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，'
-      + (local ? '本机 hosted' : '代理 127.0.0.1:' + cliPort) + '，入口 ' + ENTRY_PATH);
+      + (local ? '本机 hosted' : cliUp ? '代理 127.0.0.1:' + cliPort : '惰性 hosted（首请求接手）') + '，入口 ' + ENTRY_PATH);
 
     // 只有真起了 hosted 才需要收尾停掉它（代理那一支没起任何东西）
     web.effect(() => () => { if (local) stop('DSH 插件卸载'); });
