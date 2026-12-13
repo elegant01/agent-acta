@@ -117,7 +117,6 @@ const expect = [
   'conversation.chat.assistant-actions',
   'conversation.chat.user-actions',
   'sidebar.panellist.trailing',
-  'conversation.session.header.corner',
   'shell.overlay',
   'conversation.session.panel.section',
   'conversation.view',
@@ -155,6 +154,11 @@ function renderTree(el, visit) {
   const list = Array.isArray(kids) ? kids : kids != null ? [kids] : [];
   for (const k of list) if (k && k.type) renderTree(k, visit);
 }
+function findEl(el, pred) {
+  let hit = null;
+  renderTree(el, (n) => { if (!hit && pred(n)) hit = n; });
+  return hit;
+}
 function treeText(el) {
   let out = '';
   renderTree(el, (n) => {
@@ -173,9 +177,11 @@ try {
 
   const panel = comp('main');
   const panelEl = panel && panel({});
-  ok('主面板是 iframe 且 src 指向同源入口',
-    !!panelEl && panelEl.type === 'iframe' && /^\/api\/agent-acta\/entry\?dsh=1/.test(panelEl.props.src),
-    panelEl ? String(panelEl.props.src) : '');
+  const panelFrame = panelEl && findEl(panelEl, n => n.type === 'iframe');
+  const panelText = panelEl ? treeText(panelEl) : '';
+  ok('主面板 = 顶栏 + iframe，iframe src 指向同源入口',
+    !!panelFrame && /^\/api\/agent-acta\/entry\?dsh=1/.test(panelFrame.props.src) && panelText.includes('搜全部日志'),
+    panelFrame ? String(panelFrame.props.src) : '');
 
   const badge = comp('sidebar.panellist.trailing');
   ok('侧栏徽标可渲染（未取到数据时返回 null）', !!badge && badge({ wide: true }) === null);
@@ -183,12 +189,15 @@ try {
   const usage = comp('conversation.session.panel.section', r => r.opts.id === 'agent-acta-usage');
   ok('用量分栏可渲染（加载态行）', !!usage && treeText(usage({})) .includes('正在读取'), usage ? treeText(usage({})) : '');
 
+  const usageReg = (byName.get('conversation.session.panel.section') || []).find(r => r.opts.id === 'agent-acta-usage');
+  ok('用量分栏 order=155、标题标明「全 Agent」',
+    !!usageReg && usageReg.opts.order === 155 && String(usageReg.opts.label).includes('全 Agent'));
+
   const peers = comp('conversation.session.panel.section', r => r.opts.id === 'agent-acta-peers');
   ok('同类会话分栏无会话时返回 null', !!peers && peers({ sessionId: null }) === null);
 
-  const corner = comp('conversation.session.header.corner');
-  const cornerEl = corner && corner({});
-  ok('搜索入口是按钮', !!cornerEl && cornerEl.type === 'button');
+  ok('搜索入口不再占用会话标题栏角落（避免与 Buddy 会话内搜索并排）',
+    !byName.has('conversation.session.header.corner'));
 
   const overlay = comp('shell.overlay');
   ok('搜索弹层关闭时不渲染', !!overlay && overlay({}) === null);

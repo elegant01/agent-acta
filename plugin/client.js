@@ -123,13 +123,23 @@ window.__ModuleLoader__.load({
       // 地址来自共享 store：搜索 / 用量 / 同类会话入口会把它换成带深链 hash 的同一入口，
       // 面板已挂载时 iframe 随之重载到对应视图。平时就是 PAGE_URL。
       const src = useStore(panelSrc);
-      return h('iframe', {
-        // 面板 HTML 必须从 /api 递出：宿主前端在 dsh-app://app 下只把 /api/* 代理到 webServer，
-        // 走 /page/ 之类路径会被当成宿主自己的静态资源（§8.6 实测）。同源之后 SSE 也照用。
-        title: 'AgentActa',
-        src,
-        style: { width: '100%', height: '100%', border: 0, display: 'block' },
-      });
+      return h('div', { className: 'aacta-wrap' },
+        // 顶栏只放「跨 Agent 搜索」这一件事：标题栏那边的位置让给主题/Buddy 的会话内搜索，
+        // 两个放大镜不再并排（一个搜当前对话，一个搜全部历史，入口分开了）。
+        h('div', { className: 'aacta-top' },
+          h('span', null, '全部 Agent 的历史日志'),
+          h('button', {
+            type: 'button', className: 'aacta-top-btn',
+            title: '在全部 Agent 的历史日志中搜索（默认不限时间）',
+            onClick: () => searchState.set({ open: true }),
+          }, h(Glyph, { d: ICO_SEARCH }), '搜全部日志')),
+        h('iframe', {
+          // 面板 HTML 必须从 /api 递出：宿主前端在 dsh-app://app 下只把 /api/* 代理到 webServer，
+          // 走 /page/ 之类路径会被当成宿主自己的静态资源（§8.6 实测）。同源之后 SSE 也照用。
+          title: 'AgentActa',
+          src,
+          style: { width: '100%', border: 0, display: 'block' },
+        }));
     }
 
     // ---- R34：会话内的两个入口（每轮「分析」按钮 + 顶部「分析」tab）----
@@ -169,12 +179,18 @@ window.__ModuleLoader__.load({
     .aacta-row-err{color:var(--dsw-alias-state-error,#f87171)}
     .aacta-badge{font-size:11px;line-height:1;color:var(--dsw-alias-label-tertiary,#8b9096);white-space:nowrap}
     .aacta-badge-dot{display:block;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#8b9096)}
-    .aacta-corner-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
-      border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,#8b9096);
-      cursor:pointer;padding:0}
-    .aacta-corner-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.07));
-      color:var(--dsw-alias-label-primary,#f9fafb)}
-    .aacta-corner-btn svg{width:16px;height:16px;display:block}
+    /* 面板自己的顶栏：只承载「搜全部日志」，不占标题栏的位置。 */
+    .aacta-wrap{height:100%;display:flex;flex-direction:column}
+    .aacta-top{display:flex;align-items:center;justify-content:space-between;gap:8px;
+      flex:0 0 auto;padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.08);
+      background:var(--dsw-alias-bg-layer-1,#232324);color:var(--dsw-alias-label-tertiary,#8b9096);
+      font-size:12px}
+    .aacta-top-btn{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;
+      border-radius:6px;border:1px solid rgba(255,255,255,.14);background:transparent;
+      color:var(--dsw-alias-label-secondary,#adb2b8);font-size:12px;cursor:pointer;font-family:inherit}
+    .aacta-top-btn:hover{background:rgba(255,255,255,.06);color:var(--dsw-alias-label-primary,#f9fafb)}
+    .aacta-top-btn svg{width:13px;height:13px;display:block}
+    .aacta-wrap iframe{flex:1 1 auto;min-height:0;width:100%;border:0;display:block;background:#fff}
     .aacta-search-ov{position:fixed;inset:0;z-index:2147483001;background:rgba(0,0,0,.45);display:flex;
       align-items:flex-start;justify-content:center;padding:16vh 16px 16px}
     .aacta-search-box{width:min(560px,94vw);background:var(--dsw-alias-bg-layer-1,#232324);
@@ -239,7 +255,8 @@ window.__ModuleLoader__.load({
         });
       }
       if (!totals) return h(PanelRow, { text: '正在读取今日用量…', muted: true });
-      const title = '输入 ' + fmtTok(totals.tin) + ' · 输出 ' + fmtTok(totals.tout) + ' · 缓存 ' + fmtTok(totals.tcache);
+      const title = '输入 ' + fmtTok(totals.tin) + ' · 输出 ' + fmtTok(totals.tout) + ' · 缓存 ' + fmtTok(totals.tcache)
+        + '（全 Agent 解析口径；DSH 本机数字以宿主/Buddy 为准）';
       return h(React.Fragment, null,
         h(PanelRow, {
           key: 'tok', icon: h(Glyph, { d: ICO_TOK }), text: '今日 Token',
@@ -332,17 +349,9 @@ window.__ModuleLoader__.load({
       }));
     }
 
-    // ---- 跨 Agent 全文搜索：标题栏角落一颗入口 + shell.overlay 里的弹层（0.3 新槽位） ----
+    // ---- 跨 Agent 全文搜索：入口在面板自己的顶栏，弹层挂 shell.overlay ----
     // 提交后把主面板切到页面深链 #q=…；「不限时间」与正则各有页面口径（restoreFromHash / pendingSearch）。
-    function SearchCorner() {
-      return h('button', {
-        type: 'button', className: 'aacta-corner-btn',
-        title: 'AgentActa 全文搜索（全部 Agent）',
-        'aria-label': 'AgentActa 全文搜索',
-        onClick: () => searchState.set({ open: true }),
-      }, h(Glyph, { d: ICO_SEARCH }));
-    }
-
+    // 入口不放会话标题栏：那里已经有主题/Buddy 的「会话内搜索」，两个放大镜并排会分不清搜哪一层。
     function SearchOverlay() {
       const s = useStore(searchState);
       const [q, setQ] = React.useState('');
@@ -537,11 +546,7 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register(
             { name: 'sidebar.panellist.trailing', id: PANEL_ID }, PanelBadge));
         } catch (e) { console.error('[agent-acta] 侧栏徽标注册失败：', e && e.message); }
-        // 会话标题栏右上角的跨 Agent 搜索入口；弹层挂在 shell.overlay（root 层，不受标题栏裁切）。
-        try {
-          ctx.slots.inject('conversation.session.header.corner', () => ctx.slots.register(
-            { name: 'conversation.session.header.corner', id: 'agent-acta-search' }, SearchCorner));
-        } catch (e) { console.error('[agent-acta] 搜索入口注册失败：', e && e.message); }
+        // 搜索弹层挂在 shell.overlay（root 层）；入口在 AgentActa 面板顶栏，不占会话标题栏。
         try {
           ctx.slots.inject('shell.overlay', () => ctx.slots.register(
             { name: 'shell.overlay', id: 'agent-acta-search-modal', order: 500 }, SearchOverlay));
@@ -550,7 +555,7 @@ window.__ModuleLoader__.load({
         try {
           ctx.slots.inject('conversation.session.panel.section', function* () {
             yield ctx.slots.register(
-              { name: 'conversation.session.panel.section', id: 'agent-acta-usage', order: 150, label: 'AgentActa 用量' }, UsageSection);
+              { name: 'conversation.session.panel.section', id: 'agent-acta-usage', order: 155, label: 'AgentActa · 全 Agent 用量' }, UsageSection);
             yield ctx.slots.register(
               { name: 'conversation.session.panel.section', id: 'agent-acta-peers', order: 160, label: '同项目同类会话' }, PeersSection);
           });
