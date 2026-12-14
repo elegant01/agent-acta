@@ -36,20 +36,84 @@ import { files, entries, srcs, removedIds, sorted, addEntry, toolNameCounts, mod
 import { dshSessionFile, hasDshSessions } from './discovery.mjs';
 
 const DSH_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);   // zstd 帧头 magic
+const DSH_MAGIC_LE = 0xFD2FB528;                          // 同上，按小端 uint32 读
+// skippable frame（zstd 规范 0x184D2A50..0x184D2A5F，帧体是 4 字节长度 + 跳过）：dsh 文件里通常没有，
+// 但碰到了要整帧跳过，不能当成坏字节逐字节往前蹭。
+const DSH_SKIP_MIN = 0x184D2A50;
+const DSH_SKIP_MAX = 0x184D2A5F;
 // Node 22.15+ 才有 zstd 解压；更老的 Node 上仍然要**认得出** dsh（见 hasDshSessions），
 // 但扫不出条目 —— 那种机器由诊断直说原因，不静默变成 0 条（见 diagnose）
 export const DSH_ZSTD_OK = typeof zlib.zstdDecompressSync === 'function';
 
+// ---------------- 帧边界解析（必须按帧切，不能「从每个 magic 解到末尾」） ----------------
+// 2026-12-14 事故：dsh 的会话文件是**几千帧**连续拼接（本机单文件近 1 万帧）。旧实现从每个 magic
+// 位置 `zstdDecompressSync(buf.subarray(i))` —— 它依赖一个未写进文档的行为：**Node 22 的 zstd 只解第一帧**。
+// Node 24（DSH 0.3 / Electron 44 内置的是 24.22）会把**后面所有连续帧一起解出来**：
+//   · 每个 magic 都解出「从这一帧到文件末尾」的全部正文，总工作量 O(帧数²)；
+//   · 拼出来的 parts 还会把同一段正文重复几千遍，既不是正确结果，也把宿主内存顶到十几个 GB
+//     （2026-12-14 的 DSH 宿主崩溃即此：dsh 扫到一半 priv 从 1.5GB 涨到 13.6GB，主线程卡死）。
+// 所以这里自己按 zstd 规范算每一帧的**精确压缩长度**（帧头 + 块头足够推出），只把单帧交给解压器：
+// 两个 Node 版本得到的结果一致，复杂度 O(文件大小)。
+export function dshFrameEnd(buf, start) {
+  let p = start + 4;                       // magic 之后的 Frame_Header
+  if (p >= buf.length) return null;
+  const fhd = buf[p++];
+  const fcsFlag = fhd >>> 6;               // Frame_Content_Size_flag
+  const single = (fhd >>> 5) & 1;          // Single_Segment_flag
+  const checksum = (fhd >>> 2) & 1;        // Content_Checksum_flag
+  const dictFlag = fhd & 3;                // Dictionary_ID_flag
+  if (dictFlag === 3) return null;         // 保留值：不是合法帧
+  if (!single) { if (p >= buf.length) return null; p++; }   // Window_Descriptor
+  p += [0, 1, 2, 4][dictFlag];                              // Dictionary_ID
+  p += fcsFlag === 0 ? (single ? 1 : 0) : fcsFlag === 1 ? 2 : fcsFlag === 2 ? 4 : 8;  // Frame_Content_Size
+  if (p > buf.length) return null;
+  for (;;) {
+    if (p + 3 > buf.length) return null;
+    const h = buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16);  // Block_Header（小端 3 字节）
+    const last = h & 1;
+    const type = (h >>> 1) & 3;            // 0=raw 1=rle 2=compressed 3=reserved
+    const size = h >>> 3;
+    p += 3;
+    if (type === 3) return null;
+    p += type === 1 ? 1 : size;            // RLE 块的「内容」只有 1 字节，raw/compressed 是 Block_Size
+    if (p > buf.length) return null;
+    if (last) {
+      if (checksum) p += 4;
+      return p <= buf.length ? p : null;
+    }
+  }
+}
+
+// 枚举缓冲里所有完整帧的 [start, end)。假命中（magic 恰好出现在压缩数据里）会在帧头/块头解析处
+// 失败，按 1 字节前移重试；半帧（正在写入的那一帧）也解不出边界 —— 跳过即可，下一轮扫描再解。
+export function dshFrames(buf) {
+  const out = [];
+  let i = 0;
+  while (i + 4 <= buf.length) {
+    const magic = buf.readUInt32LE(i);
+    if (magic >= DSH_SKIP_MIN && magic <= DSH_SKIP_MAX) {
+      if (i + 8 > buf.length) break;
+      i += 8 + buf.readUInt32LE(i + 4);
+      continue;
+    }
+    if (magic !== DSH_MAGIC_LE) { i++; continue; }
+    const end = dshFrameEnd(buf, i);
+    if (end == null) { i++; continue; }
+    out.push([i, end]);
+    i = end;
+  }
+  return out;
+}
+
 // 逐帧解压并拼成完整 JSONL 文本。
-//   · 按 magic 找每一帧的起点，逐帧解 —— zstd 帧头里**不写本帧的压缩长度**（只有解压后的长度），
-//     所以没法「从上一帧末尾接着读」，只能靠下一个 magic 定位，这也正是逐帧解可行、按偏移续读不可行的原因；
-//   · 假命中（magic 恰好出现在压缩数据里）几乎必然解不成 JSON，用「每一行都能 JSON.parse」筛掉；
-//   · 半帧（正在写入的那一帧）会直接抛异常，跳过即可 —— 下一轮扫描它写完了自然会被解出来。
-function dshDecode(buf) {
+//   · 只把**单帧的精确字节区间**交给解压器 —— 不依赖「解压器会/不会在帧尾停下」这个跨版本行为；
+//   · 假命中/坏帧解不成 JSON，用「每一行都能 JSON.parse」筛掉；
+//   · 半帧被 dshFrames 直接排除，下一轮扫描它写完了自然会被解出来。
+export function dshDecode(buf) {
   const parts = [];
-  for (let i = buf.indexOf(DSH_MAGIC); i !== -1; i = buf.indexOf(DSH_MAGIC, i + 1)) {
+  for (const [start, end] of dshFrames(buf)) {
     try {
-      const text = zlib.zstdDecompressSync(buf.subarray(i)).toString('utf8');
+      const text = zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8');
       const lines = text.split('\n').filter(Boolean);
       if (lines.every(l => { try { JSON.parse(l); return true; } catch { return false; } })) parts.push(text);
     } catch {}
