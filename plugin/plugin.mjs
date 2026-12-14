@@ -1,7 +1,8 @@
 // AgentActa 的 DSH 插件壳（I11 批 2）。
 //
-// 形状是「URL 转接 + 逐条注册」，不是第二套服务：handler 要么转给 core 的 handle(req,res)（本机 hosted），
-// 要么转给 14570 上那一个已在跑的服务（代理），两条都不自己再开扫描器。
+// 形状是「URL 转接 + 逐条注册」，不是第二套服务：handler 要么转给 14570 上那一个已在跑的服务（代理），
+// 要么在 Electron 宿主里拉起同一个 CLI 子进程再代理（2026-12-14 起，扫描永远不留在宿主进程里），
+// 非 Electron 载体才退回 core 的 handle(req,res)（本机 hosted）。
 // 静态文件也走 core 原有的 routePageFile / routeVendor（那套 path.resolve + 前缀校验防逃逸只有一份）。
 // 装配层的生命周期（扫描 / 落索引 / SSE 心跳 / 归档轮）由 start({mode:'hosted'}) 开，
 // 但**不监听端口、不写 pid、不挂空闲自停、不退出宿主进程** —— 见 core/service.mjs 的 MODE 三态。
@@ -9,6 +10,7 @@ import net from 'node:net';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 import {
   ROUTES, PAGE_DIR, ROOT, PORT, VERSION, BUILD,
@@ -244,10 +246,17 @@ export function apply(ctx) {
     web = webCtx;
     // local = hosted 是否已在本进程起来。装载时探一次：CLI 在跑就先走代理，一个扫描器都不多起。
     let local = false;
-    // 上游中途退了就直接接手 —— 装载那一刻做的本来是同一件事（探不到 CLI 就起 hosted），这里只是把
-    // 它推迟到第一次真的需要数据的请求，不再拦一道「先点按钮」。start() 不 listen、不写 pid，
-    // 代价是多一个本进程扫描器；和「用户又把 CLI 起回来」撞成两个写者这条，与装载时那支同风险。
-    // 并发的请求（SSE 重连 + 快照轮询 + 资产）会一起撞进来，所以用在途 promise 收口成一次 start()。
+    // 上游中途退了就直接接手 —— 装载那一刻做的本来是同一件事（探不到 CLI 就起服务），这里只是把
+    // 它推迟到第一次真的需要数据的请求，不再拦一道「先点按钮」。并发的请求（SSE 重连 + 快照轮询 + 资产）
+    // 会一起撞进来，所以用在途 promise 收口成一次启动。
+    //
+    // 2026-12-14：**在 Electron 宿主里不再本进程 hosted**，改成拉起独立的 CLI 子进程再代理。
+    // 那天 DSH 0.3 宿主连环崩（priv 1.5GB→13.6GB、commit 打满）的根因是 dsh 解析器在 Node 24 上
+    // 的 O(帧数²) 解压（已在 parsers/dsh.mjs 修掉），但宿主本身的 V8 堆很小（13:43 那轮 1.74GB 就崩）：
+    // 40 多秒的首扫 + 1.5GB 峰值本来就贴着上限，再把扫描留在宿主里等于每次开机走钢丝。
+    // 子进程是独立地址空间：它自己 OOM 只死自己，DSH 主进程不受牵连；CLI 先 listen 再首扫，
+    // 所以「拉起后几秒内 /api/version 就能应答」，页面不必等扫描完。
+    // 非 Electron 载体（测试 / 其它宿主）的语义不变，仍走本进程 hosted。
     let taking = null;
     const startHosted = () => {
       if (!taking) {
@@ -260,32 +269,64 @@ export function apply(ctx) {
       }
       return taking;
     };
-    // 装载期**不**预起扫描器（0.3 回归修复）：hosted 的首扫/建索引会在宿主启动阶段长时间占用
-    // 事件循环，DSH 0.3 的桌面壳等不到 host「就绪」就按超时把整个宿主杀掉（0xE0002008），
-    // 表现为「0.3 里带本插件就永远起不来」。首请求那条 sourceOf() 本来就会接手扫描，
-    // 所以这里只探一次 CLI（用于日志与代理判定），hosted 推迟到第一次真的要数据的请求。
+    const inElectron = !!process.versions.electron;
+    let spawning = null;
+    const spawnCli = () => {
+      if (spawning) return spawning;
+      spawning = new Promise((resolve, reject) => {
+        let child;
+        try {
+          // process.execPath 在宿主里就是 Electron 本体；ELECTRON_RUN_AS_NODE 让它以 Node 身份跑 CLI。
+          child = spawn(process.execPath, [path.join(ROOT, 'agent-acta-server.mjs')], {
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AGENT_LOG_PORT: String(cliPort) },
+            detached: true, stdio: 'ignore', windowsHide: true,
+          });
+        } catch (e) { reject(e); return; }
+        child.on('error', reject);
+        // 子进程死了要把在途标记清掉，否则后续请求会一直代理到一个没人监听的端口。
+        child.on('exit', () => {
+          spawning = null;
+          webCtx.logger?.info?.('[agent-acta] 本地服务子进程已退出，下次请求重拉');
+        });
+        child.unref();
+        const t0 = Date.now();
+        const tick = async () => {
+          const up = await cliServiceUp(true);
+          if (up) return resolve(up);
+          if (Date.now() - t0 > 15000) return reject(new Error('本地服务 15s 内没有应答'));
+          setTimeout(tick, 300);
+        };
+        tick();
+        webCtx.logger?.info?.('[agent-acta] 已拉起本地服务子进程 pid=' + child.pid + '（' + cliPort + '）v' + VERSION);
+      }).catch((e) => { spawning = null; throw e; });
+      return spawning;
+    };
+    // 装载期**不**预起扫描器（0.3 回归修复）：DSH 0.3 的桌面壳等不到 host「就绪」就按超时把整个宿主
+    // 杀掉（0xE0002008）。这里只探一次 CLI（用于日志与代理判定），真正的启动推迟到第一次要数据的请求。
     const cliUp = await cliServiceUp(true);
 
-    // 每支请求都现判：本机 hosted 已起 → 直接用；CLI 在跑 → 代理过去；两边都没有 → 接手后再用。
+    // 每支请求都现判：本机 hosted 已起 → 直接用；CLI 在跑 → 代理过去；都没有 → Electron 里拉起子进程、
+    // 其它载体才在本进程接手。
     const sourceOf = async () => {
       if (local) return 'local';
       if (await cliServiceUp()) return 'proxy';
+      if (inElectron) { await spawnCli(); return 'proxy'; }
       await startHosted();
       return 'local';
     };
 
     const api = async (req, res) => {
-      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起 hosted 失败，看宿主日志'); }
+      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起本地服务失败，看宿主日志'); }
       return src === 'local' ? handle(req, res) : proxy(req, res);
     };
     const entry = async (req, res) => {
-      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起 hosted 失败，看宿主日志'); }
+      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起本地服务失败，看宿主日志'); }
       return src === 'local' ? deliver(req, res, '/') : proxy(req, res, '/');
     };
     const asset = async (req, res) => {
       const target = assetTarget(req);
       if (!target) return plain(res, 400, '资产请求的 p 参数不在白名单（要形如 page/x.js）');
-      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起 hosted 失败，看宿主日志'); }
+      let src; try { src = await sourceOf(); } catch { return plain(res, 503, '插件起本地服务失败，看宿主日志'); }
       return src === 'local' ? deliver(req, res, target) : proxy(req, res, target);
     };
 
@@ -302,7 +343,8 @@ export function apply(ctx) {
     // 面板入口不 302 到宿主 http 口：iframe 从 dsh-app:// 跳 http://127.0.0.1 是跨源，实测被拦（空白）。
     // 由 ENTRY_PATH 同源递 HTML（本机 hosted 那份或代理上游那份），页面里的静态引用统一翻译成 ASSET_PATH。
     webCtx.logger?.info?.('[agent-acta] 就绪 v' + VERSION + ' (' + BUILD + ')，路由 ' + registered.length + ' 条，'
-      + (local ? '本机 hosted' : cliUp ? '代理 127.0.0.1:' + cliPort : '惰性 hosted（首请求接手）') + '，入口 ' + ENTRY_PATH);
+      + (local ? '本机 hosted' : cliUp ? '代理 127.0.0.1:' + cliPort
+        : inElectron ? '惰性：首请求拉起子进程（' + cliPort + '）' : '惰性 hosted（首请求接手）') + '，入口 ' + ENTRY_PATH);
 
     // 只有真起了 hosted 才需要收尾停掉它（代理那一支没起任何东西）
     web.effect(() => () => { if (local) stop('DSH 插件卸载'); });
