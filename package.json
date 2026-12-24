@@ -1,6 +1,6 @@
 {
   "name": "@yxzpro/agent-acta",
-  "version": "2.18.2",
+  "version": "2.18.3",
   "author": "elegant001",
   "repository": {
     "type": "git",
@@ -31,7 +31,8 @@
     "plugin/"
   ],
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.5",
+    "dsh": "<0.5.0-0"
   },
   "license": "MIT",
   "keywords": [
