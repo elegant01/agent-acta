@@ -17,3 +17,7 @@ agent-acta-page.html.bak*
 /dist/
 # dist 约定之前在仓库根顺手 pack 出来的历史 tgz 也一并挡住
 *.tgz
+
+# 官网截图与验收产生的本地临时浏览器配置
+website/.capture-profile*/
+website/.cdp-profile/

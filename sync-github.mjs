@@ -11,8 +11,9 @@
 //      公开侧要能按 tag 装（`git+https://…#vX.Y.Z`），而把内部仓库那个同名 tag 推到公开库
 //      就等于把整条内部历史（含开发文档的每一个修订）一起抬上去。所以两边历史永不相干，
 //      公开侧自己长一条「一次发版一个提交」的链。
-//   2) **内容基准 = npm pack 的产物**，不是工作树：公开侧永远不比 npm 上那份多一个字节，
-//      「哪些文件算有用」也不用在这里维护第二份名单（package.json 的 files 是唯一口径）。
+//   2) **程序内容基准 = npm pack 的产物**，不是工作树：公开侧的程序文件永远不比 npm 上那份多一个字节，
+//      「哪些程序文件算有用」也不用在这里维护第二份名单（package.json 的 files 是唯一口径）。
+//      `website/` 与 `.github/` 是公开仓库自己的展示和自动化资产，独立维护，不进 npm 包。
 //      打包走 `git worktree --detach`，所以未提交的改动不会混进来。
 //   3) **推之前先自证开发文档没跟过去**（下面那份名单），命中就退出码 1、什么都不推。
 import fs from 'node:fs';
@@ -85,9 +86,9 @@ else if (hasRemote) mir('git', 'checkout', '-B', BRANCH, 'origin/' + BRANCH);
 // 镜像 clone 落后于远端时先对齐，否则新提交会 non-fast-forward 推不上去。
 // 这里的内容全部由发版件重建，reset 不会丢人写的东西。
 if (hasRemote) mir('git', 'reset', '--hard', 'origin/' + BRANCH);
-// 工作树整份换成发版件（先清掉上一版留下的文件，再逐项覆盖）
+// 工作树里的程序文件整份换成发版件；网站是公开仓库的独立资产，发版时保留。
 for (const n of fs.readdirSync(MIRROR)) {
-  if (n === '.git' || n === '.gitignore') continue;
+  if (n === '.git' || n === '.gitignore' || n === 'website') continue;
   fs.rmSync(path.join(MIRROR, n), { recursive: true, force: true });
 }
 for (const n of files) fs.cpSync(path.join(srcRoot, n), path.join(MIRROR, n), { recursive: true });

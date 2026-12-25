@@ -2,6 +2,8 @@
 
 English | [中文](./README.md)
 
+**[Website](https://elegant01.github.io/agent-acta/) · [Install & usage guide](https://elegant01.github.io/agent-acta/docs.html)**
+
 A local request-log dashboard for AI agents: it aggregates the session logs that various AI agents write to disk, and shows per-turn/per-request latency, tokens, cache hits, context usage and tool-call detail in a browser.
 
 - A local long-running service + SSE live push — **no external dependencies, no network egress, purely read-only** (it injects nothing and never touches any agent's config)

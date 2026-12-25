@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AgentActa 是开源的本地 AI Agent 请求日志面板：集中查看 32 家 Agent 的会话、耗时、Token、缓存、上下文与工具调用，日志不上传。">
+  <meta name="theme-color" content="#f4f5f0">
+  <meta property="og:title" content="AgentActa — 每一次 AI 请求，都有据可查">
+  <meta property="og:description" content="把散落在本机的 AI Agent 日志，整理成一个清晰、实时、可搜索的本地面板。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://elegant01.github.io/agent-acta/">
+  <meta property="og:image" content="https://elegant01.github.io/agent-acta/assets/dashboard.png">
+  <link rel="canonical" href="https://elegant01.github.io/agent-acta/">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/site.css">
+  <title>AgentActa — 本地 AI Agent 请求日志面板</title>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="AgentActa 首页">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 15h13M6 22h17"/><circle cx="25" cy="15" r="2"/></svg>
+        <span>AgentActa</span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#agents">支持范围</a>
+        <a href="docs.html">使用文档</a>
+        <a href="https://github.com/elegant01/agent-acta" rel="noopener">GitHub</a>
+      </nav>
+      <a class="header-action" href="docs.html#install">立即安装</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap">
+      <div class="hero-copy">
+        <p class="eyebrow">开源 · 本地运行 · 只读旁路</p>
+        <h1>每一次 AI 请求，<br>都有据可查。</h1>
+        <p class="hero-lead">把散落在本机的 AI Agent 会话日志，整理成一个实时面板。看清每轮耗时、Token、缓存、上下文和工具调用，对话不上传。</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="docs.html#install">开始使用</a>
+          <a class="button button-secondary" href="https://github.com/elegant01/agent-acta" rel="noopener">查看源代码</a>
+        </div>
+        <div class="install-line">
+          <code id="hero-install">npm i -g @yxzpro/agent-acta</code>
+          <button class="copy-button" type="button" data-copy="hero-install" aria-label="复制安装命令">复制</button>
+        </div>
+        <p class="hero-note">需要 Node.js 22.5 或更高版本 · MIT 许可</p>
+      </div>
+      <div class="hero-aside" aria-label="产品能力摘要">
+        <p>一个面板，回答三个问题：</p>
+        <ol class="question-list">
+          <li><span>01</span>这轮请求为什么慢？</li>
+          <li><span>02</span>Token 和缓存花在哪里？</li>
+          <li><span>03</span>Agent 到底调用了什么？</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="wrap product-shot" aria-label="AgentActa 真实产品界面">
+      <div class="window-frame">
+        <div class="window-bar">
+          <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="window-address">127.0.0.1:14570</span>
+          <span class="window-label">本地面板</span>
+        </div>
+        <img src="assets/dashboard.png" width="1440" height="1000" alt="AgentActa 本机真实面板，展示请求日志、Agent 筛选、Token、耗时和上下文信息" loading="eager">
+      </div>
+      <p class="shot-caption">真实运行界面。公开截图已替换本机项目名与会话内容。</p>
+    </section>
+
+    <section class="section wrap" id="features">
+      <div class="section-heading">
+        <p class="eyebrow">不只是日志列表</p>
+        <h2>从一次请求，看到完整执行过程。</h2>
+        <p>不用分别打开各个 Agent 的目录，也不用对着原始 JSONL 猜字段。AgentActa 把不同格式整理成同一套可筛选、可比较的视图。</p>
+      </div>
+      <div class="feature-rows">
+        <article class="feature-row">
+          <span class="feature-index">01</span>
+          <h3>按轮次看细节</h3>
+          <p>展开用户输入、AI 输出、模型调用、执行链路和工具入参返回；耗时、Token、缓存与上下文占用放在同一轮里对照。</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">02</span>
+          <h3>按会话还原过程</h3>
+          <p>查看完整多轮演进与真实时间轴；源头提供父子关系时，还能在主子 Agent 会话之间跳转，不按时间猜拓扑。</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">03</span>
+          <h3>跨 Agent 全文搜索</h3>
+          <p>搜索用户输入、AI 回复和工具调用正文，不限于当前加载窗口。上周那次报错，不必记得它属于哪个 Agent。</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">04</span>
+          <h3>找到真正的瓶颈</h3>
+          <p>按天和模型汇总用量，查看最慢轮次、P50/P95、缓存命中率与工具失败画像；没有数据的字段如实留空，不印假数字。</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">05</span>
+          <h3>把证据完整带走</h3>
+          <p>导出当前筛选集为 JSON、CSV 或 Excel，也可以导出单轮复现包，保留原始日志片段、解析结果和版本指纹。</p>
+        </article>
+        <article class="feature-row">
+          <span class="feature-index">06</span>
+          <h3>留住会被删除的历史</h3>
+          <p>自动归档已结束的历史条目。即使原 Agent 清理自己的日志，当时的输入、输出和工具明细仍可只读回看。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section quickstart-section">
+      <div class="wrap quickstart-layout">
+        <div class="section-heading compact">
+          <p class="eyebrow">从安装到看见数据</p>
+          <h2>三条命令，开始使用。</h2>
+          <p>支持的服务自动发现，不需要先把日志目录逐个配置一遍。Windows 是主要验证平台。</p>
+          <a class="text-link" href="docs.html#install">查看完整安装与排障</a>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-number">1</span>
+            <div><h3>确认 Node.js</h3><p>需要 22.5 或更高版本。</p><div class="code-line"><code id="step-node">node -v</code><button class="copy-button" data-copy="step-node" type="button">复制</button></div></div>
+          </li>
+          <li>
+            <span class="step-number">2</span>
+            <div><h3>全局安装</h3><p>包名带作用域，命令名仍是 agentacta。</p><div class="code-line"><code id="step-install">npm i -g @yxzpro/agent-acta</code><button class="copy-button" data-copy="step-install" type="button">复制</button></div></div>
+          </li>
+          <li>
+            <span class="step-number">3</span>
+            <div><h3>启动并打开面板</h3><p>服务只监听本机回环地址。</p><div class="code-line"><code id="step-open">agentacta --open</code><button class="copy-button" data-copy="step-open" type="button">复制</button></div></div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section wrap privacy-section">
+      <div class="section-heading compact">
+        <p class="eyebrow">本地不是附加选项，而是默认架构</p>
+        <h2>你的对话，留在你的电脑。</h2>
+        <p>AgentActa 读取各 Agent 已经写入磁盘的日志，在本机生成索引并通过本地页面展示。运行面板不需要云端账号，也不上传日志内容。</p>
+      </div>
+      <div class="local-flow" aria-label="本地数据流">
+        <div><strong>各 Agent 本地日志</strong><span>已有文件，只读解析</span></div>
+        <span class="flow-arrow" aria-hidden="true">→</span>
+        <div><strong>AgentActa</strong><span>本机索引与归档</span></div>
+        <span class="flow-arrow" aria-hidden="true">→</span>
+        <div><strong>你的浏览器</strong><span>127.0.0.1 本地访问</span></div>
+      </div>
+      <p class="fine-print">配置、索引与归档保存在 <code>~/.agent-acta/</code>。可选的启动钩子和 Cursor Token 采集钩子会明确征得确认，并可卸载。</p>
+    </section>
+
+    <section class="section agents-section" id="agents">
+      <div class="wrap">
+        <div class="section-heading split-heading">
+          <div><p class="eyebrow">一份面板，多种工具</p><h2>已接入 32 家 Agent。</h2></div>
+          <p>自动发现本机已有日志。不同 Agent 能提供的字段不同，具体解析边界在格式文档里公开说明。</p>
+        </div>
+        <div class="agent-list" aria-label="支持的 Agent 列表">
+          <span>Claude Code</span><span>Codex</span><span>Cursor</span><span>Trae</span>
+          <span>Qoder</span><span>OpenCode</span><span>Gemini</span><span>GitHub Copilot</span>
+          <span>CodeBuddy</span><span>WorkBuddy</span><span>AtomCode</span><span>CodeArts</span>
+          <span>Kimi</span><span>DSH</span><span>ZCode</span><span>Doubao</span>
+          <span>Hermes</span><span>Devin</span><span>MiniMax</span><span>MimoCode</span>
+          <span>Kilo</span><span>OpenClaw</span><span>Comate</span><span>Cline</span>
+          <span>Pi</span><span>Qwen</span><span>Crush</span><span>Droid</span>
+          <span>Goose</span><span>OpenHands</span><span>Command Code</span><span>Windsurf</span>
+        </div>
+        <p class="fine-print">Windsurf 已更名为 Devin；列表沿用现有产品口径。各 Agent 的日志来源与字段边界见 <a href="https://github.com/elegant01/agent-acta/blob/main/LOGFORMATS.md" rel="noopener">日志格式文档</a>。</p>
+      </div>
+    </section>
+
+    <section class="section wrap more-ways">
+      <div class="section-heading compact"><p class="eyebrow">不止浏览器</p><h2>放进你已有的工作流。</h2></div>
+      <div class="integration-lines">
+        <a href="docs.html#mcp"><strong>作为 MCP Server</strong><span>让 Claude、Cursor、Qoder 等客户端直接查询本机日志、会话和用量统计。</span></a>
+        <a href="docs.html#dsh"><strong>作为 DSH 插件</strong><span>在 DeepSeek Harness 里打开同一块面板，不必多维护一套数据。</span></a>
+        <a href="docs.html#widget"><strong>桌面悬浮卡片</strong><span>常驻查看今日与累计 Token，以及最新请求卡片流。</span></a>
+      </div>
+    </section>
+
+    <section class="final-cta">
+      <div class="wrap final-cta-inner">
+        <div><p class="eyebrow">MIT 开源 · 无外部运行时依赖</p><h2>从你已经产生的日志开始。</h2></div>
+        <div class="hero-actions"><a class="button button-primary" href="docs.html#install">安装 AgentActa</a><a class="button button-secondary" href="https://www.npmjs.com/package/@yxzpro/agent-acta" rel="noopener">npm 页面</a></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div><a class="brand" href="index.html"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 15h13M6 22h17"/><circle cx="25" cy="15" r="2"/></svg><span>AgentActa</span></a><p>本地 AI Agent 请求日志面板</p></div>
+      <div class="footer-links"><a href="docs.html">使用文档</a><a href="https://github.com/elegant01/agent-acta/issues" rel="noopener">问题反馈</a><a href="https://github.com/elegant01/agent-acta/blob/main/LICENSE" rel="noopener">MIT 许可</a></div>
+      <p class="copyright">© <span data-year></span> AgentActa contributors</p>
+    </div>
+  </footer>
+  <script src="assets/site.js" defer></script>
+</body>
+</html>
