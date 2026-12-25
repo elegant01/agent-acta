@@ -30,6 +30,8 @@ jobs:
         run: node test/site-check.mjs
       - name: Configure Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: false
       - name: Upload static website
         uses: actions/upload-pages-artifact@v3
         with:
