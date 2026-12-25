@@ -36,6 +36,10 @@ for (const [page, html] of htmlByPage) {
 }
 
 const home = htmlByPage.get('index.html');
+const docs = htmlByPage.get('docs.html');
+assert.match(docs, /class="docs-menu-toggle"[^>]+aria-controls="docs-sidebar"/, 'docs: 缺少移动端目录开关');
+assert.match(docs, /class="docs-outline"[^>]*aria-label="本页目录"/, 'docs: 缺少桌面右侧本页目录');
+assert.match(docs, /class="docs-nav-group">入门<\/p>[\s\S]*class="docs-nav-group">集成<\/p>/, 'docs: 左侧目录分组缺失');
 const agentBlock = home.match(/<div class="agent-list"[\s\S]*?<\/div>/)?.[0] || '';
 assert.equal((agentBlock.match(/<span>/g) || []).length, 32, '主页支持清单应保持 32 家');
 const shot = fs.readFileSync(path.join(site, 'assets', 'dashboard.png'));

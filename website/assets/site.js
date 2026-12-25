@@ -44,8 +44,26 @@
     });
   });
 
+  if (document.body.classList.contains('docs-page')) {
+    const menuButton = document.querySelector('.docs-menu-toggle');
+    const sidebar = document.querySelector('.docs-sidebar');
+    menuButton?.addEventListener('click', () => {
+      const open = menuButton.getAttribute('aria-expanded') !== 'true';
+      menuButton.setAttribute('aria-expanded', String(open));
+      menuButton.textContent = open ? '关闭目录' : '文档目录';
+      sidebar?.classList.toggle('is-open', open);
+    });
+    sidebar?.querySelectorAll('a[href^="#"]').forEach(link => {
+      link.addEventListener('click', () => {
+        menuButton?.setAttribute('aria-expanded', 'false');
+        if (menuButton) menuButton.textContent = '文档目录';
+        sidebar.classList.remove('is-open');
+      });
+    });
+  }
+
   if (document.body.classList.contains('docs-page') && 'IntersectionObserver' in window) {
-    const links = [...document.querySelectorAll('.docs-sidebar nav a')];
+    const links = [...document.querySelectorAll('.docs-sidebar nav a, .docs-outline nav a')];
     const sections = links.map(link => document.querySelector(link.getAttribute('href'))).filter(Boolean);
     const setActive = id => {
       links.forEach(link => link.classList.toggle('active', link.getAttribute('href') === `#${id}`));

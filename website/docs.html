@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="AgentActa 安装、更新、使用、MCP 与 DSH 接入、支持范围和常见问题。">
-  <meta name="theme-color" content="#f4f5f0">
+  <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/site.css">
   <title>使用文档 — AgentActa</title>
@@ -15,22 +15,26 @@
     <div class="wrap header-inner">
       <a class="brand" href="index.html" aria-label="AgentActa 首页"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 15h13M6 22h17"/><circle cx="25" cy="15" r="2"/></svg><span>AgentActa</span></a>
       <nav class="main-nav" aria-label="主导航"><a href="index.html#features">功能</a><a href="index.html#agents">支持范围</a><a href="docs.html" aria-current="page">使用文档</a><a href="https://github.com/elegant01/agent-acta" rel="noopener">GitHub</a></nav>
+      <button class="docs-menu-toggle" type="button" aria-controls="docs-sidebar" aria-expanded="false">文档目录</button>
       <a class="header-action" href="#install">立即安装</a>
     </div>
   </header>
 
-  <div class="wrap docs-layout">
-    <aside class="docs-sidebar">
+  <div class="docs-layout">
+    <aside class="docs-sidebar" id="docs-sidebar">
       <p class="docs-sidebar-title">使用文档</p>
       <nav aria-label="文档目录">
+        <p class="docs-nav-group">入门</p>
         <a href="#install">安装与启动</a>
         <a href="#update">更新与自检</a>
         <a href="#dashboard">请求日志</a>
         <a href="#sessions">会话与搜索</a>
         <a href="#analysis">统计与导出</a>
+        <p class="docs-nav-group">集成</p>
         <a href="#widget">桌面悬浮卡片</a>
         <a href="#mcp">MCP Server</a>
         <a href="#dsh">DSH 插件</a>
+        <p class="docs-nav-group">更多</p>
         <a href="#agents-supported">支持的 Agent</a>
         <a href="#data">数据与隐私</a>
         <a href="#faq">常见问题</a>
@@ -172,6 +176,23 @@ agentacta --ensure</code></pre></div>
 
       <footer class="docs-footer"><p>需要完整 API、配置项和跨平台细节？</p><a class="button button-secondary" href="https://github.com/elegant01/agent-acta/blob/main/REFERENCE.md" rel="noopener">打开完整参考手册</a></footer>
     </main>
+
+    <aside class="docs-outline" aria-label="本页目录">
+      <p>本页目录</p>
+      <nav>
+        <a href="#install">安装与启动</a>
+        <a href="#update">更新与自检</a>
+        <a href="#dashboard">请求日志</a>
+        <a href="#sessions">会话与全文搜索</a>
+        <a href="#analysis">统计、分析与导出</a>
+        <a href="#widget">桌面悬浮卡片</a>
+        <a href="#mcp">MCP Server</a>
+        <a href="#dsh">DSH 插件</a>
+        <a href="#agents-supported">支持的 Agent</a>
+        <a href="#data">数据与隐私</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+    </aside>
   </div>
 
   <footer class="site-footer"><div class="wrap footer-inner"><div><a class="brand" href="index.html"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 8h20M6 15h13M6 22h17"/><circle cx="25" cy="15" r="2"/></svg><span>AgentActa</span></a><p>本地 AI Agent 请求日志面板</p></div><div class="footer-links"><a href="index.html">返回首页</a><a href="https://github.com/elegant01/agent-acta/issues" rel="noopener">问题反馈</a><a href="https://github.com/elegant01/agent-acta/blob/main/LICENSE" rel="noopener">MIT 许可</a></div><p class="copyright">© <span data-year></span> AgentActa contributors</p></div></footer>
