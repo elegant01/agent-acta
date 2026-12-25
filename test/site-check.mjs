@@ -42,6 +42,13 @@ assert.match(docs, /class="docs-outline"[^>]*aria-label="本页目录"/, 'docs: 
 assert.match(docs, /class="docs-nav-group">入门<\/p>[\s\S]*class="docs-nav-group">集成<\/p>/, 'docs: 左侧目录分组缺失');
 const agentBlock = home.match(/<div class="agent-list"[\s\S]*?<\/div>/)?.[0] || '';
 assert.equal((agentBlock.match(/<span>/g) || []).length, 32, '主页支持清单应保持 32 家');
+assert.equal((home.match(/data-gallery-slide/g) || []).length, 4, '产品轮播应保持四帧');
+assert.equal((home.match(/data-gallery-to="\d"/g) || []).length, 4, '轮播切换按钮与帧数不一致');
+assert.match(home, /data-gallery-prev[\s\S]*data-gallery-next/, '轮播缺少前后切换按钮');
+assert.match(home, /data-gallery-toggle/, '轮播缺少播放暂停按钮');
+for (const name of ['gallery-sessions.png', 'gallery-stats.png', 'gallery-heatmap.png']) {
+  assert.ok(fs.statSync(path.join(site, 'assets', name)).size > 50_000, `轮播截图缺失或异常小: ${name}`);
+}
 const shot = fs.readFileSync(path.join(site, 'assets', 'dashboard.png'));
 assert.ok(shot.length > 50_000, '真实产品截图缺失或异常小');
 assert.equal(shot.subarray(1, 4).toString(), 'PNG', '产品截图不是 PNG');

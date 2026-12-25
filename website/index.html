@@ -59,16 +59,49 @@
       </div>
     </section>
 
-    <section class="wrap product-shot" aria-label="AgentActa 真实产品界面">
-      <div class="window-frame">
+    <section class="wrap product-shot product-gallery" data-gallery aria-label="AgentActa 产品页面轮播" aria-roledescription="轮播" tabindex="0">
+      <div class="gallery-heading">
+        <div>
+          <p class="eyebrow">真实产品界面</p>
+          <div class="gallery-title-line"><span class="gallery-count" data-gallery-count>01 / 04</span><h2 data-gallery-title>请求日志</h2></div>
+          <p class="gallery-description" data-gallery-description>每轮耗时、Token、缓存、上下文和工具调用，集中在同一视图。</p>
+        </div>
+        <div class="gallery-arrows">
+          <button type="button" data-gallery-prev aria-label="上一张产品截图"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4-6 6 6 6"/></svg></button>
+          <button type="button" data-gallery-next aria-label="下一张产品截图"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 4 6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <div class="window-frame gallery-frame">
         <div class="window-bar">
           <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="window-address">127.0.0.1:14570</span>
-          <span class="window-label">本地面板</span>
+          <button class="gallery-toggle" type="button" data-gallery-toggle aria-label="暂停自动轮播">暂停</button>
         </div>
-        <img src="assets/dashboard.png" width="1440" height="1000" alt="AgentActa 本机真实面板，展示请求日志、Agent 筛选、Token、耗时和上下文信息" loading="eager">
+        <div class="gallery-stage">
+          <figure class="gallery-slide is-active" data-gallery-slide data-title="请求日志" data-description="每轮耗时、Token、缓存、上下文和工具调用，集中在同一视图。" aria-label="第 1 张，共 4 张：请求日志" aria-hidden="false">
+            <img src="assets/dashboard.png" width="1440" height="1000" alt="AgentActa 请求日志页面，展示 Agent 筛选、Token、耗时和上下文信息" loading="eager">
+          </figure>
+          <figure class="gallery-slide" data-gallery-slide data-title="按会话浏览" data-description="从单轮数字回到完整会话，逐轮轨迹与用量变化一屏对照。" aria-label="第 2 张，共 4 张：按会话浏览" aria-hidden="true">
+            <img src="assets/gallery-sessions.png" width="1440" height="1000" alt="AgentActa 会话浏览页面，展示会话列表、逐轮轨迹与用量图表" loading="lazy">
+          </figure>
+          <figure class="gallery-slide" data-gallery-slide data-title="用量统计" data-description="按天、模型与缓存观察真实用量，找到消耗和时延的来源。" aria-label="第 3 张，共 4 张：用量统计" aria-hidden="true">
+            <img src="assets/gallery-stats.png" width="1440" height="1000" alt="AgentActa 用量统计弹层，展示按天统计和趋势图表" loading="lazy">
+          </figure>
+          <figure class="gallery-slide" data-gallery-slide data-title="活跃热力" data-description="把长期使用节奏铺成年历与月历，哪天最忙一眼可见。" aria-label="第 4 张，共 4 张：活跃热力" aria-hidden="true">
+            <img src="assets/gallery-heatmap.png" width="1440" height="1000" alt="AgentActa 活跃热力页面，展示年度与月度活跃热力图" loading="lazy">
+          </figure>
+        </div>
+        <div class="gallery-progress" aria-hidden="true"><span data-gallery-progress></span></div>
       </div>
-      <p class="shot-caption">真实运行界面。公开截图已替换本机项目名与会话内容。</p>
+      <div class="gallery-footer">
+        <div class="gallery-tabs" aria-label="选择产品页面">
+          <button class="is-active" type="button" data-gallery-to="0" aria-current="true"><span>01</span>请求日志</button>
+          <button type="button" data-gallery-to="1" aria-current="false"><span>02</span>按会话浏览</button>
+          <button type="button" data-gallery-to="2" aria-current="false"><span>03</span>用量统计</button>
+          <button type="button" data-gallery-to="3" aria-current="false"><span>04</span>活跃热力</button>
+        </div>
+      </div>
+      <p class="shot-caption">真实运行界面，项目名与会话内容已替换。自动播放，悬停或聚焦时暂停。</p>
     </section>
 
     <section class="section wrap" id="features">

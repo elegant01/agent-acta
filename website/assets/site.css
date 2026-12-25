@@ -392,6 +392,82 @@ body.home-page .copyright { color: var(--muted); }
   body.home-page .quickstart-layout { gap: 24px; }
 }
 
+/* Product tour carousel */
+body.home-page .product-gallery { position: relative; padding-top: 14px; outline-offset: 8px; }
+body.home-page .gallery-heading { display: flex; align-items: end; justify-content: space-between; gap: 28px; margin-bottom: 18px; }
+body.home-page .gallery-heading .eyebrow { margin-bottom: 8px; }
+body.home-page .gallery-title-line { display: flex; align-items: baseline; gap: 14px; }
+body.home-page .gallery-title-line h2 { margin: 0; font-size: 24px; }
+body.home-page .gallery-count { color: var(--accent); font-family: "Cascadia Code", monospace; font-size: 12px; }
+body.home-page .gallery-description { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+body.home-page .gallery-arrows { display: flex; gap: 8px; }
+body.home-page .gallery-arrows button,
+body.home-page .gallery-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-dark);
+  border-radius: 5px;
+  background: #fff;
+  color: #3c3c43;
+  cursor: pointer;
+}
+body.home-page .gallery-arrows button { width: 36px; height: 36px; padding: 8px; }
+body.home-page .gallery-arrows button:hover,
+body.home-page .gallery-toggle:hover { border-color: var(--accent); color: var(--accent); }
+body.home-page .gallery-arrows svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+body.home-page .gallery-frame { position: relative; transform: translateZ(0); box-shadow: 0 24px 70px rgba(52, 81, 178, .13); }
+body.home-page .gallery-toggle { min-width: 46px; justify-self: end; padding: 3px 9px; border-color: rgba(60, 60, 67, .14); color: var(--muted); font-size: 11px; line-height: 1.5; }
+body.home-page .gallery-stage { position: relative; overflow: hidden; aspect-ratio: 1440 / 1000; background: #eef0f4; perspective: 1600px; }
+body.home-page .gallery-slide {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(7%, 0, -80px) rotateY(-1.5deg) scale(.96);
+  transform-origin: center;
+  transition: transform .82s cubic-bezier(.2, .72, .2, 1), opacity .48s ease;
+}
+body.home-page .gallery-slide.is-before { transform: translate3d(-6%, 0, -60px) rotateY(1deg) scale(.975); }
+body.home-page .gallery-slide.is-active { z-index: 1; opacity: 1; pointer-events: auto; transform: translate3d(0, 0, 0) rotateY(0) scale(1); }
+body.home-page .gallery-slide img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; object-position: top center; }
+body.home-page .product-gallery.is-playing .gallery-slide.is-active img { animation: gallery-drift 6.5s linear forwards; }
+body.home-page .gallery-progress { position: absolute; z-index: 3; right: 0; bottom: 0; left: 0; height: 3px; background: rgba(52, 81, 178, .12); }
+body.home-page .gallery-progress span { display: block; width: 100%; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left center; }
+body.home-page .gallery-footer { display: flex; margin-top: 16px; }
+body.home-page .gallery-tabs { display: grid; flex: 1; grid-template-columns: repeat(4, 1fr); border-block: 1px solid var(--line); }
+body.home-page .gallery-tabs button { position: relative; padding: 13px 16px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; text-align: left; font-size: 13px; }
+body.home-page .gallery-tabs button:first-child { border-left: 0; }
+body.home-page .gallery-tabs button::before { content: ""; position: absolute; top: -1px; right: 0; left: 0; height: 2px; background: transparent; }
+body.home-page .gallery-tabs button:hover { color: var(--accent); background: #f6f6f7; }
+body.home-page .gallery-tabs button.is-active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+body.home-page .gallery-tabs button.is-active::before { background: var(--accent); }
+body.home-page .gallery-tabs button span { margin-right: 9px; color: var(--accent); font-family: "Cascadia Code", monospace; font-size: 11px; font-weight: 400; }
+body.home-page .product-gallery .shot-caption { margin-top: 10px; }
+@keyframes gallery-drift { from { transform: scale(1); } to { transform: scale(1.025); } }
+@media (max-width: 720px) {
+  body.home-page .product-gallery { padding-top: 4px; }
+  body.home-page .gallery-heading { align-items: center; gap: 14px; }
+  body.home-page .gallery-title-line { gap: 9px; }
+  body.home-page .gallery-title-line h2 { font-size: 21px; }
+  body.home-page .gallery-description { display: none; }
+  body.home-page .gallery-stage { aspect-ratio: 4 / 3; }
+  body.home-page .gallery-frame .window-bar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+  body.home-page .gallery-frame .window-address { padding-inline: 8px; }
+  body.home-page .gallery-slide img { object-position: left top; }
+  body.home-page .gallery-tabs { grid-template-columns: repeat(2, 1fr); }
+  body.home-page .gallery-tabs button { padding: 11px 10px; font-size: 12px; }
+  body.home-page .gallery-tabs button:nth-child(odd) { border-left: 0; }
+  body.home-page .gallery-tabs button:nth-child(n+3) { border-top: 1px solid var(--line); }
+  body.home-page .gallery-toggle { min-width: 42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.home-page .gallery-slide,
+  body.home-page .product-gallery.is-playing .gallery-slide.is-active img { transition: none; animation: none; }
+  body.home-page .gallery-toggle { display: none; }
+}
+
 /* VitePress-inspired documentation shell */
 body.docs-page {
   --paper: #ffffff;
